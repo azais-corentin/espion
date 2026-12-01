@@ -211,6 +211,21 @@ impl PtpModel {
         !matches!(self.clocks[b].mode, Mode::Free { until: Some(_), .. })
     }
 
+    /// A link outage running at true time `t` (as of the last [`advance`](Self::advance)):
+    /// the seconds until the last link down is up again.
+    pub fn outage_left_s(&self, t: f64) -> Option<f64> {
+        self.clocks
+            .iter()
+            .filter_map(|c| match c.mode {
+                Mode::Free {
+                    until: Some(until), ..
+                } => Some(until - t),
+                _ => None,
+            })
+            .reduce(f64::max)
+            .map(|s| s.max(0.0))
+    }
+
     /// Brings the domain to true time `t` (s): every failover, election and lock due by
     /// then, each at its own time.
     pub fn advance(&mut self, t: f64) {

@@ -1,5 +1,7 @@
 //! A recording replayed through the pipeline at the viewer's pace: up to a time (real-time
-//! play), or one tracked frame at a time (paused and stepped).
+//! play), one tracked frame at a time (paused and stepped), or as fast as possible to a time or
+//! a frame (a seek, in slices so the caller keeps answering), from where it is or from the
+//! start again ([`Stepper::rewind`]).
 //!
 //! It feeds the pipeline exactly as `espion_server::replay::replay` does (each incoming record
 //! at its arrival time, the pipeline polled at that time first, every set closed at the end),
@@ -7,13 +9,29 @@
 
 use std::{
     collections::VecDeque,
-    io::{self, Read},
+    fs::File,
+    io::{self, BufReader, Read, Seek, SeekFrom},
+    path::Path,
+    time::{Duration, Instant},
 };
 
 use espion_server::{
     pipeline::{Pipeline, TrackedFrame},
     record::{Direction, Reader, Record},
 };
+
+/// Records fed between two looks at a seek's deadline.
+const SEEK_CHECK: u32 = 32;
+
+/// Where a seek goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Target {
+    /// Every record that arrived by this time (ns since the recording's start) fed, as
+    /// [`Stepper::advance_to`] leaves it.
+    Time(u64),
+    /// This many frames handed out since the start, as [`Stepper::step_frame`] leaves it.
+    Frame(u64),
+}
 
 pub struct Stepper<R: Read> {
     reader: Reader<R>,
@@ -24,6 +42,8 @@ pub struct Stepper<R: Read> {
     ended: bool,
     /// Arrival time of the last record fed, ns since the recording's start.
     at_ns: u64,
+    /// Frames handed out since the start.
+    handed: u64,
     /// Frames closed and not handed out yet.
     ready: VecDeque<TrackedFrame>,
     closed: Vec<TrackedFrame>,
@@ -38,9 +58,18 @@ impl<R: Read> Stepper<R> {
             next,
             ended: false,
             at_ns: 0,
+            handed: 0,
             ready: VecDeque::new(),
             closed: Vec::new(),
         })
+    }
+
+    /// Starts over: `reader` reads the recording from its start, into a fresh pipeline on the
+    /// current one's configuration and rig (a calibration applied meanwhile is kept).
+    pub fn rewind(&mut self, reader: Reader<R>) -> io::Result<()> {
+        let pipeline = Pipeline::new(self.pipeline.config().clone(), self.pipeline.rig().clone());
+        *self = Self::new(reader, pipeline)?;
+        Ok(())
     }
 
     pub fn pipeline(&self) -> &Pipeline {
@@ -61,22 +90,28 @@ impl<R: Read> Stepper<R> {
         self.next.as_ref().map(|r| r.at_ns)
     }
 
+    /// Frames handed out since the start.
+    pub fn frames(&self) -> u64 {
+        self.handed
+    }
+
     /// Every record was fed and every frame handed out.
     pub fn finished(&self) -> bool {
         self.ended && self.ready.is_empty()
     }
 
+    /// `target` lies behind where the stepper is: reaching it takes a [`Self::rewind`] first.
+    pub fn behind(&self, target: Target) -> bool {
+        match target {
+            Target::Time(t) => t < self.at_ns,
+            Target::Frame(n) => n < self.handed,
+        }
+    }
+
     /// Feeds every record that arrived by `t_ns` (and at the end of the recording closes the
     /// last sets); every frame closed goes to `out`.
     pub fn advance_to(&mut self, t_ns: u64, out: &mut Vec<TrackedFrame>) -> io::Result<()> {
-        while self.next.as_ref().is_some_and(|r| r.at_ns <= t_ns) {
-            self.feed()?;
-        }
-        if self.next.is_none() {
-            self.feed()?;
-        }
-        out.extend(self.ready.drain(..));
-        Ok(())
+        self.seek(Target::Time(t_ns), None, out).map(|_| ())
     }
 
     /// The next frame to close, feeding records until one does; `None` at the end.
@@ -86,7 +121,57 @@ impl<R: Read> Stepper<R> {
                 return Ok(None);
             }
         }
+        self.handed += 1;
         Ok(self.ready.pop_front())
+    }
+
+    /// Goes forward to `target` as fast as possible, every frame handed out to `out`; with a
+    /// `deadline`, stops once it passed and returns `false` (call again to go on). `true` once
+    /// the target (or the end of the recording) is reached. A target behind the stepper is
+    /// reached at once.
+    pub fn seek(
+        &mut self,
+        target: Target,
+        deadline: Option<Instant>,
+        out: &mut Vec<TrackedFrame>,
+    ) -> io::Result<bool> {
+        let mut fed = 0u32;
+        loop {
+            match target {
+                Target::Time(t) => {
+                    if !self.next.as_ref().is_some_and(|r| r.at_ns <= t) {
+                        if self.next.is_none() {
+                            self.feed()?;
+                        }
+                        self.hand_out(out);
+                        return Ok(true);
+                    }
+                    self.feed()?;
+                }
+                Target::Frame(n) => {
+                    if self.handed >= n {
+                        return Ok(true);
+                    }
+                    match self.step_frame()? {
+                        Some(f) => out.push(f),
+                        None => return Ok(true),
+                    }
+                }
+            }
+            fed += 1;
+            if fed.is_multiple_of(SEEK_CHECK) && deadline.is_some_and(|d| Instant::now() >= d) {
+                if let Target::Time(_) = target {
+                    self.hand_out(out);
+                }
+                return Ok(false);
+            }
+        }
+    }
+
+    /// Every frame closed goes to `out`.
+    fn hand_out(&mut self, out: &mut Vec<TrackedFrame>) {
+        self.handed += self.ready.len() as u64;
+        out.extend(self.ready.drain(..));
     }
 
     /// Feeds the next record, or at the end closes the last sets; `false` when nothing was
@@ -121,6 +206,96 @@ fn next_incoming<R: Read>(reader: &mut Reader<R>) -> io::Result<Option<Record>> 
         }
     }
     Ok(None)
+}
+
+/// The replay's clock: the recording's time running at `speed` times real time from
+/// `origin`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Clock {
+    /// The recording's time `origin.1` (ns) at the instant `origin.0`.
+    origin: (Instant, u64),
+    speed: f64,
+}
+
+impl Clock {
+    /// The recording's time `at_ns` now, running at `speed`.
+    pub fn new(at_ns: u64, speed: f64, now: Instant) -> Self {
+        Self {
+            origin: (now, at_ns),
+            speed,
+        }
+    }
+
+    /// The recording's time at `now`, ns.
+    pub fn at(&self, now: Instant) -> u64 {
+        let real = now.saturating_duration_since(self.origin.0).as_nanos() as f64;
+        self.origin.1 + (real * self.speed) as u64
+    }
+
+    /// The recording's time is `at_ns` at `now`.
+    pub fn set(&mut self, at_ns: u64, now: Instant) {
+        self.origin = (now, at_ns);
+    }
+
+    pub fn speed(&self) -> f64 {
+        self.speed
+    }
+
+    /// Runs at `speed` from `now` on, the recording's time going on from where it is.
+    pub fn set_speed(&mut self, speed: f64, now: Instant) {
+        self.origin = (now, self.at(now));
+        self.speed = speed;
+    }
+
+    /// Real time from `now` until the recording's time reaches `t_ns`.
+    pub fn until(&self, t_ns: u64, now: Instant) -> Duration {
+        let left = t_ns.saturating_sub(self.at(now));
+        Duration::from_nanos((left as f64 / self.speed).ceil() as u64)
+    }
+}
+
+/// Bytes of a recording's header and of a record's length, arrival and direction (the layout
+/// of `espion_server::record`).
+const FILE_HEAD: u64 = 6 + 2 + 1 + 8;
+const RECORD_LEN: u64 = 4;
+const RECORD_AT_DIR: usize = 8 + 1;
+
+/// How long the recording at `path` plays: the arrival time of its last incoming record, ns
+/// since its start (0 without one). Reads each record's head only.
+pub fn duration_ns(path: &Path) -> io::Result<u64> {
+    last_incoming_ns(BufReader::new(File::open(path)?))
+}
+
+/// The arrival time of the last incoming record of a recording (checked by `Reader::new`
+/// already), skipping the datagrams; a record cut short by the end of the file ends it, as it
+/// does for `Reader`.
+fn last_incoming_ns<R: Read + Seek>(mut input: BufReader<R>) -> io::Result<u64> {
+    let end = input.seek(SeekFrom::End(0))?;
+    let mut pos = input.seek(SeekFrom::Start(FILE_HEAD))?;
+    let mut last = 0;
+    let mut head = [0u8; RECORD_AT_DIR];
+    while pos + RECORD_LEN + RECORD_AT_DIR as u64 <= end {
+        let mut len = [0u8; RECORD_LEN as usize];
+        input.read_exact(&mut len)?;
+        let len = u64::from(u32::from_le_bytes(len));
+        if len < RECORD_AT_DIR as u64 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("record of {len} bytes"),
+            ));
+        }
+        pos += RECORD_LEN + len;
+        if pos > end {
+            break;
+        }
+        input.read_exact(&mut head)?;
+        if head[8] == 0 {
+            last = u64::from_le_bytes(head[..8].try_into().expect("8 bytes"));
+        }
+        // Within the buffer when the datagram is: no system call.
+        input.seek_relative((len - RECORD_AT_DIR as u64) as i64)?;
+    }
+    Ok(last)
 }
 
 #[cfg(test)]
@@ -381,5 +556,111 @@ mod tests {
         assert_eq!(s.pipeline().health(), p.health());
         // The second board's frames 9 ms late every fifth frame missed their sets.
         assert!(s.pipeline().boards()[1].late >= 7);
+    }
+
+    #[test]
+    fn stepping_back_gives_exactly_the_frame_before() {
+        let bytes = recording();
+        let want = replayed(&bytes);
+        let mut s = Stepper::new(Reader::new(bytes.as_slice()).unwrap(), pipeline()).unwrap();
+        for f in &want[..20] {
+            assert_eq!(s.step_frame().unwrap().as_ref(), Some(f));
+        }
+        // Back from the 20th: from the start again, up to the 19th.
+        s.rewind(Reader::new(bytes.as_slice()).unwrap()).unwrap();
+        let mut out = Vec::new();
+        assert!(s.seek(Target::Frame(19), None, &mut out).unwrap());
+        assert_eq!(out, want[..19]);
+        assert_eq!(s.frames(), 19);
+        // Stepping on gives the frame stepped back from, then the rest.
+        assert_eq!(s.step_frame().unwrap().as_ref(), Some(&want[19]));
+        s.advance_to(u64::MAX, &mut out).unwrap();
+        assert!(s.finished());
+        assert_eq!(s.frames(), want.len() as u64);
+        // Back from the end: the last frame but one.
+        let n = want.len() as u64 - 1;
+        assert!(s.behind(Target::Frame(n)));
+        s.rewind(Reader::new(bytes.as_slice()).unwrap()).unwrap();
+        out.clear();
+        assert!(s.seek(Target::Frame(n), None, &mut out).unwrap());
+        assert_eq!(out.last(), want.iter().rev().nth(1));
+        assert!(!s.finished());
+    }
+
+    #[test]
+    fn seeking_back_then_forward_in_slices_equals_straight_play() {
+        let bytes = recording();
+        let want = replayed(&bytes);
+        let mut s = Stepper::new(Reader::new(bytes.as_slice()).unwrap(), pipeline()).unwrap();
+        let mut out = Vec::new();
+        s.advance_to(300_000_000, &mut out).unwrap();
+        let back = Target::Time(250_000_000);
+        assert!(s.behind(back));
+        s.rewind(Reader::new(bytes.as_slice()).unwrap()).unwrap();
+        out.clear();
+        // A deadline already passed: one slice per call.
+        let mut slices = 0;
+        while !s.seek(back, Some(Instant::now()), &mut out).unwrap() {
+            slices += 1;
+        }
+        assert!(slices >= 1);
+        assert!(s.at_ns() <= 250_000_000);
+        assert!(s.next_ns().is_some_and(|n| n > 250_000_000));
+        // As far as the same time played straight.
+        let mut straight =
+            Stepper::new(Reader::new(bytes.as_slice()).unwrap(), pipeline()).unwrap();
+        let mut played = Vec::new();
+        straight.advance_to(250_000_000, &mut played).unwrap();
+        assert_eq!(out, played);
+        assert_eq!(s.frames(), played.len() as u64);
+        // Then forward past the end.
+        while !s
+            .seek(Target::Time(u64::MAX), Some(Instant::now()), &mut out)
+            .unwrap()
+        {}
+        assert!(s.finished());
+        assert_eq!(out, want);
+        straight.advance_to(u64::MAX, &mut played).unwrap();
+        assert_eq!(s.pipeline().boards(), straight.pipeline().boards());
+        assert_eq!(s.pipeline().health(), straight.pipeline().health());
+    }
+
+    #[test]
+    fn the_clock_runs_at_its_speed_and_keeps_its_time_when_the_speed_changes() {
+        let t0 = Instant::now();
+        let mut c = Clock::new(1_000, 2.0, t0);
+        assert_eq!(c.at(t0 + Duration::from_millis(500)), 1_000 + 1_000_000_000);
+        let t1 = t0 + Duration::from_secs(1);
+        c.set_speed(0.25, t1);
+        assert_eq!(c.speed(), 0.25);
+        assert_eq!(c.at(t1), 1_000 + 2_000_000_000);
+        assert_eq!(c.at(t1 + Duration::from_secs(4)), 1_000 + 3_000_000_000);
+        assert_eq!(c.until(1_000 + 2_500_000_000, t1), Duration::from_secs(2));
+        assert_eq!(c.until(0, t1), Duration::ZERO);
+        c.set(5, t1);
+        assert_eq!(c.at(t1 + Duration::from_secs(4)), 5 + 1_000_000_000);
+    }
+
+    #[test]
+    fn the_duration_is_the_last_incoming_records_arrival_even_when_cut_short() {
+        /// The last incoming record's arrival, as `Reader` reads the recording.
+        fn last_read(bytes: &[u8]) -> u64 {
+            let mut r = Reader::new(bytes).unwrap();
+            let mut last = 0;
+            while let Some(rec) = r.next_record().unwrap() {
+                if rec.direction == Direction::In {
+                    last = rec.at_ns;
+                }
+            }
+            last
+        }
+        let bytes = recording();
+        let full = last_incoming_ns(BufReader::new(io::Cursor::new(&bytes))).unwrap();
+        assert!(full > 40 * 8_333_333);
+        assert_eq!(full, last_read(&bytes));
+        let cut = &bytes[..bytes.len() - 5];
+        let short = last_incoming_ns(BufReader::new(io::Cursor::new(cut))).unwrap();
+        assert!(short < full);
+        assert_eq!(short, last_read(cut));
     }
 }

@@ -12,10 +12,3 @@ pub fn label(ui: &Ui, at: Pos2, id: impl std::hash::Hash + std::fmt::Debug, name
     )
     .widget_info(|| WidgetInfo::labeled(Role::Label, true, &name));
 }
-
-/// A text label shown as `text` and named `name` (`text` repeats from board to board; the name
-/// says whose it is).
-pub fn named(ui: &mut Ui, text: impl Into<eframe::egui::WidgetText>, name: String) {
-    ui.label(text)
-        .widget_info(|| WidgetInfo::labeled(Role::Label, true, &name));
-}

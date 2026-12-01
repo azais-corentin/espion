@@ -15,18 +15,36 @@ use espion_server::{
 };
 use espion_sim::sim::{
     live::LiveSim,
-    scene::MarkerId,
-    truth::{Truth, TruthFrame},
+    scene::{self, MarkerId},
+    truth::{TrueCamera, Truth, TruthFrame},
 };
 use nalgebra::{Isometry3, Point3, Vector3};
+
+use crate::worker::Tone;
 
 /// What the window asks of the simulation.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum SimCommand {
-    /// Knocks board `i`'s camera (1°, 5 mm).
+    /// Knocks the camera of board `i` (an index into [`TruthView::boards`]) by 1° and 5 mm.
     Bump(usize),
     /// The grandmaster drops out for this long, s.
     Failover(f64),
+    /// The simulated wand's session starts over now: waved over every camera, laid down on
+    /// the floor, left there.
+    RestartWand,
+    /// Every displaced camera back to its true pose.
+    ResetBumps,
+}
+
+/// Where the simulated wand is in its session.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum WandPhase {
+    /// Waved through the room; this many seconds of waving left.
+    Waving { left_s: f64 },
+    /// Being laid down on the floor; this many seconds left.
+    Laying { left_s: f64 },
+    /// Lying still on the floor, for good.
+    Resting,
 }
 
 /// Where the truth comes from.
@@ -71,8 +89,15 @@ pub struct TruthView {
     pub frame: &'static str,
     /// Scored since the rig was last set; `None` while the pipeline has no calibration.
     pub score: Option<ScoreView>,
-    /// The simulation's boards (empty for a truth file).
+    /// The simulation's boards, in its order (empty for a truth file).
     pub boards: Vec<Mac>,
+    /// The simulated wand's phase now (`None` without a wand, or with a truth file).
+    pub wand: Option<WandPhase>,
+    /// A grandmaster outage running: the seconds left (`None` with a truth file).
+    pub outage_left_s: Option<f64>,
+    /// The cameras the simulation has displaced since its start or the last
+    /// [`SimCommand::ResetBumps`].
+    pub bumped: Vec<Mac>,
 }
 
 pub struct TruthTrack {
@@ -118,31 +143,111 @@ impl TruthTrack {
                 frame: "room",
                 score: None,
                 boards,
+                wand: None,
+                outage_left_s: None,
+                bumped: Vec::new(),
             },
         }
     }
 
-    /// Carries out `c` on the embedded simulation (none with a truth file).
-    pub fn command(&mut self, c: SimCommand) -> Option<String> {
+    /// The truth is the embedded simulation's (its controls work).
+    pub fn simulated(&self) -> bool {
+        matches!(self.source, Source::Live(_))
+    }
+
+    /// Carries out `c` on the embedded simulation (refused with a truth file); its outcome
+    /// into `events`.
+    pub fn command(&mut self, c: SimCommand, events: &mut Vec<(Tone, String)>) {
         let Source::Live(sim) = &self.source else {
-            return None;
+            events.push((
+                Tone::Warning,
+                "The simulation's controls need the embedded simulation (--sim)".to_owned(),
+            ));
+            return;
         };
-        Some(match c {
-            SimCommand::Bump(i) => match sim.bump(i) {
-                Ok(()) => format!("Camera {} bumped", i + 1),
-                Err(e) => format!("Bump failed: {e}"),
+        let name = |i: usize| self.view.boards.get(i).copied();
+        events.push(match c {
+            SimCommand::Bump(i) => match (name(i), sim.bump(i)) {
+                (Some(mac), Ok(())) => (
+                    Tone::Warning,
+                    format!("Camera {mac} bumped: turned 1° and moved 5 mm"),
+                ),
+                (_, Err(_)) | (None, _) => (
+                    Tone::Error,
+                    "Cannot bump: the simulation has no such camera".to_owned(),
+                ),
             },
             SimCommand::Failover(s) => {
                 sim.failover(s);
-                format!("Grandmaster failover, {s:.1} s outage")
+                (
+                    Tone::Warning,
+                    format!("Grandmaster failover: its link is down for {s:.1} s"),
+                )
             }
-        })
+            SimCommand::RestartWand => {
+                if sim.restart_wand() {
+                    let wave = sim
+                        .wand_phase()
+                        .map_or(String::new(), |(_, left)| format!(" for {left:.0} s"));
+                    (
+                        Tone::Info,
+                        format!(
+                            "Simulated wand picked up: waved{wave}, then laid down on the floor"
+                        ),
+                    )
+                } else {
+                    (
+                        Tone::Warning,
+                        "The simulation has no wand: its scenario has no wand session".to_owned(),
+                    )
+                }
+            }
+            SimCommand::ResetBumps => {
+                let displaced: Vec<String> = sim
+                    .displaced()
+                    .into_iter()
+                    .filter_map(|b| name(b).map(|m| m.to_string()))
+                    .collect();
+                sim.reset_bumps();
+                if displaced.is_empty() {
+                    (Tone::Info, "No camera was displaced".to_owned())
+                } else {
+                    (
+                        Tone::Success,
+                        format!("Back in place: camera {}", displaced.join(", camera ")),
+                    )
+                }
+            }
+        });
     }
 
-    /// The scores start over (a new calibration).
+    /// The simulation's state now (wand, outage, displaced cameras) into the view.
+    pub fn refresh(&mut self) {
+        let Source::Live(sim) = &self.source else {
+            return;
+        };
+        let v = &mut self.view;
+        v.wand = sim.wand_phase().map(|(phase, left_s)| match phase {
+            scene::WandPhase::Wave => WandPhase::Waving { left_s },
+            scene::WandPhase::Place => WandPhase::Laying { left_s },
+            scene::WandPhase::Floor => WandPhase::Resting,
+        });
+        v.outage_left_s = sim.outage_left_s();
+        v.bumped.clear();
+        v.bumped.extend(
+            sim.displaced()
+                .into_iter()
+                .filter_map(|b| v.boards.get(b).copied()),
+        );
+    }
+
+    /// The scores start over (a new calibration, a replay from elsewhere, or asked for).
     pub fn reset_score(&mut self) {
         self.scorer = Scorer::default();
         self.errors = (0.0, 0);
+        if let Some(s) = &mut self.view.score {
+            *s = ScoreView::default();
+        }
     }
 
     /// The truth of frame `k`.
@@ -171,6 +276,9 @@ impl TruthTrack {
             return;
         };
         let true_rig = self.true_rig(&tf);
+        if let Source::File(truth) = &self.source {
+            self.view.bumped = displaced(&truth.rig, &true_rig);
+        }
         let (t, frame) = align(&true_rig, p.rig(), self.wand_from_room);
         let calibrated = p.rig().cameras.len() >= 2;
         if calibrated {
@@ -236,6 +344,21 @@ impl TruthTrack {
     pub fn view(&self) -> &TruthView {
         &self.view
     }
+}
+
+/// The cameras of `now` off their pose in `start` (by more than a micrometre or a
+/// microradian).
+fn displaced(start: &[TrueCamera], now: &Rig) -> Vec<Mac> {
+    start
+        .iter()
+        .filter_map(|c| {
+            let n = now.camera(c.mac)?;
+            let p: Isometry3<f64> = c.pose.into();
+            let moved = (n.pose.translation.vector - p.translation.vector).norm() > 1e-6
+                || n.pose.rotation.angle_to(&p.rotation) > 1e-6;
+            moved.then_some(c.mac)
+        })
+        .collect()
 }
 
 /// The transform from the truth's room frame to `rig`'s world frame, and its name: the room's

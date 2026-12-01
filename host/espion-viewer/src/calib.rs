@@ -1,22 +1,27 @@
 //! The calibration on the pipeline's thread: the wand session (a [`Calibrator`] fed with
-//! every frame set while it runs, solved on a thread of its own so the pipeline keeps up), the
-//! solution's report, its application to the pipeline, and with a calibrated pipeline the
-//! upkeep (each camera's drift and bump, the extrinsics' refinement).
+//! every frame set while it runs, solved from a snapshot on a thread of its own so the
+//! pipeline keeps up and the session keeps capturing), the solution's report, its application
+//! to the pipeline, and with a calibrated pipeline the upkeep (each camera's drift and bump,
+//! the extrinsics' refinement). Every outcome the operator should hear of is an event.
 
 use std::{
     path::PathBuf,
     sync::mpsc::{self, Receiver, TryRecvError},
     thread,
+    time::Instant,
 };
 
 use espion_calib::{
     Mac, Rig,
-    session::{Solution, SolveError},
+    session::{Solution, SolveError, SolveWarning},
+    world::UpSource,
 };
 use espion_server::{
     calibrate::{BoardDrift, CalibrateOptions, Calibrator, Progress, Upkeep, UpkeepOptions},
     pipeline::{Pipeline, TrackedFrame},
 };
+
+use crate::worker::Tone;
 
 /// What the window asks of the calibration.
 #[derive(Debug, Clone, PartialEq)]
@@ -25,8 +30,11 @@ pub enum CalibCommand {
     Start,
     /// Stops feeding the wand session (its frames are kept).
     Stop,
-    /// Solves the rig from the session's frames, ready or not.
+    /// Solves the rig from a snapshot of the session's frames, ready or not; the session goes
+    /// on capturing meanwhile.
     Solve,
+    /// Abandons a running solve (the session keeps its frames).
+    CancelSolve,
     /// Gives the solution's rig to the pipeline, starts the upkeep on it and ends the wand
     /// session.
     Apply,
@@ -62,20 +70,32 @@ pub struct SolutionView {
     pub applied: bool,
 }
 
+/// The upkeep's data for a refinement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RefineProgress {
+    /// Distinct places of the markers the upkeep holds (clusters of 3 cm) ...
+    pub places: usize,
+    /// ... and how many a refinement needs.
+    pub needed: usize,
+}
+
 /// The calibration as the window shows it.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CalibView {
-    /// A wand session exists (running, stopped or solving).
+    /// A wand session exists (running or stopped).
     pub session: bool,
     pub running: bool,
+    /// A solve runs (on a snapshot of the session).
     pub solving: bool,
+    /// When the running solve started: `Some` while solving.
+    pub solve_started: Option<Instant>,
     pub progress: Option<Progress>,
     pub coverage: Vec<CoverageView>,
     pub solution: Option<SolutionView>,
     /// The upkeep's figures per calibrated camera (empty without a calibration).
     pub drift: Vec<BoardDrift>,
-    /// The last action's outcome (saved, refined, failed).
-    pub note: Option<String>,
+    /// The upkeep's data for a refinement: `Some` with a calibration.
+    pub refine: Option<RefineProgress>,
 }
 
 impl CalibView {
@@ -90,20 +110,31 @@ impl CalibView {
     }
 }
 
+/// What a solve sends back: the snapshot it solved, and the outcome.
 type Solved = (Box<Calibrator>, Result<Solution, SolveError>);
 
 enum Session {
     None,
     Running(Box<Calibrator>),
     Stopped(Box<Calibrator>),
-    Solving(Receiver<Solved>),
+}
+
+/// A solve running on its own thread.
+struct Solving {
+    rx: Receiver<Solved>,
+    started: Instant,
+    /// The session it was taken from ([`Calibration::generation`]).
+    generation: u64,
 }
 
 pub struct Calibration {
     session: Session,
+    /// Counts the wand sessions started: a solve's result feeds the live RMS of its own
+    /// session only.
+    generation: u64,
+    solving: Option<Solving>,
     solution: Option<(Solution, bool)>,
     upkeep: Option<Upkeep>,
-    note: Option<String>,
 }
 
 impl Calibration {
@@ -112,10 +143,16 @@ impl Calibration {
     pub fn new(rig: &Rig) -> Self {
         Self {
             session: Session::None,
+            generation: 0,
+            solving: None,
             solution: None,
             upkeep: upkeep(rig),
-            note: None,
         }
+    }
+
+    /// A wand session exists (running or stopped).
+    pub fn has_session(&self) -> bool {
+        !matches!(self.session, Session::None)
     }
 
     /// One frame set the pipeline closed.
@@ -128,119 +165,165 @@ impl Calibration {
         }
     }
 
-    /// Takes a finished solve.
-    pub fn poll(&mut self) {
-        let Session::Solving(rx) = &self.session else {
+    /// Takes a finished solve: its solution, and the live RMS of the session it came from
+    /// following it.
+    pub fn poll(&mut self, events: &mut Vec<(Tone, String)>) {
+        let Some(s) = &self.solving else {
             return;
         };
-        match rx.try_recv() {
-            Ok((cal, result)) => {
-                self.session = Session::Stopped(cal);
-                match result {
-                    Ok(s) => {
-                        self.note = Some(format!(
-                            "Solved: reprojection RMS {:.3} px",
-                            s.report.ba.rms_px
-                        ));
-                        self.solution = Some((s, false));
-                    }
-                    Err(e) => self.note = Some(format!("The solve failed: {e}")),
-                }
-            }
-            Err(TryRecvError::Empty) => {}
+        let (snapshot, result) = match s.rx.try_recv() {
+            Ok(solved) => solved,
+            Err(TryRecvError::Empty) => return,
             Err(TryRecvError::Disconnected) => {
-                self.session = Session::None;
-                self.note = Some("The solve stopped (its thread failed)".to_owned());
+                self.solving = None;
+                events.push((
+                    Tone::Error,
+                    "The solve stopped: its thread failed".to_owned(),
+                ));
+                return;
             }
+        };
+        let s = self.solving.take().expect("a solve");
+        let secs = s.started.elapsed().as_secs_f64();
+        match result {
+            Ok(solution) => {
+                if s.generation == self.generation
+                    && let Session::Running(cal) | Session::Stopped(cal) = &mut self.session
+                {
+                    cal.adopt(&snapshot);
+                }
+                let r = &solution.report;
+                events.push((
+                    Tone::Success,
+                    format!(
+                        "Solved in {secs:.1} s: reprojection RMS {:.3} px, {} of {} wand frames \
+                         used",
+                        r.ba.rms_px, r.selected, r.frames
+                    ),
+                ));
+                events.extend(
+                    r.warnings
+                        .iter()
+                        .map(|w| (Tone::Warning, format!("Solve warning: {w}"))),
+                );
+                self.solution = Some((solution, false));
+            }
+            Err(e) => events.push((Tone::Error, format!("The solve failed: {e}"))),
         }
     }
 
     /// Carries out `c`; `true` when the pipeline's rig changed.
-    pub fn command(&mut self, c: CalibCommand, p: &mut Pipeline) -> bool {
+    pub fn command(
+        &mut self,
+        c: CalibCommand,
+        p: &mut Pipeline,
+        events: &mut Vec<(Tone, String)>,
+    ) -> bool {
         match c {
             CalibCommand::Start => {
-                self.session = match std::mem::replace(&mut self.session, Session::None) {
+                match std::mem::replace(&mut self.session, Session::None) {
                     Session::None => {
-                        Session::Running(Box::new(Calibrator::new(CalibrateOptions::default())))
+                        self.generation += 1;
+                        self.session = Session::Running(Box::new(Calibrator::new(
+                            CalibrateOptions::default(),
+                        )));
+                        events.push((Tone::Info, "Wand session started".to_owned()));
                     }
-                    Session::Stopped(cal) | Session::Running(cal) => Session::Running(cal),
-                    solving @ Session::Solving(_) => solving,
-                };
+                    Session::Stopped(cal) => {
+                        self.session = Session::Running(cal);
+                        events.push((Tone::Info, "Wand session resumed".to_owned()));
+                    }
+                    running @ Session::Running(_) => self.session = running,
+                }
                 false
             }
             CalibCommand::Stop => {
                 if let Session::Running(cal) = std::mem::replace(&mut self.session, Session::None) {
                     self.session = Session::Stopped(cal);
+                    events.push((
+                        Tone::Info,
+                        "Wand session paused (its frames are kept)".to_owned(),
+                    ));
                 }
                 false
             }
             CalibCommand::Solve => {
-                let cal = match std::mem::replace(&mut self.session, Session::None) {
-                    Session::Running(cal) | Session::Stopped(cal) => cal,
-                    other => {
-                        self.session = other;
-                        return false;
-                    }
-                };
-                let (tx, rx) = mpsc::channel();
-                let spawned = thread::Builder::new().name("solve".into()).spawn(move || {
-                    let mut cal = cal;
-                    let result = cal.solve();
-                    let _ = tx.send((cal, result));
-                });
-                match spawned {
-                    Ok(_) => {
-                        self.session = Session::Solving(rx);
-                        self.note = Some("Solving…".to_owned());
-                    }
-                    Err(e) => self.note = Some(format!("Cannot start the solve: {e}")),
+                self.solve(events);
+                false
+            }
+            CalibCommand::CancelSolve => {
+                if self.solving.take().is_some() {
+                    events.push((
+                        Tone::Info,
+                        "Solve cancelled; the wand session keeps its frames".to_owned(),
+                    ));
                 }
                 false
             }
             CalibCommand::Apply => {
                 let Some((s, applied)) = &mut self.solution else {
+                    events.push((
+                        Tone::Warning,
+                        "Nothing to apply: solve the rig first".to_owned(),
+                    ));
                     return false;
                 };
                 *applied = true;
                 p.set_rig(s.rig.clone());
                 self.upkeep = upkeep(&s.rig);
                 // The wand session is over: a new one starts from nothing.
-                if !matches!(self.session, Session::Solving(_)) {
-                    self.session = Session::None;
-                }
-                self.note = Some("Calibration applied".to_owned());
+                self.session = Session::None;
+                events.push((
+                    Tone::Success,
+                    format!(
+                        "Calibration applied: {} cameras, reprojection RMS {:.3} px",
+                        s.rig.cameras.len(),
+                        s.report.ba.rms_px
+                    ),
+                ));
                 true
             }
             CalibCommand::Save(path) => {
-                self.note = Some(match p.rig().save(&path) {
-                    Ok(()) => format!("Rig saved to {}", path.display()),
-                    Err(e) => format!("Saving {} failed: {e}", path.display()),
+                events.push(match p.rig().save(&path) {
+                    Ok(()) => (Tone::Success, format!("Rig saved to {}", path.display())),
+                    Err(e) => (
+                        Tone::Error,
+                        format!("Saving the rig to {} failed: {e}", path.display()),
+                    ),
                 });
                 false
             }
             CalibCommand::Refine => {
                 let Some(u) = &mut self.upkeep else {
+                    events.push((
+                        Tone::Warning,
+                        "Not refined: there is no calibration to refine".to_owned(),
+                    ));
                     return false;
                 };
                 match u.refine() {
                     Ok((rig, r)) => {
                         let moved = r.moved_m.iter().copied().fold(0.0, f64::max);
                         let turned = r.turned_deg.iter().copied().fold(0.0, f64::max);
-                        self.note = Some(format!(
-                            "Refined on {} points at {} places: held-out error {:.3} px before, \
-                             {:.3} px after; cameras moved up to {:.1} mm and {:.3}°",
-                            r.points,
-                            r.positions,
-                            r.held_out_before_px,
-                            r.held_out_after_px,
-                            moved * 1e3,
-                            turned
+                        events.push((
+                            Tone::Success,
+                            format!(
+                                "Refined on {} points at {} places: held-out error {:.3} px \
+                                 before, {:.3} px after; cameras moved up to {:.1} mm and \
+                                 {:.3}°",
+                                r.points,
+                                r.positions,
+                                r.held_out_before_px,
+                                r.held_out_after_px,
+                                moved * 1e3,
+                                turned
+                            ),
                         ));
                         p.set_rig(rig);
                         true
                     }
                     Err(e) => {
-                        self.note = Some(format!("Not refined: {e}"));
+                        events.push((Tone::Warning, format!("Not refined: {e}")));
                         false
                     }
                 }
@@ -248,16 +331,52 @@ impl Calibration {
         }
     }
 
+    /// Starts solving a snapshot of the session on a thread of its own.
+    fn solve(&mut self, events: &mut Vec<(Tone, String)>) {
+        if self.solving.is_some() {
+            events.push((Tone::Warning, "A solve is already running".to_owned()));
+            return;
+        }
+        let (Session::Running(cal) | Session::Stopped(cal)) = &self.session else {
+            events.push((
+                Tone::Warning,
+                "Nothing to solve: start a wand session first".to_owned(),
+            ));
+            return;
+        };
+        let frames = cal.session().frame_count();
+        let mut snapshot = cal.clone();
+        let (tx, rx) = mpsc::channel();
+        let spawned = thread::Builder::new().name("solve".into()).spawn(move || {
+            let result = snapshot.solve();
+            let _ = tx.send((snapshot, result));
+        });
+        match spawned {
+            Ok(_) => {
+                self.solving = Some(Solving {
+                    rx,
+                    started: Instant::now(),
+                    generation: self.generation,
+                });
+                events.push((
+                    Tone::Info,
+                    format!("Solving the rig from {frames} wand frames…"),
+                ));
+            }
+            Err(e) => events.push((Tone::Error, format!("Cannot start the solve: {e}"))),
+        }
+    }
+
     /// The calibration's figures into `v`.
     pub fn view(&self, v: &mut CalibView) {
         let cal = match &self.session {
             Session::Running(c) | Session::Stopped(c) => Some(c),
-            Session::None | Session::Solving(_) => None,
+            Session::None => None,
         };
-        v.session = !matches!(self.session, Session::None);
+        v.session = cal.is_some();
         v.running = matches!(self.session, Session::Running(_));
-        v.solving = matches!(self.session, Session::Solving(_));
-        // While it solves, the last figures stay.
+        v.solving = self.solving.is_some();
+        v.solve_started = self.solving.as_ref().map(|s| s.started);
         if let Some(cal) = cal {
             v.progress = Some(cal.progress());
             let s = cal.session();
@@ -275,7 +394,7 @@ impl Calibration {
                         cells: cov.cells(c).to_vec(),
                     }),
             );
-        } else if !v.solving {
+        } else {
             v.progress = None;
             v.coverage.clear();
         }
@@ -296,18 +415,34 @@ impl Calibration {
                 warnings: r.warnings.iter().map(ToString::to_string).collect(),
                 world: match &s.world {
                     Ok(w) => format!(
-                        "floor wand (up from {:?}{})",
-                        w.up,
-                        w.disagreement_deg
-                            .map_or(String::new(), |d| format!(", gravity off by {d:.2}°"))
+                        "From the wand on the floor, up {}{}",
+                        match w.up {
+                            UpSource::Floor => "square to the floor".to_owned(),
+                            UpSource::Gravity(n) => format!("from {n} cameras' accelerometers"),
+                        },
+                        w.disagreement_deg.map_or(String::new(), |d| format!(
+                            "; gravity agrees within {d:.2}°"
+                        ))
                     ),
-                    Err(e) => format!("camera 0's frame: {e}"),
+                    Err(e) => {
+                        let reference = r.warnings.iter().find_map(|w| match w {
+                            SolveWarning::NoFloor { reference } => Some(*reference),
+                            SolveWarning::GravityDisagrees { .. } => None,
+                        });
+                        match reference {
+                            Some(m) => format!("Camera {m}'s own axes: {e}"),
+                            None => format!("The first camera's own axes: {e}"),
+                        }
+                    }
                 },
                 applied: *applied,
             }
         });
         v.drift = self.upkeep.as_ref().map_or_else(Vec::new, Upkeep::status);
-        v.note.clone_from(&self.note);
+        v.refine = self.upkeep.as_ref().map(|u| {
+            let (places, needed) = u.positions();
+            RefineProgress { places, needed }
+        });
     }
 }
 

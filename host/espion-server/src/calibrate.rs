@@ -127,10 +127,16 @@ pub struct Progress {
     pub cameras: Vec<CameraProgress>,
     /// Frames with the wand in two cameras or more.
     pub frames: usize,
-    /// The wand has lain still long enough in two cameras or more.
+    /// The wand has lain still long enough in two cameras or more, now or earlier in the
+    /// session (it stays so: the solve finds that spell among the session's frames).
     pub floor: bool,
     /// Every camera's coverage is enough.
     pub covered: bool,
+    /// The coverage each camera needs, a fraction of its cells
+    /// ([`CalibrateOptions::min_coverage`]).
+    pub need_coverage: f64,
+    /// How long the wand must lie still in two cameras, s ([`CalibrateOptions::still_s`]).
+    pub need_still_s: f64,
 }
 
 impl Progress {
@@ -149,7 +155,9 @@ struct Still {
     last_k: u64,
 }
 
-/// A wand session fed from the pipeline.
+/// A wand session fed from the pipeline. A clone is a snapshot: it can be solved on another
+/// thread while this one keeps capturing ([`Calibrator::adopt`] then takes its solution).
+#[derive(Clone)]
 pub struct Calibrator {
     opts: CalibrateOptions,
     session: Session,
@@ -158,6 +166,8 @@ pub struct Calibrator {
     still: Vec<Option<Still>>,
     last_k: u64,
     spots: Vec<Spot>,
+    /// The wand has lain still long enough in two cameras (latched).
+    floor: bool,
 }
 
 impl Calibrator {
@@ -169,6 +179,7 @@ impl Calibrator {
             still: Vec::new(),
             last_k: 0,
             spots: Vec::new(),
+            floor: false,
         }
     }
 
@@ -248,6 +259,12 @@ impl Calibrator {
             });
         }
         self.session.close_frame(k);
+        if !self.floor {
+            self.floor = (0..self.still.len())
+                .filter(|&c| self.still_s(c) >= self.opts.still_s)
+                .count()
+                >= 2;
+        }
     }
 
     /// How long the wand has been still in camera `c` up to the last frame, s.
@@ -275,17 +292,15 @@ impl Calibrator {
                 still_s: self.still_s(c),
             })
             .collect();
-        let floor = cameras
-            .iter()
-            .filter(|c| c.still_s >= self.opts.still_s)
-            .count()
-            >= 2;
+        let floor = self.floor;
         let covered =
             cameras.len() >= 2 && cameras.iter().all(|c| c.coverage >= self.opts.min_coverage);
         Progress {
-            frames: self.session.frames().len(),
+            frames: self.session.frame_count(),
             cameras,
             floor,
+            need_coverage: self.opts.min_coverage,
+            need_still_s: self.opts.still_s,
             covered,
         }
     }
@@ -294,7 +309,17 @@ impl Calibrator {
     pub fn solve(&mut self) -> Result<Solution, SolveError> {
         self.session.solve(&self.opts.solve)
     }
+
+    /// The live RMS follows the solution of `solved`, a clone of this calibrator that was
+    /// solved while this one went on capturing.
+    pub fn adopt(&mut self, solved: &Calibrator) {
+        self.session.adopt(&solved.session);
+    }
 }
+
+/// Frames between two counts of the upkeep's distinct places ([`Upkeep::positions`]): half a
+/// second at 120 Hz.
+pub const POSITIONS_EVERY: u32 = 60;
 
 /// How the upkeep runs.
 #[derive(Debug, Clone, PartialEq)]
@@ -347,6 +372,9 @@ pub struct Upkeep {
     cameras: Vec<Option<usize>>,
     /// Each kept point's sightings (rig camera, pixel).
     points: VecDeque<Vec<(usize, Point2<f64>)>>,
+    /// Distinct places of the points kept, counted every [`POSITIONS_EVERY`] frames.
+    positions: usize,
+    frames_since_count: u32,
 }
 
 impl Upkeep {
@@ -360,6 +388,8 @@ impl Upkeep {
             rig,
             cameras: Vec::new(),
             points: VecDeque::new(),
+            positions: 0,
+            frames_since_count: 0,
         }
     }
 
@@ -430,6 +460,36 @@ impl Upkeep {
                 self.points.push_back(sights);
             }
         }
+        self.frames_since_count += 1;
+        if self.frames_since_count >= POSITIONS_EVERY {
+            self.frames_since_count = 0;
+            self.positions = refine::positions(
+                &self.rig.cameras,
+                &self.sightings(),
+                self.opts.refine.voxel_m,
+            );
+        }
+    }
+
+    /// The distinct places the markers kept for a refinement were at (as of the last count,
+    /// at most [`POSITIONS_EVERY`] frames ago), and how many a refinement needs.
+    pub fn positions(&self) -> (usize, usize) {
+        (self.positions, self.opts.refine.min_positions)
+    }
+
+    /// The points kept, as the refinement takes them.
+    fn sightings(&self) -> Vec<Sighting> {
+        self.points
+            .iter()
+            .enumerate()
+            .flat_map(|(point, s)| {
+                s.iter().map(move |&(camera, pixel)| Sighting {
+                    point,
+                    camera,
+                    pixel,
+                })
+            })
+            .collect()
     }
 
     /// Every rig camera's drift.
@@ -453,23 +513,13 @@ impl Upkeep {
     /// places, in a plane, a camera that saw too few, or no gain on held-out points; see
     /// [`espion_calib::refine`]): the rig and the points are kept as they were.
     pub fn refine(&mut self) -> Result<(Rig, RefineReport), RefineError> {
-        let sightings: Vec<Sighting> = self
-            .points
-            .iter()
-            .enumerate()
-            .flat_map(|(point, s)| {
-                s.iter().map(move |&(camera, pixel)| Sighting {
-                    point,
-                    camera,
-                    pixel,
-                })
-            })
-            .collect();
+        let sightings = self.sightings();
         let mut cameras: Vec<Camera> = self.rig.cameras.clone();
         let report = refine::refine(&mut cameras, &sightings, &self.opts.refine)?;
         // `refine` only returns a rig whose held-out error dropped.
         self.rig = Rig { cameras };
         self.points.clear();
+        self.positions = 0;
         self.baselines
             .iter_mut()
             .for_each(|b| *b = Baseline::default());

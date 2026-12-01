@@ -8,25 +8,33 @@
 //! - [`calib`]: the wand session, its solution and the upkeep, on the pipeline's thread.
 //! - [`truth`]: a simulated session's ground truth, its frame and the live scores.
 //! - [`orbit`]: the 3D view's camera and its projection.
+//! - [`theme`], [`widgets`], [`fmt`]: the look, the viewer's own controls, the figures'
+//!   formats; [`ident`]: each camera's number, colour and status; [`history`]: the counters
+//!   over the last seconds.
 //! - [`scene3d`], [`cameras2d`], [`health`], [`session`]: the views; [`app`]: the window.
 
 mod a11y;
 mod app;
 mod calib;
 mod cameras2d;
+mod fmt;
 mod health;
+mod history;
+mod ident;
 mod orbit;
 mod scene3d;
 mod session;
 mod stepper;
-mod style;
+mod theme;
 mod truth;
+mod widgets;
 mod worker;
 
 use std::{
     fs::{self, File},
+    io,
     net::{Ipv6Addr, SocketAddr},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, mpsc},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -34,7 +42,7 @@ use std::{
 use anyhow::{Context, Result, anyhow, bail};
 use clap::Parser;
 use eframe::egui;
-use espion_calib::Rig;
+use espion_calib::{Rig, file as calib_file};
 use espion_server::{
     link::find,
     pipeline::{Config, Pipeline},
@@ -106,7 +114,10 @@ fn main() -> Result<()> {
         .init();
     let args = Args::parse();
     let rig = match &args.rig {
-        Some(p) => Rig::load(p).with_context(|| format!("reading {}", p.display()))?,
+        Some(p) => Rig::load(p).map_err(|e| match e {
+            calib_file::Error::Io(e) => file_error("--rig", p, "cannot read", e),
+            e => file_error("--rig", p, "invalid", e),
+        })?,
         None => Rig::default(),
     };
     let rig_path = args
@@ -115,13 +126,15 @@ fn main() -> Result<()> {
         .or_else(|| args.rig.clone())
         .unwrap_or_else(|| PathBuf::from("rig.toml"));
     let calibrated = !rig.cameras.is_empty();
+    let loaded = args.rig.clone();
     let (source, mode) = source(args, calibrated)?;
     let shared = Arc::new(Mutex::new(View::new(mode, rig.clone())));
     let pipeline = Pipeline::new(Config::default(), rig);
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("espion-viewer")
-            .with_inner_size([1600.0, 1000.0]),
+            .with_inner_size([1600.0, 1000.0])
+            .with_min_inner_size([900.0, 600.0]),
         ..Default::default()
     };
     eframe::run_native(
@@ -130,35 +143,68 @@ fn main() -> Result<()> {
         Box::new(move |cc| {
             let (tx, rx) = mpsc::channel();
             let worker = worker::spawn(source, pipeline, shared.clone(), rx, cc.egui_ctx.clone())?;
-            Ok(Box::new(app::App::new(shared, tx, worker, rig_path)))
+            Ok(Box::new(app::App::new(
+                shared, tx, worker, rig_path, loaded,
+            )))
         }),
     )
     .map_err(|e| anyhow!("{e}"))
 }
 
+/// A file option's error, naming the option and its file the same way for every option:
+/// `--replay x.esrec: cannot open (No such file or directory)`.
+fn file_error(
+    option: &str,
+    path: &Path,
+    what: &str,
+    cause: impl std::fmt::Display,
+) -> anyhow::Error {
+    let cause = cause.to_string();
+    // The system's message without its code.
+    let cause = match cause.rsplit_once(" (os error ") {
+        Some((message, code)) if code.ends_with(')') => message,
+        _ => &cause,
+    };
+    anyhow!("{option} {}: {what} ({cause})", path.display())
+}
+
 /// The source the arguments ask for, and how the window names it.
 fn source(args: Args, calibrated: bool) -> Result<(Source, Mode)> {
     if let Some(path) = args.replay {
-        let file = File::open(&path).with_context(|| format!("opening {}", path.display()))?;
-        let reader = Reader::new(file).with_context(|| format!("reading {}", path.display()))?;
+        let file =
+            File::open(&path).map_err(|e| file_error("--replay", &path, "cannot open", e))?;
+        let reader = Reader::new(file).map_err(|e| {
+            let what = match e.kind() {
+                io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof => "invalid",
+                _ => "cannot read",
+            };
+            file_error("--replay", &path, what, e)
+        })?;
+        let duration_ns = stepper::duration_ns(&path)
+            .map_err(|e| file_error("--replay", &path, "cannot read", e))?;
         let truth = args
             .truth
             .map(|p| {
-                let f = File::open(&p).with_context(|| format!("opening {}", p.display()))?;
-                read_truth(std::io::BufReader::new(f))
+                let f = File::open(&p).map_err(|e| file_error("--truth", &p, "cannot open", e))?;
+                read_truth(io::BufReader::new(f))
                     .map(Box::new)
-                    .with_context(|| format!("reading {}", p.display()))
+                    .map_err(|e| file_error("--truth", &p, "cannot read", e))
             })
             .transpose()?;
         let mode = Mode::Replay {
-            file: path,
+            file: path.clone(),
             at_ns: 0,
+            duration_ns,
             paused: args.paused,
             finished: false,
+            speed: 1.0,
+            looping: false,
         };
         return Ok((
             Source::Replay {
+                file: path,
                 reader,
+                duration_ns,
                 paused: args.paused,
                 truth,
             },
@@ -168,14 +214,16 @@ fn source(args: Args, calibrated: bool) -> Result<(Source, Mode)> {
     let record = args
         .record
         .map(|p| -> Result<_> {
-            let f = File::create(&p).with_context(|| format!("creating {}", p.display()))?;
+            let f = File::create(&p).map_err(|e| file_error("--record", &p, "cannot create", e))?;
             let header = record::Header {
                 protocol: espion_proto::VERSION,
                 start_unix_us: SystemTime::now()
                     .duration_since(UNIX_EPOCH)
                     .map_or(0, |d| d.as_micros() as u64),
             };
-            Ok((p, Writer::new(f, header)?))
+            let writer = Writer::new(f, header)
+                .map_err(|e| file_error("--record", &p, "cannot write", e))?;
+            Ok((p, writer))
         })
         .transpose()?;
     let recording = record.as_ref().map(|(p, _)| p.clone());
@@ -183,9 +231,13 @@ fn source(args: Args, calibrated: bool) -> Result<(Source, Mode)> {
     if let Some(scenario) = args.sim {
         let cfg = match scenario {
             Some(p) => {
-                let text =
-                    fs::read_to_string(&p).with_context(|| format!("reading {}", p.display()))?;
-                sim::Config::from_toml(&text).with_context(|| format!("in {}", p.display()))?
+                let text = fs::read_to_string(&p)
+                    .map_err(|e| file_error("--sim", &p, "cannot read", e))?;
+                let cfg = sim::Config::from_toml(&text)
+                    .map_err(|e| file_error("--sim", &p, "invalid", e))?;
+                cfg.check()
+                    .map_err(|e| file_error("--sim", &p, "invalid", e))?;
+                cfg
             }
             None => default_scenario(!calibrated),
         };

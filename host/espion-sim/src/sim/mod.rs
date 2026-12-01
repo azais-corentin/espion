@@ -47,7 +47,7 @@ use espion_proto::cam::{
     pack_blobs,
 };
 use espion_vision::{refine, track::DefaultTracker};
-use nalgebra::Point3;
+use nalgebra::{Isometry3, Point3};
 use noise::{key, tag};
 use optics::{Analytic, NONE, Optics, Source, Spot};
 use ptp::PtpModel;
@@ -155,6 +155,8 @@ pub struct Simulation {
     cfg: Config,
     rig: SimRig,
     rig0: Vec<TrueCamera>,
+    /// Each camera's pose at the start, where [`Simulation::reset_bumps`] puts it back.
+    home: Vec<Isometry3<f64>>,
     scene: Scene,
     optics: Optics,
     ptp: PtpModel,
@@ -307,6 +309,7 @@ impl Simulation {
         Ok(Self {
             frames: cfg.frames(),
             rig0: rig.cameras.iter().map(TrueCamera::of).collect(),
+            home: rig.cameras.iter().map(|c| c.camera.pose).collect(),
             cfg,
             rig,
             scene,
@@ -394,6 +397,48 @@ impl Simulation {
     pub fn failover(&mut self, outage_s: f64) {
         self.ptp
             .schedule_failover(frame_time_ns(self.k) as f64 * 1e-9, outage_s);
+    }
+
+    /// Puts every displaced camera back to its pose at the start, from the next frame: the
+    /// bumps asked for that frame are dropped, the configuration's later ones stay. A knock
+    /// back, as the truth's bump events record it; the bump counters stay as they are.
+    pub fn reset_bumps(&mut self) {
+        let at = frame_time_ns(self.k) as f64 * 1e-9;
+        self.bumps.retain(|b| b.0 > at);
+        for (b, home) in self.home.iter().enumerate() {
+            let pose = &mut self.rig.cameras[b].camera.pose;
+            if pose != home {
+                *pose = *home;
+                self.bump_log.push(BumpEvent {
+                    at_s: at,
+                    board: b,
+                    pose: (*home).into(),
+                });
+            }
+        }
+    }
+
+    /// The boards whose camera is off its pose at the start (bumped, not put back).
+    pub fn displaced(&self) -> Vec<usize> {
+        self.home
+            .iter()
+            .zip(&self.rig.cameras)
+            .enumerate()
+            .filter(|(_, (home, c))| c.camera.pose != **home)
+            .map(|(b, _)| b)
+            .collect()
+    }
+
+    /// The wand's session starts over at true time `at_s` (waved, laid down, left on the
+    /// floor), as frames are stepped from now on; `false` without a wand.
+    pub fn restart_wand(&mut self, at_s: f64) -> bool {
+        self.scene.restart_wand(at_s)
+    }
+
+    /// A grandmaster outage running at true time `t_s` (as of the last frame stepped): the
+    /// seconds until its link is up again.
+    pub fn outage_left_s(&self, t_s: f64) -> Option<f64> {
+        self.ptp.outage_left_s(t_s)
     }
 
     /// The truth of the run so far, with `frames`.

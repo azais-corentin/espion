@@ -22,7 +22,7 @@ use nalgebra::{
 };
 
 use crate::{
-    camera::Camera,
+    camera::{Camera, Mac},
     geom::{fit_rigid, perturb, skew, triangulate_rays},
 };
 
@@ -91,7 +91,7 @@ pub enum RefineError {
     Flat { spread_m: f64 },
     /// A camera saw too few of the positions, or saw them in too small a part of its image.
     CameraUnsupported {
-        camera: usize,
+        camera: Mac,
         positions: usize,
         cells: usize,
     },
@@ -99,7 +99,7 @@ pub enum RefineError {
     NoImprovement { before_px: f64, after_px: f64 },
     /// The fit moved a camera further than a knock would (m, degrees).
     TooFar {
-        camera: usize,
+        camera: Mac,
         moved_m: f64,
         turned_deg: f64,
     },
@@ -260,6 +260,14 @@ impl Clusters {
     }
 }
 
+/// The distinct positions (clusters of `voxel_m`) of the points of `sightings` triangulated
+/// with `cameras`: what [`RefineError::TooFewPositions`] counts.
+pub fn positions(cameras: &[Camera], sightings: &[Sighting], voxel_m: f64) -> usize {
+    Clusters::of(&triangulate_all(cameras, sightings), voxel_m)
+        .centres
+        .len()
+}
+
 /// Refines the poses of `cameras` from `sightings` when they support it (module docs); on
 /// refusal `cameras` is left as it was.
 pub fn refine(
@@ -310,7 +318,7 @@ pub fn refine(
         let cells = cells.iter().filter(|&&c| c).count();
         if positions.len() < opts.min_camera_positions || cells < opts.min_camera_cells {
             return Err(RefineError::CameraUnsupported {
-                camera,
+                camera: cameras[camera].mac,
                 positions: positions.len(),
                 cells,
             });
@@ -344,7 +352,7 @@ pub fn refine(
     {
         if moved_m > opts.max_move_m || turned_deg > opts.max_turn_deg {
             return Err(RefineError::TooFar {
-                camera,
+                camera: cameras[camera].mac,
                 moved_m,
                 turned_deg,
             });

@@ -146,8 +146,9 @@ pub enum SolveWarning {
     /// [`SolveOptions::max_disagreement_deg`]: an accelerometer misread or a floor that is not
     /// level.
     GravityDisagrees { deg: f64 },
-    /// The wand never lay still on the floor: the rig is in camera 0's frame.
-    NoFloor,
+    /// The wand never lay still on the floor: the rig is in the frame of camera `reference`
+    /// (the session's first).
+    NoFloor { reference: Mac },
 }
 
 impl std::fmt::Display for SolveWarning {
@@ -158,9 +159,10 @@ impl std::fmt::Display for SolveWarning {
                 "gravity and the floor wand disagree by {deg:.2}°: an accelerometer misread, or \
                  the floor is not level"
             ),
-            Self::NoFloor => {
-                f.write_str("the wand never lay still on the floor: the rig is in camera 0's frame")
-            }
+            Self::NoFloor { reference } => write!(
+                f,
+                "the wand never lay still on the floor: the rig is in camera {reference}'s frame"
+            ),
         }
     }
 }
@@ -181,14 +183,31 @@ pub struct Solution {
 pub enum SolveError {
     /// Too few frames with the wand in two cameras or more.
     TooFewFrames(usize),
-    Init(InitError),
+    /// These cameras share too few wand frames with the others to be placed.
+    Unconnected(Vec<Mac>),
 }
 
 impl std::fmt::Display for SolveError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::TooFewFrames(n) => write!(f, "only {n} frames show the wand in two cameras"),
-            Self::Init(e) => e.fmt(f),
+            Self::Unconnected(macs) => {
+                let one = macs.len() == 1;
+                f.write_str(if one { "camera " } else { "cameras " })?;
+                for (i, m) in macs.iter().enumerate() {
+                    if i > 0 {
+                        f.write_str(", ")?;
+                    }
+                    write!(f, "{m}")?;
+                }
+                write!(
+                    f,
+                    " {} too few wand frames with the other cameras: wave the wand where {} and \
+                     another camera see it together",
+                    if one { "shares" } else { "share" },
+                    if one { "it" } else { "they" }
+                )
+            }
         }
     }
 }
@@ -332,14 +351,19 @@ impl Session {
     }
 
     /// Frame `k` is complete (every camera has given it): with a solution, its views'
-    /// reprojection errors go into the coverage's RMS.
+    /// reprojection errors go into the coverage's RMS (the views of cameras that joined
+    /// after the solve aside).
     pub fn close_frame(&mut self, k: u64) {
         let (Some(rig), Some(views)) = (&self.solved, self.frames.get(&k)) else {
             return;
         };
         let frame = WandFrame {
             k,
-            views: views.clone(),
+            views: views
+                .iter()
+                .filter(|v| v.camera < rig.len())
+                .cloned()
+                .collect(),
         };
         let normalized = normalize(&frame, |c| rig[c].intrinsics);
         let poses: Vec<Isometry3<f64>> = rig.iter().map(|c| c.camera_from_rig).collect();
@@ -354,6 +378,11 @@ impl Session {
             }
             self.coverage.add_errors(v.camera, &e);
         }
+    }
+
+    /// How many frames show the wand in two cameras or more.
+    pub fn frame_count(&self) -> usize {
+        self.frames.values().filter(|v| v.len() >= 2).count()
     }
 
     /// The frames with the wand in two cameras or more, in order of `k`.
@@ -387,6 +416,15 @@ impl Session {
         self.solved = Some(rig);
         self.coverage.reset_errors();
         Ok(solution)
+    }
+
+    /// The live RMS follows the solution of `solved`, a copy of this session taken before
+    /// it was solved (so its cameras are this one's first), as if this one had solved.
+    pub fn adopt(&mut self, solved: &Session) {
+        if let Some(rig) = &solved.solved {
+            self.solved = Some(rig.clone());
+            self.coverage.reset_errors();
+        }
     }
 }
 
@@ -454,7 +492,11 @@ pub fn solve(
     }
     let (focal_scale, initial) = match (best, last_err) {
         (Some(b), _) => b,
-        (None, Some(e)) => return Err(SolveError::Init(e)),
+        (None, Some(InitError::Unconnected(cams))) => {
+            return Err(SolveError::Unconnected(
+                cams.into_iter().map(|c| macs[c]).collect(),
+            ));
+        }
         (None, None) => return Err(SolveError::TooFewFrames(0)),
     };
 
@@ -565,7 +607,7 @@ pub fn solve(
                 warnings.push(SolveWarning::GravityDisagrees { deg });
             }
         }
-        Err(_) => warnings.push(SolveWarning::NoFloor),
+        Err(_) => warnings.push(SolveWarning::NoFloor { reference: macs[0] }),
     }
     let mut rig = Rig {
         cameras: cameras

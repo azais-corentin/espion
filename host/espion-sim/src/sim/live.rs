@@ -41,6 +41,7 @@ use super::{
     Config, Frame, Simulation, frame_time_ns,
     noise::{key, tag},
     render::Picture,
+    scene::WandPhase,
     truth::{Truth, TruthFrame, TruthWriter},
 };
 use crate::board::{Board, BoardConfig, Capture, Late, LinkConfig, Sensor, Trigger, encode_line};
@@ -394,6 +395,37 @@ impl LiveSim {
     /// The grandmaster drops out at the next frame stepped, for `outage_s`.
     pub fn failover(&self, outage_s: f64) {
         self.shared.lock().sim.failover(outage_s);
+    }
+
+    /// Every bumped camera back to its pose at the start, from the next frame stepped (the
+    /// bump counters stay).
+    pub fn reset_bumps(&self) {
+        self.shared.lock().sim.reset_bumps();
+    }
+
+    /// The boards whose camera is off its pose at the start (bumped, not put back).
+    pub fn displaced(&self) -> Vec<usize> {
+        self.shared.lock().sim.displaced()
+    }
+
+    /// The wand's session starts over now: waved over every camera, laid down on the floor,
+    /// left there; `false` without a wand.
+    pub fn restart_wand(&self) -> bool {
+        let t = self.elapsed().as_secs_f64();
+        self.shared.lock().sim.restart_wand(t)
+    }
+
+    /// The wand's phase now and the seconds left in it (infinite once it lies on the floor);
+    /// `None` without a wand or before its session.
+    pub fn wand_phase(&self) -> Option<(WandPhase, f64)> {
+        let t = self.elapsed().as_secs_f64();
+        self.shared.lock().sim.scene().wand_phase(t)
+    }
+
+    /// A grandmaster outage running now: the seconds until its link is up again.
+    pub fn outage_left_s(&self) -> Option<f64> {
+        let t = self.elapsed().as_secs_f64();
+        self.shared.lock().sim.outage_left_s(t)
     }
 
     /// The truth of frame `k`, while it is kept (the last two seconds).

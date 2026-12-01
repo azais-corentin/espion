@@ -296,9 +296,73 @@ fn the_wand_lying_on_the_floor_is_refused_as_refinement_data() {
     assert_eq!(upkeep.status()[3].status, Status::Bumped);
     let e = upkeep.refine().expect_err("refused");
     eprintln!("refused: {e}");
+    // The upkeep's count of places told so before the refinement was asked for.
+    let (places, needed) = upkeep.positions();
+    assert!(places < 10 && needed == 30, "{places} of {needed}");
     assert!(
         matches!(e, espion_calib::refine::RefineError::TooFewPositions { found, .. } if found < 10),
         "{e}"
     );
     assert_eq!(upkeep.rig(), &rig0);
+}
+
+#[test]
+fn the_floor_found_stays_found_when_the_wand_is_waved_again() {
+    // The wand waved for 40 s, laid down and left still; at 46 s picked up and waved again.
+    let mut cfg = sim::Config {
+        seed: SEED,
+        duration_s: 52.0,
+        ..sim::Config::default()
+    };
+    cfg.scene.markers.count = 0;
+    cfg.scene.wand = Some(WandConfig::default());
+    let restart_k = 46 * 120;
+    let mut events = Simulation::new(cfg)
+        .expect("a valid scenario")
+        .into_events();
+    let mut pipeline = Pipeline::new(Config::default(), Rig::default());
+    let mut cal = Calibrator::new(CalibrateOptions::default());
+    let (mut restarted, mut floor_at) = (false, None);
+    let mut out = Vec::new();
+    let mut feed = |pipeline: &Pipeline, out: &mut Vec<TrackedFrame>| {
+        for f in out.drain(..) {
+            cal.frame(pipeline, &f);
+            if floor_at.is_none() && cal.progress().floor {
+                floor_at = Some(f.set.k);
+            }
+        }
+    };
+    while let Some(e) = events.next() {
+        if !restarted && events.sim().next_k() >= restart_k {
+            assert!(events.sim_mut().restart_wand(46.0));
+            restarted = true;
+        }
+        pipeline.receive(e.arrival_ns, e.source, &e.bytes, &mut out);
+        feed(&pipeline, &mut out);
+    }
+    while let Some(d) = pipeline.deadline() {
+        pipeline.poll(d, &mut out);
+        feed(&pipeline, &mut out);
+    }
+    let progress = cal.progress();
+    eprintln!("floor found at frame {floor_at:?}, the wand picked up at {restart_k}");
+    assert!(floor_at.is_some_and(|k| k < restart_k), "{floor_at:?}");
+    // Waved again: still in no camera now, the floor kept.
+    assert!(
+        progress
+            .cameras
+            .iter()
+            .all(|c| c.still_s < progress.need_still_s),
+        "{progress:?}"
+    );
+    assert!(progress.floor);
+    assert_eq!((progress.need_still_s, progress.need_coverage), (1.5, 0.6));
+    // The solve finds the spell on the floor among the session's frames.
+    let solution = cal.solve().expect("solves");
+    assert!(solution.world.is_ok(), "{:?}", solution.report.warnings);
+    assert!(
+        solution.report.warnings.is_empty(),
+        "{:?}",
+        solution.report.warnings
+    );
 }

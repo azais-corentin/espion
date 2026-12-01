@@ -45,7 +45,9 @@ pub struct Score {
     pub frames: u64,
     /// True markers seen by two cameras or more.
     pub visible: u64,
-    /// Markers matched to a true marker.
+    /// Visible true markers matched to a marker: `matched + misses == visible`. A marker
+    /// matched to a true marker fewer than two cameras saw (a prediction coasting through a
+    /// dark frame or an occlusion) is neither counted here nor a ghost.
     pub matched: u64,
     pub misses: u64,
     pub ghosts: u64,
@@ -144,7 +146,9 @@ impl Scorer {
             }
             t_used[ti] = true;
             m_used[mi] = true;
-            s.matched += 1;
+            if truth[ti].cameras >= 2 {
+                s.matched += 1;
+            }
             if markers[mi].seen {
                 s.errors.push(d);
             }
@@ -219,5 +223,31 @@ mod tests {
         assert_eq!(sc.stray, 1);
         assert_eq!(sc.id_switches, 2);
         assert!((sc.quantile(1.0) - 0.002).abs() < 1e-12);
+    }
+
+    #[test]
+    fn predictions_through_a_dark_frame_are_not_matches_of_visible_markers() {
+        // The wand's four markers lying still, a dark frame (LEDs off: no camera sees them)
+        // between two lit ones; through the dark frame the tracker coasts on its predictions.
+        let mut s = Scorer::default();
+        let lit: Vec<TruthMarker> = (0..4).map(|i| truth(i, f64::from(i), 3)).collect();
+        let dark: Vec<TruthMarker> = (0..4).map(|i| truth(i, f64::from(i), 0)).collect();
+        let seen: Vec<Marker> = (0..4).map(|i| marker(20 + i, f64::from(i))).collect();
+        let coasting: Vec<Marker> = seen
+            .iter()
+            .map(|m| Marker {
+                seen: false,
+                ..m.clone()
+            })
+            .collect();
+        s.frame(&lit, &seen);
+        s.frame(&dark, &coasting);
+        s.frame(&lit, &seen);
+        let sc = s.score();
+        assert_eq!(sc.visible, 8);
+        assert_eq!(sc.matched, 8);
+        assert_eq!(sc.matched + sc.misses, sc.visible);
+        assert_eq!((sc.ghosts, sc.stray, sc.id_switches), (0, 0, 0));
+        assert_eq!(sc.errors.len(), 8);
     }
 }

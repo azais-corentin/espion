@@ -201,7 +201,14 @@ fn a_bump_shows_in_the_next_state() {
     let after = sim.rig().cameras[1].pose;
     assert!((before.rotation.angle_to(&after.rotation).to_degrees() - 1.0).abs() < 1e-9);
     assert_eq!(sim.truth().bumps.len(), 1);
+    assert_eq!(sim.displaced(), vec![1]);
     assert!(sim.bump(2).is_err());
+    // Put back from the next frame: its pose at the start, its counter kept.
+    sim.reset_bumps();
+    assert!(sim.displaced().is_empty());
+    assert_eq!(sim.rig().cameras[1].pose, before);
+    assert_eq!(sim.truth().bumps.len(), 2);
+    assert_eq!(state(&s, addrs[1], seq + 1).imu.unwrap().bumps, 1);
 }
 
 #[test]

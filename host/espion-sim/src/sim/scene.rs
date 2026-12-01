@@ -400,6 +400,22 @@ impl WandSession {
         }
         Some((WandPhase::Floor, self.floor))
     }
+
+    /// The wand's phase at `t` and the seconds left in it (infinite on the floor); `None`
+    /// before the session.
+    fn phase(&self, t: f64) -> Option<(WandPhase, f64)> {
+        let c = &self.cfg;
+        let s = t - c.start_s;
+        if s < 0.0 {
+            None
+        } else if s < c.wave_s {
+            Some((WandPhase::Wave, c.wave_s - s))
+        } else if s < c.wave_s + c.place_s {
+            Some((WandPhase::Place, c.wave_s + c.place_s - s))
+        } else {
+            Some((WandPhase::Floor, f64::INFINITY))
+        }
+    }
 }
 
 /// The scene.
@@ -478,6 +494,22 @@ impl Scene {
     /// Where the wand lies on the floor (world from wand frame); `None` without a wand.
     pub fn wand_floor(&self) -> Option<Isometry3<f64>> {
         self.wand.as_ref().map(|w| w.floor)
+    }
+
+    /// The wand's phase at `t` and the seconds left in it (infinite once it lies on the
+    /// floor); `None` without a wand or before its session.
+    pub fn wand_phase(&self, t: f64) -> Option<(WandPhase, f64)> {
+        self.wand.as_ref().and_then(|w| w.phase(t))
+    }
+
+    /// The wand's session starts over at `t`: picked up, waved over the same tour, laid
+    /// down at the same place on the floor, left there. `false` without a wand.
+    pub fn restart_wand(&mut self, t: f64) -> bool {
+        let Some(w) = &mut self.wand else {
+            return false;
+        };
+        w.cfg.start_s = t;
+        true
     }
 
     /// The radius of marker `id`'s sphere, m.
@@ -582,5 +614,50 @@ mod tests {
         s.markers(20.0, &mut m);
         let d = (m[Wand::LONG].1 - m[Wand::SHORT].1).norm();
         assert!((d - 0.4).abs() < 1e-12);
+    }
+
+    #[test]
+    fn the_wand_restarts_its_session_from_the_floor() {
+        let cfg = SceneConfig {
+            markers: MarkersConfig {
+                count: 0,
+                ..MarkersConfig::default()
+            },
+            wand: Some(WandConfig::default()),
+            occluders: OccludersConfig::default(),
+        };
+        let rig = crate::sim::rig::SimRig::new(&crate::sim::config::RigConfig::default(), 5);
+        let cams: Vec<Camera> = rig
+            .cameras
+            .iter()
+            .map(|c| Camera {
+                intrinsics: c.full,
+                ..c.camera
+            })
+            .collect();
+        let mut s = Scene::new(&cfg, &cams, 5);
+        let (phase, left) = s.wand_phase(10.0).unwrap();
+        assert_eq!(phase, WandPhase::Wave);
+        assert!((left - 30.0).abs() < 1e-9);
+        assert_eq!(s.wand_phase(41.5).unwrap().0, WandPhase::Place);
+        assert_eq!(
+            s.wand_phase(60.0).unwrap(),
+            (WandPhase::Floor, f64::INFINITY)
+        );
+        let floor = s.wand_floor();
+        assert!(s.restart_wand(60.0));
+        let (phase, left) = s.wand_phase(70.0).unwrap();
+        assert_eq!(phase, WandPhase::Wave);
+        assert!((left - 30.0).abs() < 1e-9);
+        // The same tour from its start, and the same place on the floor at the end.
+        assert_eq!(
+            s.wand_pose(70.0),
+            Scene::new(&cfg, &cams, 5).wand_pose(10.0)
+        );
+        assert_eq!(
+            s.wand_pose(110.0).unwrap(),
+            (WandPhase::Floor, floor.unwrap())
+        );
+        assert_eq!(s.wand_floor(), floor);
     }
 }

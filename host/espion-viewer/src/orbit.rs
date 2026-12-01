@@ -5,11 +5,13 @@ use eframe::egui::{Pos2, Rect, Vec2, pos2};
 use nalgebra::{Point3, Vector3};
 
 /// Vertical field of view, radians.
-const FOV_Y: f64 = 50.0 * std::f64::consts::PI / 180.0;
+const FOV_Y: f64 = 40.0 * std::f64::consts::PI / 180.0;
 /// Points closer to the eye than this along the view axis are not drawn, m.
 const NEAR: f64 = 0.05;
-/// Highest and lowest elevation, radians (short of the poles, where "up" turns over).
-const PITCH_MAX: f64 = 1.5;
+/// Highest elevation, radians (short of the pole, where "up" turns over).
+const PITCH_MAX: f64 = 1.45;
+/// Lowest elevation, radians: a little under the floor, never from below it.
+const PITCH_MIN: f64 = -0.15;
 /// Nearest and farthest distance from the target, m.
 const DISTANCE: (f64, f64) = (0.3, 60.0);
 /// Radians of turn per point of drag.
@@ -48,7 +50,7 @@ impl Orbit {
         Self {
             target: nalgebra::center(&min, &max),
             yaw: -2.2,
-            pitch: 0.55,
+            pitch: 0.6,
             distance: (radius / (FOV_Y / 2.0).sin()).clamp(DISTANCE.0, DISTANCE.1),
         }
     }
@@ -63,8 +65,7 @@ impl Orbit {
     /// down raises the eye.
     pub fn rotate(&mut self, delta: Vec2) {
         self.yaw -= f64::from(delta.x) * TURN_PER_POINT;
-        self.pitch =
-            (self.pitch + f64::from(delta.y) * TURN_PER_POINT).clamp(-PITCH_MAX, PITCH_MAX);
+        self.pitch = (self.pitch + f64::from(delta.y) * TURN_PER_POINT).clamp(PITCH_MIN, PITCH_MAX);
     }
 
     /// Moves the eye towards the target for a scroll of `points` up (away for down).
@@ -219,7 +220,7 @@ mod tests {
         o.rotate(Vec2::new(0.0, 10_000.0));
         assert_eq!(o.pitch, PITCH_MAX);
         o.rotate(Vec2::new(0.0, -20_000.0));
-        assert_eq!(o.pitch, -PITCH_MAX);
+        assert_eq!(o.pitch, PITCH_MIN);
         // Still a proper view straight from above or below.
         let p = o.projector(rect());
         assert!(close(p.project(&o.target).unwrap(), rect().center()));
