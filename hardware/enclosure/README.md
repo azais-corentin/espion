@@ -54,18 +54,18 @@ script's parameters name every size. The board values come from the board STEP
 - `top_h` and `bot_h`: the tallest part on each side.
 - `lens_x` and `lens_y`: the lens cutout centre.
 - `hole_x`: the mounting holes.
-- `usb_*`, `rec_*` and `rj_*`: J2 (its mouth, shell width and top) and the J1 mouth.
+- `usb_*`, `rec_*` and `rj_*`: J2 (its shell width, height and mouth centre) and the J1 mouth.
 - `sw*`: the switches.
 
 The camera module comes from `../lib/Module_SZYTF.3dshapes/` (its drawing is not to scale).
 
-- **North face, flat** (user decision 2026-12-01). It sits at `usb_face`, 0.04 mm behind J2's
-  USB-C mouth, so the receptacle is flush. Over and under the board's north edge the wall is
-  2.4 mm, and the front shell has a slot for the receptacle shell (`rec_w`, `rec_top`,
-  `usb_clr`). The board edge shows as a 1.6 mm strip, 0.45 mm behind the face, either side of
-  the board's FFC notch. In front of the notch the wall closes that band; behind it a pocket
-  (`ffc_wall`, `notch_hw`) leaves room for the FFC loop and the TRIG wires. A relief clears C31
-  under the wall.
+- **North face, flat, no board in sight** (user decisions 2026-12-01). A 0.8 mm wall (`skin_t`)
+  covers the board's north edge, `edge_clr` = 0.2 mm in front of it (the board's outline
+  tolerance), so the face sits at `usb_face`. J2's USB-C mouth is then about 0.5 mm behind the
+  face, in a rounded opening that follows its shell with 0.1 mm clearance (`rec_w`, `rec_h`,
+  `usb_clr`): no board shows round it. A plug's shell passes the opening; its overmold stops on
+  the case face. Behind the wall a pocket (`ffc_wall`, `notch_hw`) leaves room for the FFC
+  loop and the TRIG wires over the board's FFC notch, and a relief clears C31.
 - **J3 removed.** The flat face leaves no room for a plug in J3 (TRIG): its wires are soldered
   to J3's pads instead and run down through the FFC notch beside the cable (user decision
   2026-12-01; the PCB is unchanged). The assembly leaves J3 out.
@@ -152,7 +152,11 @@ Run on this design (2026-12-01, board commit 32967e5):
 - **Back of the module.** The parts on the module's back are not modelled. The cradle touches
   only the rings round the holes.
 - **FFC room.** The FFC stiffener and J4's insertion depth are not known. The loop has room up
-  to `ffc_wall` (2 mm past the notch edge); a longer stiffener needs a thinner wall there.
+  to `ffc_wall`, 3.2 mm past the notch edge (the board edge plus `edge_clr`); a longer stiffener
+  would need the cover wall there thinner than `skin_t`.
+- **USB-C plugs.** The receptacle sits about 0.5 mm behind the face. Plugs whose overmold
+  meets the face before their shell is fully in would not latch; standard plugs leave more than
+  that between overmold and receptacle. Try your cables on the first print.
 - **Narrow band-pass filter off axis.** An interference filter's passband moves toward shorter
   wavelengths off axis, roughly 40 nm at the 39.7° field edge for a typical coating. The image
   edges may lose 850 nm light. Check this on the first images.

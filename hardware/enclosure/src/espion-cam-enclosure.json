@@ -75,9 +75,25 @@
   {
    "command": "parameters.add",
    "params": {
+    "name": "edge_clr",
+    "expression": "0.2 mm",
+    "comment": "board edge to the north cover wall (JLCPCB outline tolerance)"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "skin_t",
+    "expression": "0.8 mm",
+    "comment": "north wall in front of the board edge: 2 perimeters (user decision 2026-12-01: hide the board)"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
     "name": "usb_face",
-    "expression": "32.45 mm",
-    "comment": "flat north face, just behind J2's USB-C mouth (32.49): the receptacle is flush"
+    "expression": "brd_half + edge_clr + skin_t",
+    "comment": "flat north face; J2's USB-C mouth (32.49) sits about 0.5 mm behind it"
    }
   },
   {
@@ -425,12 +441,12 @@
      ],
      [
       34.9,
-      32.45,
+      33.0,
       7.0
      ],
      [
       -34.9,
-      32.45,
+      33.0,
       7.0
      ]
     ],
@@ -455,12 +471,12 @@
      ],
      [
       34.9,
-      32.45,
+      33.0,
       -8.0
      ],
      [
       -34.9,
-      32.45,
+      33.0,
       -8.0
      ]
     ],
@@ -1679,8 +1695,8 @@
    "command": "parameters.add",
    "params": {
     "name": "ffc_wall",
-    "expression": "31.0 mm",
-    "comment": "north wall inner face over the FFC notch: room for the FFC loop and the TRIG wires"
+    "expression": "brd_half + edge_clr",
+    "comment": "north wall inner face over the FFC notch: room for the FFC loop and the TRIG wires, skin_t in front"
    }
   },
   {
@@ -1719,8 +1735,8 @@
    "command": "parameters.add",
    "params": {
     "name": "usb_clr",
-    "expression": "0.25 mm",
-    "comment": "clearance round the J2 shell"
+    "expression": "0.1 mm",
+    "comment": "clearance round the J2 shell in the opening"
    }
   },
   {
@@ -1860,7 +1876,7 @@
      "-lip_h - 0.2 mm"
     ],
     "length": "2*xi",
-    "width": "wall + 0.3 mm",
+    "width": "brd_half + edge_clr - (n_in - 0.1 mm)",
     "height": "pcb_t + lip_h + 0.2 mm",
     "operation": "cut",
     "targets": [
@@ -1925,39 +1941,113 @@
    }
   },
   {
-   "command": "solid.box",
+   "command": "parameters.add",
    "params": {
-    "corner": [
-     "lens_x - notch_hw",
-     "ffc_wall",
-     "0 mm"
-    ],
-    "length": "2*notch_hw",
-    "width": "usb_face - ffc_wall",
-    "height": "pcb_t + 0.1 mm",
-    "operation": "join",
-    "targets": [
-     "FrontShell"
-    ],
-    "name": "FfcNotchWall"
+    "name": "rec_h",
+    "expression": "3.16 mm",
+    "comment": "J2 shell height (HRO drawing)"
    }
   },
   {
-   "command": "solid.box",
+   "command": "parameters.add",
    "params": {
-    "corner": [
-     "usb_x - rec_w/2 - usb_clr",
-     "usb_face - wall - 0.5 mm",
-     "pcb_t - 0.5 mm"
+    "name": "usb_z",
+    "expression": "pcb_t + 0.1 mm + rec_h/2",
+    "comment": "J2 mouth centre height (shell 0.1 mm above the board)"
+   }
+  },
+  {
+   "command": "sketch.create",
+   "params": {
+    "plane": {
+     "origin": [
+      0,
+      "usb_face",
+      0
+     ],
+     "x_dir": [
+      1,
+      0,
+      0
+     ],
+     "y_dir": [
+      0,
+      0,
+      1
+     ]
+    },
+    "name": "SkUsbOpening"
+   }
+  },
+  {
+   "command": "sketch.draw.dimensioned",
+   "params": {
+    "command": "sketch.slot.overall",
+    "params": {
+     "p0": [
+      -24.0,
+      3.28
+     ],
+     "p1": [
+      -14.8,
+      3.28
+     ],
+     "width": 3.36
+    },
+    "dimensions": {
+     "length": "rec_w + 2*usb_clr",
+     "width": "rec_h + 2*usb_clr"
+    }
+   }
+  },
+  {
+   "command": "sketch.dimension",
+   "params": {
+    "entities": [
+     "origin",
+     "a1.center"
     ],
-    "length": "rec_w + 2*usb_clr",
-    "width": "wall + 1 mm",
-    "height": "rec_top + usb_clr - pcb_t + 0.5 mm",
+    "type": "horizontal",
+    "value": "-usb_x - (rec_w + 2*usb_clr)/2 + (rec_h + 2*usb_clr)/2"
+   }
+  },
+  {
+   "command": "sketch.dimension",
+   "params": {
+    "entities": [
+     "origin",
+     "a1.center"
+    ],
+    "type": "vertical",
+    "value": "usb_z"
+   }
+  },
+  {
+   "command": "sketch.dimension",
+   "params": {
+    "entities": [
+     "origin",
+     "a2.center"
+    ],
+    "type": "vertical",
+    "value": "usb_z"
+   }
+  },
+  {
+   "command": "sketch.finish",
+   "params": {}
+  },
+  {
+   "command": "solid.extrude",
+   "params": {
+    "sketch": "SkUsbOpening",
+    "distance": "wall + 0.6 mm",
+    "start_offset": "-0.2 mm",
     "operation": "cut",
     "targets": [
      "FrontShell"
     ],
-    "name": "UsbOpening"
+    "name": "UsbOpeningSlot"
    }
   },
   {
