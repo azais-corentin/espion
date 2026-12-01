@@ -8,9 +8,10 @@ use espion_proto::{
         DetectSettings, DetectState, DetectTiming, EncodeSpan, EncoderState, Encoding, Exposure,
         FRAME_BLOBS_MAX, Format, FrameBlobs, FrameChunk, FrameTiming, GAIN_MAX, GAIN_MIN,
         JPEG_ALIGN, JPEG_FRAME_MAX, JPEG_QUALITY_MAX, JPEG_QUALITY_MIN, JpegRefusal, MAX_DATAGRAM,
-        Message, ModeInfo, Op, Origin, Readout, Reply, Request, Response, Span, State,
-        StreamSettings, TestPattern, auto_exposure, auto_exposure_cap, auto_quality, chunk_count,
-        ijg_scale, pack_blobs,
+        Message, ModeInfo, Op, Origin, PpsMode, PpsState, PtpClock, PtpPort, PtpRollover,
+        PtpSource, PtpStamps, PtpState, PtpTransport, Readout, Reply, Request, Response, Span,
+        State, StreamSettings, TestPattern, auto_exposure, auto_exposure_cap, auto_quality,
+        chunk_count, ijg_scale, pack_blobs,
     },
     kind,
 };
@@ -124,6 +125,44 @@ fn state(max: bool) -> State {
             fault: max,
             available: max,
         },
+        ptp: max.then_some(ptp_max()),
+    }
+}
+
+/// A PTP state whose every field takes its largest encoding.
+fn ptp_max() -> PtpState {
+    PtpState {
+        port: PtpPort::Slave,
+        grandmaster: [u8::MAX; 8],
+        // The longest i64 and i32 in zig-zag varint.
+        offset_ns: Some(i64::MIN),
+        mean_delay_ns: Some(i64::MIN),
+        freq_ppb: i32::MIN,
+        steps: u32::MAX,
+        clock: PtpClock {
+            source: PtpSource::PllF80m,
+            rollover: PtpRollover::Binary,
+            increment_ps: u32::MAX,
+        },
+        transport: PtpTransport::Udp4,
+        stamps: PtpStamps {
+            tx_event: u32::MAX,
+            rx_event: u32::MAX,
+            tx_missing: u32::MAX,
+            rx_missing: u32::MAX,
+            unclaimed: u32::MAX,
+        },
+        pps: Some(PpsState {
+            gpio: u8::MAX,
+            mode: PpsMode::Flexible {
+                interval_ns: u32::MAX,
+                width_ns: u32::MAX,
+            },
+            tick_ps: u32::MAX,
+            captures: u32::MAX,
+            spacing_min_ticks: u32::MAX,
+            spacing_max_ticks: u32::MAX,
+        }),
     }
 }
 
@@ -267,7 +306,76 @@ fn states_round_trip_and_fit_a_datagram() {
             seq: u32::MAX,
             reply: Reply::State(state(max)),
         }));
-        assert!(len <= MAX_DATAGRAM);
+        assert!(len <= MAX_DATAGRAM, "{len}");
+    }
+}
+
+#[test]
+fn every_ptp_variant_round_trips() {
+    let ports = [
+        PtpPort::Initializing,
+        PtpPort::Faulty,
+        PtpPort::Disabled,
+        PtpPort::Listening,
+        PtpPort::PreMaster,
+        PtpPort::Master,
+        PtpPort::Passive,
+        PtpPort::Uncalibrated,
+        PtpPort::Slave,
+    ];
+    let modes = [
+        None,
+        Some(PpsMode::Fixed { ctrl: 0 }),
+        Some(PpsMode::Fixed { ctrl: 15 }),
+        Some(PpsMode::Flexible {
+            interval_ns: 8_333_333,
+            width_ns: 1_000,
+        }),
+    ];
+    for (i, port) in ports.into_iter().enumerate() {
+        let mode = modes[i % modes.len()];
+        let ptp = PtpState {
+            port,
+            grandmaster: [0; 8],
+            offset_ns: matches!(port, PtpPort::Slave | PtpPort::Uncalibrated).then_some(-12),
+            mean_delay_ns: None,
+            freq_ppb: 0,
+            steps: 0,
+            clock: PtpClock {
+                source: if i % 2 == 0 {
+                    PtpSource::Xtal
+                } else {
+                    PtpSource::PllF80m
+                },
+                rollover: if i % 3 == 0 {
+                    PtpRollover::Digital
+                } else {
+                    PtpRollover::Binary
+                },
+                increment_ps: 13_000,
+            },
+            transport: if i % 2 == 0 {
+                PtpTransport::Udp6LinkLocal
+            } else {
+                PtpTransport::Udp4
+            },
+            stamps: PtpStamps::default(),
+            pps: mode.map(|mode| PpsState {
+                gpio: 22,
+                mode,
+                tick_ps: 25_000,
+                captures: 0,
+                spacing_min_ticks: 0,
+                spacing_max_ticks: 0,
+            }),
+        };
+        round_trip(Message::Response(Response {
+            seq: 1,
+            reply: Reply::State(State {
+                ptp: Some(ptp),
+                ..state(false)
+            }),
+        }));
     }
 }
 

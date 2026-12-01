@@ -58,6 +58,10 @@
 //! at a threshold above it, under 10 % cut). Any scene; run it alone with
 //! `POC_ONLY=threshold_cut`.
 //!
+//! `ptp` (first) checks the board's PTP state ([`State::ptp`]): present, the port not faulty,
+//! an offset and a mean delay exactly while slave or uncalibrated, and over 3 s the event
+//! timestamps counting and, with a PPS, about 3 captures. Run it alone with `POC_ONLY=ptp`.
+//!
 //! `soak` streams 640x400 binned at the link rate and changes the mode every 20 s, restarts the
 //! client and sends malformed datagrams in between, for `POC_SOAK_SECS` (default 600).
 
@@ -73,8 +77,8 @@ use espion_proto::cam::{
     AUTO_EXPOSURE_HIGH, AUTO_EXPOSURE_LOW, AUTO_EXPOSURE_PERIOD_MS, AUTO_QUALITY_MIN, CHUNK_MAX,
     CamError, CameraSettings, Counters, DetectSettings, EncoderState, Encoding, Format, FrameBlobs,
     FrameChunk, GAIN_MAX, GAIN_MIN, JPEG_QUALITY_MAX, JPEG_QUALITY_MIN, JpegRefusal, MAX_DATAGRAM,
-    Message, Op, Origin, Readout, Reply, Request, STREAM_TIMEOUT_MS, State, StreamSettings,
-    TestPattern, auto_exposure_cap, chunk_count,
+    Message, Op, Origin, PpsMode, PtpPort, PtpState, Readout, Reply, Request, STREAM_TIMEOUT_MS,
+    State, StreamSettings, TestPattern, auto_exposure_cap, chunk_count,
 };
 use poc_viewer::{
     addr,
@@ -657,7 +661,8 @@ fn settings() {
     b.set_stream(stream(Encoding::Raw8, 0))
         .expect("RAW8 stream");
 
-    let sections: [(&str, Section); 20] = [
+    let sections: [(&str, Section); 21] = [
+        ("ptp", ptp),
         ("sizes", sizes),
         ("rates", rates),
         ("refusals", refusals),
@@ -695,6 +700,61 @@ fn settings() {
     }
     println!("== {} failed checks", b.failures.len());
     assert!(b.failures.is_empty(), "failed checks:\n{summary}");
+}
+
+/// The board's PTP state: present, the port not faulty, an offset and a mean delay exactly
+/// while it tracks a master, sane clock figures, and over 3 s the event timestamps counting
+/// and the PPS (if any) captured about once a second.
+fn ptp(b: &mut Board) {
+    let Some(p0) = b.state().ptp else {
+        b.check(false, || "the state carries no PTP".into());
+        return;
+    };
+    thread::sleep(Duration::from_secs(3));
+    let Some(p) = b.state().ptp else {
+        b.check(false, || "the state lost its PTP".into());
+        return;
+    };
+    println!("  {p:?}");
+    b.check(p.port != PtpPort::Faulty, || {
+        "the PTP port is faulty".into()
+    });
+    let tracking = matches!(p.port, PtpPort::Slave | PtpPort::Uncalibrated);
+    b.check(
+        p.offset_ns.is_some() == tracking && p.mean_delay_ns.is_some() == tracking,
+        || format!("{:?} with offset {:?}", p.port, p.offset_ns),
+    );
+    b.check(
+        p.mean_delay_ns.is_none_or(|d| (0..1_000_000).contains(&d)),
+        || format!("mean delay {:?} ns", p.mean_delay_ns),
+    );
+    b.check(p.freq_ppb.unsigned_abs() < 1_000_000, || {
+        format!("frequency correction {} ppb", p.freq_ppb)
+    });
+    b.check((1_000..=60_000).contains(&p.clock.increment_ps), || {
+        format!("increment {} ps", p.clock.increment_ps)
+    });
+    let events = |p: &PtpState| p.stamps.tx_event.wrapping_add(p.stamps.rx_event);
+    let grew = events(&p).wrapping_sub(events(&p0));
+    println!("  event stamps +{grew} in 3 s");
+    b.check(grew > 0, || "no event timestamps in 3 s".into());
+    match (p0.pps, p.pps) {
+        (Some(a), Some(z)) => {
+            let n = z.captures.wrapping_sub(a.captures);
+            println!("  PPS captures +{n} in 3 s");
+            b.check(z.tick_ps > 0, || "PPS capture tick 0".into());
+            // The 1 Hz pulse: 2 to 4 edges in 3 s; any other rate at least one.
+            if z.mode == (PpsMode::Fixed { ctrl: 0 }) {
+                b.check((2..=4).contains(&n), || format!("{n} PPS captures in 3 s"));
+            } else {
+                b.check(n > 0, || "no PPS capture in 3 s".into());
+            }
+        }
+        (None, None) => println!("  no PPS"),
+        (a, z) => {
+            b.check(false, || format!("the PPS came or went: {a:?} then {z:?}"));
+        }
+    }
 }
 
 /// Sizes, readouts, formats (RAW8 stream), origins.

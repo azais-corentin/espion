@@ -1,7 +1,7 @@
 # poc-viewer
 
 Live view and control of the OV9281 camera of the ESP32-P4-ETH proof of concept, over the
-camera stream of `espion-proto` (`docs/protocol.md`, "Camera stream"; protocol version 8). The
+camera stream of `espion-proto` (`docs/protocol.md`, "Camera stream"; protocol version 9). The
 board runs `firmware/poc-p4-stream` with its `Stream` service; the viewer shows its frames as
 they arrive and sends every camera setting the `ov9281` driver knows (format, size, crop or 2x2
 binning, origin, frame rate and tolerance, exposure or automatic exposure, gain, test pattern),
@@ -15,6 +15,8 @@ the product.
 - `src/net.rs`: the network thread: one request in flight, repeated every 200 ms until answered,
   a poll every 250 ms (which keeps the board's stream alive), chunk reassembly into the newest
   complete frame, the last 1024 blob frames, statistics.
+- `src/ptp.rs`: the board's PTP figures over its last 120 states (30 s of polls): the offset
+  from the master (min, max, mean) and the PPS capture spacing.
 - `src/blobs.rs`: the markers as the window shows them: the blob frames of the last seconds,
   the statistics of one marker (mean, spread, detection rate) and the trails.
 - `src/camera.rs`: the board's checks of a `SetCamera`, run here as the user edits, so the
@@ -100,6 +102,15 @@ third of the picture, by more than half a pixel per frame. Their brightness grow
 times gain, so automatic exposure has something to settle on. The true centres are known
 (`fake::marker_centres`), which is what the accuracy test checks the blobs against. The test
 patterns keep their white bar and white frame number.
+
+Its **PTP** state (`State::ptp`, `fake::ptp_state`) is a made-up lock to a master, from the
+fake's start: listening for 3 s (its own clock identity as grandmaster), uncalibrated for 2 s
+(one clock step, the offset near 50 µs), then slave, the offset decaying from 50 µs into noise
+of ±30 ns and the frequency correction settling at −2400 ppb (time constant 1.5 s), the mean
+delay near 2 µs, Sync and Delay_Req counted at 8 Hz each. Clock `PLL_F80M`, digital rollover,
+13 ns increment; UDP/IPv6 link-local. The PPS (fixed, 1 Hz, GPIO22) is captured once a second
+on a 25 ns timer; the spacing of two captures follows the frequency correction (the timer runs
+from the crystal, the PPS from the steered clock: about 40 000 096 ticks at −2400 ppb), ±1 tick.
 
 Detection runs as on the board: a detector thread takes each captured frame while it is free;
 a frame captured while it is busy is not detected and counts in `detect.frames_skipped`. It runs
@@ -217,6 +228,14 @@ Sans, with IBM Plex Mono for every number that changes (`assets/fonts`, SIL Open
     length**, joined by ID, fading), **Threshold
     mask** (the pixels at or above the threshold in use, tinted lime) and the **Statistics
     window** of the Markers panel.
+  - **PTP** (read-only, at the foot): the board's PTP port (`PTP port`, the **Grandmaster**'s
+    clock identity as `ptp4l` prints it, **Offset from master**, **Mean path delay**), the
+    offset's min / max and mean over the last 120 states (30 s of polls), the **Frequency
+    correction** in ppb, **Clock steps**, the **PTP clock** (source, rollover, increment), the
+    **PTP transport**, the event timestamps (sent and received, missing, unclaimed), and the
+    PPS: its pad, mode, captures, capture tick and the capture spacing in ticks and ns, of the
+    board's last state and over the last states. "The board runs no PTP" when its state has
+    none.
 - **Picture**: fitted, or zoomed with the wheel about the pointer and moved by dragging; a
   double click fits it again. The pixel under the pointer is shown (x, y and its value at the
   frame's depth). With frames off, an empty canvas of the mode's size with the markers on it

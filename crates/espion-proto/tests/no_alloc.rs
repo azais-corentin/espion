@@ -9,7 +9,8 @@ use std::{
 use espion_proto::cam::{
     Blob, CHUNK_MAX, CamError, CameraSettings, Counters, DetectSettings, DetectState, DetectTiming,
     EncodeSpan, EncoderState, Encoding, Format, FrameBlobs, FrameChunk, FrameTiming, JpegRefusal,
-    MAX_DATAGRAM, Message, ModeInfo, Op, Origin, Readout, Reply, Request, Response, Span, State,
+    MAX_DATAGRAM, Message, ModeInfo, Op, Origin, PpsMode, PpsState, PtpClock, PtpPort, PtpRollover,
+    PtpSource, PtpStamps, PtpState, PtpTransport, Readout, Reply, Request, Response, Span, State,
     StreamSettings, TestPattern, pack_blobs,
 };
 
@@ -121,6 +122,35 @@ fn encode_and_decode_allocate_nothing() {
             fault: false,
             available: true,
         },
+        ptp: Some(PtpState {
+            port: PtpPort::Slave,
+            grandmaster: [0x02, 0x11, 0x22, 0xff, 0xfe, 0x33, 0x44, 0x55],
+            offset_ns: Some(-17),
+            mean_delay_ns: Some(2_050),
+            freq_ppb: -3_400,
+            steps: 1,
+            clock: PtpClock {
+                source: PtpSource::PllF80m,
+                rollover: PtpRollover::Digital,
+                increment_ps: 13_000,
+            },
+            transport: PtpTransport::Udp6LinkLocal,
+            stamps: PtpStamps {
+                tx_event: 160,
+                rx_event: 320,
+                tx_missing: 0,
+                rx_missing: 1,
+                unclaimed: 2,
+            },
+            pps: Some(PpsState {
+                gpio: 22,
+                mode: PpsMode::Fixed { ctrl: 0 },
+                tick_ps: 25_000,
+                captures: 20,
+                spacing_min_ticks: 39_999_999,
+                spacing_max_ticks: 40_000_001,
+            }),
+        }),
     };
     let data = [0x5Au8; CHUNK_MAX];
     let frame_len = Encoding::Raw10.frame_bytes(1280, 800).unwrap() as u32;

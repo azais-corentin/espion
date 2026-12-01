@@ -11,7 +11,8 @@ use anyhow::{Context, Result, anyhow};
 use eframe::egui::{self, Margin, Sense, Stroke, Ui, vec2};
 use espion_proto::cam::{
     AUTO_MIN_AREA, CameraSettings, DetectSettings, Encoding, Format, JPEG_QUALITY_MAX,
-    JPEG_QUALITY_MIN, Op, Origin, Readout, TestPattern,
+    JPEG_QUALITY_MIN, Op, Origin, PpsMode, PtpPort, PtpRollover, PtpSource, PtpTransport, Readout,
+    TestPattern,
 };
 use poc_viewer::{
     addr,
@@ -21,6 +22,7 @@ use poc_viewer::{
     echo::Echoes,
     fake::{self, FakeCamera},
     net::{BlobFrame, Client, Command, RETRY_INTERVAL, Stats},
+    ptp::PTP_STATES,
     screen_target::{
         Target,
         check::Report,
@@ -626,6 +628,7 @@ impl App {
         self.markers_section(ui, s);
         self.target_section(ui, s);
         self.display_section(ui);
+        ptp_section(ui, s);
     }
 
     fn markers_section(&mut self, ui: &mut Ui, s: &Stats) {
@@ -2025,6 +2028,152 @@ impl App {
             );
         });
     }
+}
+
+/// The board's PTP port, its clock and its PPS, read-only, at the foot of the rail.
+fn ptp_section(ui: &mut Ui, s: &Stats) {
+    section(ui, "PTP", NEUTRAL, |ui| {
+        let Some(st) = s.state else {
+            caption(ui, "No PTP state from the board yet.");
+            return;
+        };
+        let Some(p) = st.ptp else {
+            caption(ui, "The board runs no PTP.");
+            return;
+        };
+        let ns = |v: Option<i64>| v.map_or_else(|| "–".to_owned(), |v| format!("{v:+} ns"));
+        stat_toned(
+            ui,
+            "PTP port",
+            &format!("{:?}", p.port),
+            p.port == PtpPort::Faulty,
+        );
+        stat(ui, "Grandmaster", &clock_identity(p.grandmaster));
+        stat(ui, "Offset from master", &ns(p.offset_ns));
+        stat(
+            ui,
+            "Mean path delay",
+            &p.mean_delay_ns
+                .map_or_else(|| "–".to_owned(), |d| format!("{d} ns")),
+        );
+        match s.ptp.offset {
+            Some(o) => {
+                stat(
+                    ui,
+                    "Offset min / max",
+                    &format!("{:+} / {:+} ns", o.min_ns, o.max_ns),
+                );
+                stat(ui, "Offset mean", &format!("{:+.1} ns", o.mean_ns));
+                caption(
+                    ui,
+                    &format!(
+                        "Offset over {} of the last {} states (at most {PTP_STATES}).",
+                        o.count, s.ptp.states
+                    ),
+                );
+            }
+            None => caption(ui, "No offset in the last states: the port is not slave."),
+        }
+        stat(ui, "Frequency correction", &format!("{:+} ppb", p.freq_ppb));
+        stat(ui, "Clock steps", &p.steps.to_string());
+        stat(
+            ui,
+            "PTP clock",
+            &format!(
+                "{}, {}, {}.{:03} ns",
+                match p.clock.source {
+                    PtpSource::Xtal => "XTAL",
+                    PtpSource::PllF80m => "PLL_F80M",
+                },
+                match p.clock.rollover {
+                    PtpRollover::Digital => "digital",
+                    PtpRollover::Binary => "binary",
+                },
+                p.clock.increment_ps / 1000,
+                p.clock.increment_ps % 1000
+            ),
+        );
+        stat(
+            ui,
+            "PTP transport",
+            match p.transport {
+                PtpTransport::Udp6LinkLocal => "UDP/IPv6 link-local",
+                PtpTransport::Udp4 => "UDP/IPv4",
+            },
+        );
+        let t = p.stamps;
+        stat(
+            ui,
+            "Event stamps TX / RX",
+            &format!("{} / {}", t.tx_event, t.rx_event),
+        );
+        stat_toned(
+            ui,
+            "Stamps missing TX / RX",
+            &format!("{} / {}", t.tx_missing, t.rx_missing),
+            t.tx_missing > 0 || t.rx_missing > 0,
+        );
+        stat(ui, "Stamps unclaimed", &t.unclaimed.to_string());
+        let Some(pps) = p.pps else {
+            caption(ui, "The board runs no PPS.");
+            return;
+        };
+        stat(ui, "PPS pad", &format!("GPIO{}", pps.gpio));
+        stat(
+            ui,
+            "PPS mode",
+            &match pps.mode {
+                PpsMode::Fixed { ctrl: 0 } => "fixed 0: 1 Hz pulse".to_owned(),
+                PpsMode::Fixed { ctrl } => {
+                    format!(
+                        "fixed {ctrl}: {} Hz",
+                        1u32 << ctrl.saturating_sub(1).min(31)
+                    )
+                }
+                PpsMode::Flexible {
+                    interval_ns,
+                    width_ns,
+                } => format!("flexible: {interval_ns} ns, high {width_ns} ns"),
+            },
+        );
+        stat(ui, "PPS captures", &pps.captures.to_string());
+        stat(
+            ui,
+            "PPS capture tick",
+            &format!("{}.{:03} ns", pps.tick_ps / 1000, pps.tick_ps % 1000),
+        );
+        let ticks = |sp: Option<(u32, u32)>| {
+            sp.map_or_else(|| "–".to_owned(), |(lo, hi)| format!("{lo} / {hi} ticks"))
+        };
+        let in_ns = |sp: Option<(u32, u32)>| {
+            let ns = |t: u32| u64::from(t) * u64::from(pps.tick_ps) / 1000;
+            sp.map_or_else(
+                || "–".to_owned(),
+                |(lo, hi)| format!("{} / {} ns", ns(lo), ns(hi)),
+            )
+        };
+        let last =
+            (pps.spacing_max_ticks != 0).then_some((pps.spacing_min_ticks, pps.spacing_max_ticks));
+        caption(
+            ui,
+            "PPS capture spacing, min / max: since the board's last state (none when no edge \
+             came since), and over the last states.",
+        );
+        stat(ui, "PPS spacing, last state", &ticks(last));
+        stat(ui, "PPS spacing, last state, ns", &in_ns(last));
+        stat(ui, "PPS spacing, last states", &ticks(s.ptp.spacing_ticks));
+        stat(
+            ui,
+            "PPS spacing, last states, ns",
+            &in_ns(s.ptp.spacing_ticks),
+        );
+    });
+}
+
+/// A `clockIdentity` as `ptp4l` and `pmc` print it: `6c1ff7.fffe.0a513c`.
+fn clock_identity(id: [u8; 8]) -> String {
+    let h = |b: &[u8]| b.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    format!("{}.{}.{}", h(&id[..3]), h(&id[3..5]), h(&id[5..]))
 }
 
 /// The screen target over the picture: the outline, and the check's match of the frame shown

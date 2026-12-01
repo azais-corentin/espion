@@ -46,7 +46,10 @@ use espion_proto::cam::{
 };
 use socket2::{Domain, Protocol, Socket, Type};
 
-use crate::addr;
+use crate::{
+    addr,
+    ptp::{PtpHistory, PtpSummary},
+};
 
 /// Poll period when no other request is pending.
 pub const POLL_INTERVAL: Duration = Duration::from_millis(250);
@@ -241,6 +244,8 @@ pub struct Stats {
     pub camera: Option<SocketAddr>,
     /// The board's latest state.
     pub state: Option<State>,
+    /// The board's PTP figures over its last states.
+    pub ptp: PtpSummary,
     /// The newest frame the board's state timed that arrived whole here.
     pub board_frame: Option<BoardFrame>,
     /// The latest refusal, until a request of the same kind succeeds.
@@ -326,6 +331,7 @@ impl Client {
             last_done: None,
             recent: VecDeque::with_capacity(RECENT),
             published: Instant::now(),
+            ptp: PtpHistory::default(),
         };
         let tstop = stop.clone();
         let thread = thread::Builder::new()
@@ -492,6 +498,8 @@ struct Worker {
     /// timing of a frame finds its arrival.
     recent: VecDeque<Arrival>,
     published: Instant,
+    /// The board's PTP figures over its last states, summarised in [`Stats::ptp`].
+    ptp: PtpHistory,
 }
 
 /// Chunks of a frame at most this many frames behind the newest seen are late (stale); a frame
@@ -686,6 +694,8 @@ impl Worker {
         match r.reply {
             Reply::State(s) => {
                 self.stats.state = Some(s);
+                self.ptp.push(s.uptime_us, s.ptp.as_ref());
+                self.stats.ptp = self.ptp.summary();
                 if let Some(timing) = s.timing
                     && let Some(a) = self.recent.iter().rev().find(|a| a.frame == timing.frame)
                 {

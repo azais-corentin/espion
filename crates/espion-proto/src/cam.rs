@@ -720,6 +720,154 @@ pub struct FrameTiming {
     pub send: Span,
 }
 
+/// State of the board's PTP port, as IEEE 1588-2019 names it (`portState`, section 8.2.15.3.1,
+/// in its order there).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum PtpPort {
+    /// The port is starting up.
+    Initializing,
+    /// The port stopped after a fault.
+    Faulty,
+    /// The port is turned off.
+    Disabled,
+    /// Waiting for an Announce message, or for the announce receipt timeout to make it master.
+    Listening,
+    /// Chosen as master, waiting out the qualification time before sending Sync.
+    PreMaster,
+    /// Master: the board's clock is the grandmaster of the domain, or passes time on.
+    Master,
+    /// Neither master nor slave: another port of the domain serves the path.
+    Passive,
+    /// A master was chosen and the clock is being brought to it; not locked yet.
+    Uncalibrated,
+    /// Locked to the master.
+    Slave,
+}
+
+/// Reference clock of the EMAC's IEEE 1588 system time (ESP-IDF `SOC_EMAC_PTP_CLK`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum PtpSource {
+    /// The 40 MHz crystal (25 ns).
+    Xtal,
+    /// The 80 MHz `PLL_F80M` (12.5 ns).
+    PllF80m,
+}
+
+/// How the sub-second field of the EMAC's system time rolls over (the timestamp control's
+/// `TSCTRLSSR` bit).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum PtpRollover {
+    /// Sub-seconds count ns and roll over after 999 999 999.
+    Digital,
+    /// Sub-seconds count 2⁻³¹ s (about 0.466 ns) and roll over after 2³¹ − 1.
+    Binary,
+}
+
+/// The EMAC's IEEE 1588 clock as configured.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct PtpClock {
+    /// Its reference clock.
+    pub source: PtpSource,
+    /// Its sub-second rollover.
+    pub rollover: PtpRollover,
+    /// Sub-second increment: what the sub-second field grows by each time the addend's
+    /// accumulator overflows (fine update), ps: 13 000 for 13 ns in digital rollover, the
+    /// binary step rounded to ps in binary rollover (28 · 2⁻³¹ s ≈ 13 039 ps).
+    pub increment_ps: u32,
+}
+
+/// The network transport of the PTP messages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum PtpTransport {
+    /// UDP over IPv6 link-local, multicast `ff02::181`, ports 319 and 320 (IEEE 1588-2019
+    /// annex D).
+    Udp6LinkLocal,
+    /// UDP over IPv4, multicast `224.0.1.129`, ports 319 and 320 (annex C).
+    Udp4,
+}
+
+/// The hardware timestamps of the PTP event messages, counted since boot. Each wraps at
+/// `u32::MAX`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub struct PtpStamps {
+    /// Event messages sent with their transmit timestamp.
+    pub tx_event: u32,
+    /// Event messages received with their receive timestamp.
+    pub rx_event: u32,
+    /// Event messages sent whose transmit timestamp never came back.
+    pub tx_missing: u32,
+    /// Event messages received without a receive timestamp.
+    pub rx_missing: u32,
+    /// Timestamps the hardware took that no message claimed (or that a full table dropped).
+    pub unclaimed: u32,
+}
+
+/// What the EMAC's PPS output emits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum PpsMode {
+    /// The fixed PPS of the PPS control field `PPSCTRL0` (0..=15): 0 is a 1 Hz pulse at each
+    /// whole second of the system time, `n` an output of 2ⁿ⁻¹ Hz (ESP-IDF `emac_hal`).
+    Fixed {
+        /// The `PPSCTRL0` value.
+        ctrl: u8,
+    },
+    /// The flexible PPS (ESP-IDF `emac_ptp_struct.h`: `pps0_interval`, `pps0_width`): a pulse
+    /// train of a set interval and width, started at a target time.
+    Flexible {
+        /// Period of the train, ns.
+        interval_ns: u32,
+        /// High time of each pulse, ns.
+        width_ns: u32,
+    },
+}
+
+/// The board's PPS output and its capture through ETM (a GPIO event latching a timer).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct PpsState {
+    /// The GPIO pad that carries the PPS.
+    pub gpio: u8,
+    /// What the PPS output emits.
+    pub mode: PpsMode,
+    /// Tick of the capture timer, ps (25 000 for `PLL_F80M` / 2).
+    pub tick_ps: u32,
+    /// Edges captured since boot. Wraps at `u32::MAX`.
+    pub captures: u32,
+    /// Shortest spacing of consecutive captures, timer ticks: over the captures made since the
+    /// previous [`State`] was made, each against the capture before it (which may be older);
+    /// 0 when there is no such pair (no capture since, or the first one since boot).
+    pub spacing_min_ticks: u32,
+    /// Longest spacing of those captures, timer ticks; 0 as `spacing_min_ticks`.
+    pub spacing_max_ticks: u32,
+}
+
+/// The board's PTP (IEEE 1588) port and the EMAC clock it steers ([`State::ptp`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct PtpState {
+    /// The port's state.
+    pub port: PtpPort,
+    /// `clockIdentity` of the current grandmaster; the board's own while it is master.
+    pub grandmaster: [u8; 8],
+    /// The last offset of the board's clock from the master, ns (positive: the board is
+    /// ahead); `None` unless the port is [`PtpPort::Slave`] or [`PtpPort::Uncalibrated`].
+    pub offset_ns: Option<i64>,
+    /// The last mean path delay to the master, ns; `None` as `offset_ns`.
+    pub mean_delay_ns: Option<i64>,
+    /// Frequency correction applied to the PTP clock against its nominal rate, ppb
+    /// (positive: faster).
+    pub freq_ppb: i32,
+    /// Steps of the clock (time set at once instead of slewed) since boot. Wraps at
+    /// `u32::MAX`.
+    pub steps: u32,
+    /// The clock's configuration.
+    pub clock: PtpClock,
+    /// The transport of the PTP messages.
+    pub transport: PtpTransport,
+    /// The hardware timestamps.
+    pub stamps: PtpStamps,
+    /// The PPS output and its capture; `None` when the board runs none.
+    pub pps: Option<PpsState>,
+}
+
 /// The board's complete state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct State {
@@ -741,6 +889,8 @@ pub struct State {
     pub timing: Option<FrameTiming>,
     /// The blob detector.
     pub detect: DetectState,
+    /// The PTP port and clock; `None` when the board runs no PTP.
+    pub ptp: Option<PtpState>,
 }
 
 /// Why the board refused a request. The first six mirror `ov9281::Error`, rates in
@@ -929,6 +1079,10 @@ impl core::error::Error for CamError {}
 
 /// The answer of a [`Response`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "no_std without alloc rules out boxing the state; its few hundred bytes are fine"
+)]
 pub enum Reply {
     /// The request was applied (or only read); the state after it.
     State(State),
@@ -1217,6 +1371,10 @@ impl<'a> FrameBlobs<'a> {
 
 /// A camera stream message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "no_std without alloc rules out boxing the state; its few hundred bytes are fine"
+)]
 pub enum Message<'a> {
     /// `0x20`.
     Request(Request),

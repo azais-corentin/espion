@@ -6,7 +6,7 @@ protocol version and updates this page and its changelog in the same commit.
 > **Status.** The tracking messages (`0x01`..`0x11`) are a draft, not implemented. Settled:
 > header, versioning (exact match), boards identified by their Ethernet MAC, Q11.5 blob
 > coordinates; their other fields may still change. The [camera stream](#camera-stream)
-> (`0x20`..`0x23`) is implemented (version 8).
+> (`0x20`..`0x23`) is implemented (version 9).
 
 ## Transport (tracking)
 
@@ -30,7 +30,7 @@ protocol version and updates this page and its changelog in the same commit.
 | Offset | Size | Field | Meaning |
 |---|---|---|---|
 | 0 | 2 | magic | `0x45 0x53` (`"ES"`). Anything else is not an espion packet |
-| 2 | 1 | version | Protocol version, currently `4` |
+| 2 | 1 | version | Protocol version, currently `9` |
 | 3 | 1 | kind | Message kind (table below) |
 | 4 | … | body | [postcard](https://postcard.jamesmunns.com/wire-format)-encoded struct for (`version`, `kind`) |
 
@@ -198,6 +198,7 @@ the `poc-viewer` host app; not by the tracking path above.
 | uptime_us | `u64` | µs since boot, the clock of the frame timestamps |
 | timing | `Option<FrameTiming>` | The last frame sent whole and its time on the board (below); `None` before the first |
 | detect | `DetectState` | The blob detector (below) |
+| ptp | `Option<PtpState>` | The PTP port and the EMAC clock it steers (below); `None` when the board runs no PTP |
 
 `ModeInfo`: `sensor_clock_mhz: u8` (80 or 96), `exceeds_datasheet_clock: bool` (96 MHz),
 `hts: u16`, `vts: u16`, `psv: bool`, `frame_rate_mhz: u32` (at the nominal 24 MHz XVCLK),
@@ -245,6 +246,51 @@ reads it out starts before the capture (`start_us` < 0).
 The host reads it at its poll rate, so it sees a sample of the frames, not each one. A host
 that received the frame whole can place the board's clock against its own: the frame's last
 chunk arrived no earlier than `timestamp_us + send.end_us`.
+
+`PtpState`, the board's PTP (IEEE 1588) port and the EMAC's IEEE 1588 clock:
+
+| Field | Type | Meaning |
+|---|---|---|
+| port | `PtpPort` | The port's state, IEEE 1588-2019 `portState` in its order: `Initializing`, `Faulty`, `Disabled`, `Listening`, `PreMaster`, `Master`, `Passive`, `Uncalibrated`, `Slave` |
+| grandmaster | `[u8; 8]` | `clockIdentity` of the current grandmaster; the board's own while it is master |
+| offset_ns | `Option<i64>` | The last offset of the board's clock from the master, ns (positive: the board is ahead); `None` unless the port is `Slave` or `Uncalibrated` |
+| mean_delay_ns | `Option<i64>` | The last mean path delay to the master, ns; `None` as `offset_ns` |
+| freq_ppb | `i32` | Frequency correction applied to the clock against its nominal rate, ppb (positive: faster) |
+| steps | `u32` | Clock steps (time set at once instead of slewed) since boot. Wraps |
+| clock | `PtpClock` | The clock's configuration (below) |
+| transport | `PtpTransport` | `Udp6LinkLocal` (UDP/IPv6 link-local, `ff02::181`, ports 319 and 320) or `Udp4` (UDP/IPv4, `224.0.1.129`, ports 319 and 320) |
+| stamps | `PtpStamps` | The hardware timestamps of the event messages (below) |
+| pps | `Option<PpsState>` | The PPS output and its capture (below); `None` when the board runs none |
+
+`PtpClock`: `source: PtpSource` (`Xtal`, the 40 MHz crystal, 25 ns; `PllF80m`, 80 MHz,
+12.5 ns), `rollover: PtpRollover` (`Digital`: sub-seconds in ns, rolling over after
+999 999 999; `Binary`: sub-seconds in 2⁻³¹ s, rolling over after 2³¹ − 1) and
+`increment_ps: u32`, the sub-second increment added each time the addend's accumulator
+overflows, ps (13 000 for 13 ns in digital rollover; the binary step rounded to ps).
+
+`PtpStamps`, since boot, each wrapping at `u32::MAX`:
+
+| Field | Type | Meaning |
+|---|---|---|
+| tx_event | `u32` | Event messages sent with their transmit timestamp |
+| rx_event | `u32` | Event messages received with their receive timestamp |
+| tx_missing | `u32` | Event messages sent whose transmit timestamp never came back |
+| rx_missing | `u32` | Event messages received without a receive timestamp |
+| unclaimed | `u32` | Timestamps the hardware took that no message claimed (or that a full table dropped) |
+
+`PpsState`, the EMAC's PPS output and its capture through ETM (a GPIO event latching a
+timer):
+
+| Field | Type | Meaning |
+|---|---|---|
+| gpio | `u8` | The GPIO pad that carries the PPS |
+| mode | `PpsMode` | `Fixed { ctrl: u8 }`: the fixed PPS, `PPSCTRL0` 0..=15 (0: a 1 Hz pulse at each whole second, `n`: 2ⁿ⁻¹ Hz); `Flexible { interval_ns: u32, width_ns: u32 }`: a pulse train of that period and high time, started at a target time |
+| tick_ps | `u32` | Tick of the capture timer, ps (25 000 for `PLL_F80M` / 2) |
+| captures | `u32` | Edges captured since boot. Wraps |
+| spacing_min_ticks, spacing_max_ticks | `u32`, `u32` | Shortest and longest spacing of consecutive captures, timer ticks: over the captures made since the previous state was made, each against the capture before it (which may be older); 0 when there is no such pair (no capture since, or the first one since boot). With the host polling faster than the PPS, most states carry 0 |
+
+A full `ptp` takes at most 108 bytes (`None`: 1), so the largest response is 335 bytes, well
+within one datagram (1452).
 
 `CamError`, the first six mirroring `ov9281::Error` variant for variant (rates in mHz):
 
@@ -494,3 +540,4 @@ The fake camera, which detects whole frames, sends one strip of the frame's heig
 | 6 | Camera stream: `FrameBlobs` gains `timing: DetectTiming` (the frame's detection on the board: the strips' start and end, the result's publication, the datagram's queueing, the measure's processor time, and the longest per-strip start wait, detect, copy wait and hold against the hold allowed), so at most 80 blobs; `DetectState` gains `frames_cut`. Everything else of version 5 stays |
 | 7 | Camera stream: `FrameTiming::encode` becomes `Option<EncodeSpan>` (`start_us: i32`, `input_end_us: u32`, `end_us: u32`), so an encode fed strip by strip during the readout can start before the capture and report when its last rows went in. Everything else of version 6 stays |
 | 8 | Camera stream: every blob of `FrameBlobs` gains `id: u32` first (its identity, the same from frame to frame while the board takes it for the same marker, from `espion_vision::track` on the board; never 0, not reused before a restart). A blob takes 21 bytes instead of 17, so a datagram carries at most 64 blobs instead of 80. Everything else of version 7 stays |
+| 9 | Camera stream: `State` gains `ptp: Option<PtpState>` last (the PTP port's state, the grandmaster's `clockIdentity`, offset and mean delay to the master, frequency correction, steps, the EMAC clock's source, rollover and increment, the transport, the event-message timestamp counters, and the PPS output with its capture: pad, mode, timer tick, captures, capture spacing); `None` when the board runs no PTP. Everything else of version 8 stays |
