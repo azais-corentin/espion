@@ -1,0 +1,34 @@
+[package]
+name         = "esp32p4-emac-ptp"
+description  = "IEEE 1588 system time of the ESP32-P4 EMAC: clock source, fine update, steps, rate, PPS output, descriptor timestamps (no_std, PAC only)"
+version      = "0.1.0"
+edition      = "2024"
+rust-version = "1.99"
+license      = "MIT OR Apache-2.0"
+publish      = false
+
+# No .cargo/config.toml: the configuration arithmetic (increment, addend, rollover
+# conversions) builds and tests on the host. Build for the P4 with
+# `--target riscv32imafc-unknown-none-elf`.
+
+[features]
+# `statime::Clock` for `Clock`, so statime steers the EMAC clock.
+statime = ["dep:statime"]
+
+[dependencies]
+# no_std, no alloc. Its filters use f64 (software on the P4's single-precision FPU).
+statime = { version = "0.4.0", default-features = false, optional = true }
+
+# The register blocks: `EMAC_MAC` (the PTP registers sit at its base + 0x700, a block the PAC
+# does not have) and `HP_SYS_CLKRST` (the PTP reference clock's source and enable).
+[target.'cfg(target_arch = "riscv32")'.dependencies]
+# Same version and features as esp-hal 1.2.2 uses (firmware/esp32p4-csi/Cargo.toml).
+esp32p4 = { version = "0.3.0", features = ["critical-section"] }
+
+[lints.rust]
+missing_docs           = "warn"
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+all                        = { level = "warn", priority = -1 }
+undocumented_unsafe_blocks = "warn"

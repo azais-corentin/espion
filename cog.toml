@@ -25,6 +25,10 @@ scopes = [
   "esp32p4-cache",
   # firmware/esp32p4-csi.
   "esp32p4-csi",
+  # firmware/esp32p4-emac-ptp: the EMAC's IEEE 1588 clock, PPS and descriptor timestamps.
+  "esp32p4-emac-ptp",
+  # firmware/esp32p4-etm: the Event Task Matrix, GPIO events and tasks, TIMG1 capture.
+  "esp32p4-etm",
   # firmware/esp32p4-jpeg: hardware JPEG encoder (greyscale) and 2D-DMA driver.
   "esp32p4-jpeg",
   # firmware/esp32p4-perf: cycle, instruction, branch and cache counters of the P4.

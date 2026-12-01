@@ -4,6 +4,8 @@ target/
 # firmware that uses them (cam-p4, poc-p4-eth, poc-p4-stream)
 firmware/esp32p4-cache/Cargo.lock
 firmware/esp32p4-csi/Cargo.lock
+firmware/esp32p4-emac-ptp/Cargo.lock
+firmware/esp32p4-etm/Cargo.lock
 firmware/esp32p4-jpeg/Cargo.lock
 firmware/esp32p4-perf/Cargo.lock
 firmware/esp32p4-pie/Cargo.lock

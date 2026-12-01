@@ -10,6 +10,8 @@ exclude  = [
   "firmware/cam-p4",
   "firmware/esp32p4-cache",
   "firmware/esp32p4-csi",
+  "firmware/esp32p4-emac-ptp",
+  "firmware/esp32p4-etm",
   "firmware/esp32p4-jpeg",
   "firmware/esp32p4-perf",
   "firmware/esp32p4-pie",
