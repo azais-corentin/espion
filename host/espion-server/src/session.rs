@@ -223,7 +223,8 @@ impl Session {
                 }
             }
         }
-        self.pipeline.ingest(at, from, &self.buf[..n]);
+        self.pipeline
+            .receive(at, from, &self.buf[..n], &mut self.closed);
         Ok(())
     }
 

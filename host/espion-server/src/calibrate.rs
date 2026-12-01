@@ -15,7 +15,7 @@ use std::collections::VecDeque;
 use espion_calib::{
     Camera, Distortion, Intrinsics, Mac, Rig, Wand,
     drift::{Drift, DriftOptions, Status},
-    refine::{self, RefineOptions, RefineReport, Sighting},
+    refine::{self, RefineError, RefineOptions, RefineReport, Sighting},
     session::{CameraSetup, FindStats, Session, Solution, SolveError, SolveOptions, Spot},
 };
 use espion_proto::cam::{Blob, CameraSettings, Readout, SUBPIXEL};
@@ -447,10 +447,12 @@ impl Upkeep {
             .collect()
     }
 
-    /// Refines the extrinsics from the points kept: the new rig (for
-    /// [`Pipeline::set_rig`]) and what moved; `None` with too little to refine against. The
-    /// baselines are learnt again and the flags cleared.
-    pub fn refine(&mut self) -> Option<(Rig, RefineReport)> {
+    /// Refines the extrinsics from the points kept: the new rig (for [`Pipeline::set_rig`])
+    /// and what moved; then the points are dropped, the baselines learnt again and the flags
+    /// cleared. Refused, with the reason, when the points don't support it (too few distinct
+    /// places, in a plane, a camera that saw too few, or no gain on held-out points; see
+    /// [`espion_calib::refine`]): the rig and the points are kept as they were.
+    pub fn refine(&mut self) -> Result<(Rig, RefineReport), RefineError> {
         let sightings: Vec<Sighting> = self
             .points
             .iter()
@@ -465,6 +467,7 @@ impl Upkeep {
             .collect();
         let mut cameras: Vec<Camera> = self.rig.cameras.clone();
         let report = refine::refine(&mut cameras, &sightings, &self.opts.refine)?;
+        // `refine` only returns a rig whose held-out error dropped.
         self.rig = Rig { cameras };
         self.points.clear();
         self.baselines
@@ -472,7 +475,7 @@ impl Upkeep {
             .for_each(|b| *b = Baseline::default());
         let n = self.rig.cameras.len();
         self.drift = Drift::new(&vec![0.0; n], self.opts.drift);
-        Some((self.rig.clone(), report))
+        Ok((self.rig.clone(), report))
     }
 }
 

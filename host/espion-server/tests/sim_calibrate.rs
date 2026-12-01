@@ -31,15 +31,16 @@ fn drive(
         .into_events();
     let mut out = Vec::new();
     for e in events.by_ref() {
-        pipeline.poll(e.arrival_ns, &mut out);
+        pipeline.receive(e.arrival_ns, e.source, &e.bytes, &mut out);
         for f in out.drain(..) {
             on_frame(pipeline, &f);
         }
-        pipeline.ingest(e.arrival_ns, e.source, &e.bytes);
     }
-    pipeline.poll(u64::MAX, &mut out);
-    for f in out.drain(..) {
-        on_frame(pipeline, &f);
+    while let Some(d) = pipeline.deadline() {
+        pipeline.poll(d, &mut out);
+        for f in out.drain(..) {
+            on_frame(pipeline, &f);
+        }
     }
     events.into_truth()
 }
@@ -262,4 +263,42 @@ fn a_camera_knocked_while_tracking_is_flagged_and_refined_back() {
     let (p1, r1) = err(&refined, 2);
     assert!(r1 < r0 / 4.0 && p1 < p0, "{r0} → {r1}, {p0} → {p1}");
     assert!(report.rms_after < report.rms_before);
+}
+
+#[test]
+fn the_wand_lying_on_the_floor_is_refused_as_refinement_data() {
+    // The viewer's case: after a knock, the only tracked markers are the wand's four, still
+    // on the floor. Refining on them swung the cameras by 53 mm; it must be refused.
+    let mut cfg = sim::Config {
+        seed: SEED,
+        duration_s: 8.0,
+        ..sim::Config::default()
+    };
+    cfg.scene.markers.count = 0;
+    cfg.scene.wand = Some(WandConfig {
+        wave_s: 0.0,
+        place_s: 0.0,
+        ..WandConfig::default()
+    });
+    cfg.rig.bumps = vec![BumpConfig {
+        at_s: 2.0,
+        camera: 3,
+        rotation_deg: 1.0,
+        translation_mm: 5.0,
+    }];
+    let rig0 = Simulation::new(cfg.clone())
+        .expect("a valid scenario")
+        .truth(Vec::new())
+        .rig_at(0.0);
+    let mut pipeline = Pipeline::new(Config::default(), rig0.clone());
+    let mut upkeep = Upkeep::new(rig0.clone(), UpkeepOptions::default());
+    drive(cfg, &mut pipeline, |p, f| upkeep.frame(p, f));
+    assert_eq!(upkeep.status()[3].status, Status::Bumped);
+    let e = upkeep.refine().expect_err("refused");
+    eprintln!("refused: {e}");
+    assert!(
+        matches!(e, espion_calib::refine::RefineError::TooFewPositions { found, .. } if found < 10),
+        "{e}"
+    );
+    assert_eq!(upkeep.rig(), &rig0);
 }

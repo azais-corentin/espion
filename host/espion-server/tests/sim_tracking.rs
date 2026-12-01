@@ -19,12 +19,13 @@ fn track(cfg: sim::Config) -> (Score, Pipeline) {
     let mut out = Vec::new();
     let mut frames: Vec<TrackedFrame> = Vec::new();
     for e in events.by_ref() {
-        pipeline.poll(e.arrival_ns, &mut out);
+        pipeline.receive(e.arrival_ns, e.source, &e.bytes, &mut out);
         frames.append(&mut out);
-        pipeline.ingest(e.arrival_ns, e.source, &e.bytes);
     }
-    pipeline.poll(u64::MAX, &mut out);
-    frames.append(&mut out);
+    while let Some(d) = pipeline.deadline() {
+        pipeline.poll(d, &mut out);
+        frames.append(&mut out);
+    }
     let truth: HashMap<u64, TruthFrame> = events
         .into_truth()
         .frames
@@ -112,9 +113,8 @@ fn a_replayed_recording_gives_the_live_run_again() {
     let mut out = Vec::new();
     let mut live_frames = Vec::new();
     for e in &rec.events {
-        live.poll(e.arrival_ns, &mut out);
+        live.receive(e.arrival_ns, e.source, &e.bytes, &mut out);
         live_frames.append(&mut out);
-        live.ingest(e.arrival_ns, e.source, &e.bytes);
     }
     while let Some(d) = live.deadline() {
         live.poll(d, &mut out);
@@ -190,9 +190,8 @@ fn the_latency_is_measured_against_the_true_host_clock() {
     let mut out = Vec::new();
     let mut frames = Vec::new();
     for e in &rec.events {
-        p.poll(e.arrival_ns, &mut out);
+        p.receive(e.arrival_ns, e.source, &e.bytes, &mut out);
         frames.append(&mut out);
-        p.ingest(e.arrival_ns, e.source, &e.bytes);
     }
     // The estimate is short by the smallest one-way transit (the boards' base latencies are
     // 80 to 250 µs) and the host clock's drift over the window (12 ppm over 2 s: 24 µs).
@@ -202,6 +201,21 @@ fn the_latency_is_measured_against_the_true_host_clock() {
         let short = truth - f.latency_ns.unwrap() as f64;
         worst = (worst.0.min(short), worst.1.max(short));
     }
+    // A set closes as its last board's datagram arrives: the frame's end (half the exposure
+    // and the readout), the board's work and the network, about 4 ms.
+    let mut lat: Vec<i64> = frames
+        .iter()
+        .filter(|f| f.set.k >= 240)
+        .filter_map(|f| f.latency_ns)
+        .collect();
+    lat.sort_unstable();
+    let (p50, max) = (lat[lat.len() / 2], lat[lat.len() - 1]);
+    eprintln!(
+        "capture to triangulation: p50 {:.2} ms, max {:.2} ms",
+        p50 as f64 * 1e-6,
+        max as f64 * 1e-6
+    );
+    assert!(p50 < 6_000_000 && max < 8_000_000, "{p50} {max}");
     eprintln!(
         "latency estimate short by {:.0}..{:.0} µs",
         worst.0 * 1e-3,

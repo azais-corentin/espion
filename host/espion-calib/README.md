@@ -16,7 +16,7 @@ pose, then kept up while tracking. Host only.
 | `ba` | The bundle adjustment: per camera fx, fy, cx, cy, k1, k2, k3, p1, p2 and pose, per frame the wand's 6-DoF pose; Huber loss; any intrinsic can be held (`Fixed`: focal, fy = fx, principal point, k1, k2, k3, p1 and p2); camera 0's pose held (gauge) |
 | `coverage` | Per camera, the image cells the wand has visited and the reprojection RMS of the frames since the last solve, updated as frames come |
 | `world` | Up from the floor wand's plane, checked against the cameras' gravity (rotated by their solved orientations, averaged), which also says which side is up (`WorldOptions::up_from_gravity` takes up from gravity instead); the floor wand found as the wand still for 1 s, the lowest such spell; origin at its `ORIGIN` marker lowered by the sphere's radius, +x towards `SHORT`, +y towards `SIDE` |
-| `refine` | Online refinement of the extrinsics from ordinary tracked markers (sightings of 3D points), intrinsics fixed; the cameras' mean centre, spread and mean orientation put back afterwards, so repeated refinements cannot drift |
+| `refine` | Online refinement of the extrinsics from ordinary tracked markers (sightings of 3D points), intrinsics fixed; the cameras' mean centre, spread and mean orientation put back afterwards, so repeated refinements cannot drift. Refused (`RefineError`, the rig kept) unless the points support it: 30 distinct places or more (3 cm clusters), not in a plane (thinnest spread 5 cm or more), every camera seeing 10 of them in 4 of the 16 cells of its image; the fit leaves one place in five out and must lower their reprojection RMS by 2 %; no camera may move more than 10 cm or turn more than 3° |
 | `drift` | Per camera an EWMA of the squared reprojection error against the baseline after calibration; flag at 2× the baseline or above 0.3 px, and at once on a bump-counter change |
 | `geom` | Rotation vectors, triangulation of rays, rigid and similarity fits, SplitMix64 |
 
@@ -142,10 +142,16 @@ The IDs settle every frame a stray blob makes ambiguous. Mislabelled frames stay
 
 ### Online upkeep (`tests/online.rs`)
 
-- Refinement: two cameras moved (3.2 mm and 0.1°, 2 mm and 0.05°), three rounds of 2000
-  tracked markers: worst camera 1.7 mm / 0.11° before, 0.05–0.08 mm / 0.002° after;
-  reprojection RMS 0.62 → 0.055 px. The mean camera centre moves by < 1e-14 m and the spread
-  by < 3e-15 over the rounds.
+- Refinement: two cameras moved (3.2 mm and 0.1°, 2 mm and 0.05°), 2000 tracked markers:
+  worst camera 1.7 mm / 0.11° before, 0.05 mm / 0.002° after; held-out reprojection RMS
+  0.63 → 0.061 px. Two more rounds on a rig already right are refused (no gain on the held-out
+  points, 0.060 → 0.060 px) and leave it as it was. The mean camera centre moves by < 1e-14 m
+  and the spread by < 3e-15.
+- Refusals, a camera knocked by 1° and 5 mm: the wand lying still on the floor (4 places over
+  3000 frames) → too few places; 200 markers on the floor → a plane (16 mm thin); 300 markers
+  in one corner of the room → camera 0 sees them in 2 of 16 cells. The rig is unchanged each
+  time. 2000 markers through the volume: refined, held-out RMS 3.76 → 0.061 px, worst camera
+  0.05 mm / 0.001°.
 - Drift, with leave-one-out errors (each camera's pixel against the marker triangulated by the
   others): baselines 0.10–0.12 px. A camera turned by 0.05° is flagged after 10 frames (0.08 s
   at 120 Hz), 0.02° after 52 frames (0.43 s); ten seconds unmoved, no flag. The points a moved

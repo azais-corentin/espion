@@ -198,8 +198,23 @@ impl Pipeline {
         self.recon.camera(board)
     }
 
-    /// A datagram from `from`, arrived at `at_ns` (host clock).
-    pub fn ingest(&mut self, at_ns: u64, from: SocketAddr, datagram: &[u8]) {
+    /// A datagram from `from`, arrived at `at_ns` (host clock): the sets due by then close
+    /// first, then the datagram is taken, then the sets it completed close; the frames closed go
+    /// to `out`. Live, a replay and the simulation's event stream all feed the pipeline this
+    /// way, with [`poll`](Self::poll) when time passes without a datagram.
+    pub fn receive(
+        &mut self,
+        at_ns: u64,
+        from: SocketAddr,
+        datagram: &[u8],
+        out: &mut Vec<TrackedFrame>,
+    ) {
+        self.poll(at_ns, out);
+        self.ingest(at_ns, from, datagram);
+        self.poll(at_ns, out);
+    }
+
+    fn ingest(&mut self, at_ns: u64, from: SocketAddr, datagram: &[u8]) {
         match Message::decode(datagram) {
             Ok(Message::Response(r)) => {
                 if let Reply::State(s) = r.reply {

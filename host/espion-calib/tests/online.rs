@@ -9,7 +9,7 @@ use espion_calib::{
     Camera,
     drift::{Drift, DriftOptions, Status},
     geom::{SplitMix, fit_similarity, triangulate_rays},
-    refine::{RefineOptions, Sighting, refine},
+    refine::{RefineError, RefineOptions, Sighting, refine},
 };
 use nalgebra::{Isometry3, Point2, Point3, Translation3, UnitQuaternion, Vector2, Vector3};
 
@@ -117,13 +117,29 @@ fn refinement_recovers_moved_cameras_and_holds_the_gauge() {
                 point += 1;
             }
         }
-        let report = refine(&mut calib, &sightings, &RefineOptions::default()).expect("refines");
+        let before = calib.clone();
+        let report = match refine(&mut calib, &sightings, &RefineOptions::default()) {
+            Ok(r) => r,
+            Err(e) => {
+                // Once the rig is right, the held-out points gain nothing: kept as it was.
+                eprintln!("round {round}: {e}");
+                assert!(round > 0, "{e}");
+                assert!(matches!(e, RefineError::NoImprovement { .. }), "{e}");
+                assert_eq!(calib, before);
+                continue;
+            }
+        };
         let (p, r, sc) = worst(&calib, &truth);
         eprintln!(
-            "round {round}: rms {:.4} → {:.4} px; worst camera {:.3} mm {:.4}° (from {:.3} mm \
+            "round {round}: rms {:.4} → {:.4} px, held out {:.4} → {:.4} px over {} places \
+             ({:.0} mm thin); worst camera {:.3} mm {:.4}° (from {:.3} mm \
              {:.4}°), scale held at {:.2e} (given {:.2e}); gauge moved {:.2e} m, spread {:.2e}",
             report.rms_before,
             report.rms_after,
+            report.held_out_before_px,
+            report.held_out_after_px,
+            report.positions,
+            report.spread_m * 1000.0,
             p * 1000.0,
             r,
             p0 * 1000.0,
@@ -276,4 +292,122 @@ fn drift_flags_a_moved_camera_by_its_error_and_a_bumped_one_at_once() {
     assert_eq!(drift.bumps(1, 7), Status::Ok);
     assert_eq!(drift.bumps(1, 8), Status::Bumped);
     assert_eq!(drift.status(0), Status::Ok);
+}
+
+/// Sightings of `places` by the cameras of `actual` that image them, `repeats` times each
+/// (fresh noise each time), numbered from 0.
+fn sightings_of(
+    actual: &[Camera],
+    places: &[Point3<f64>],
+    repeats: usize,
+    rng: &mut SplitMix,
+) -> Vec<Sighting> {
+    let mut out = Vec::new();
+    let mut point = 0;
+    for _ in 0..repeats {
+        for p in places {
+            let s = sights(actual, p, rng);
+            if s.len() >= 2 {
+                out.extend(s.into_iter().map(|(camera, pixel)| Sighting {
+                    point,
+                    camera,
+                    pixel,
+                }));
+                point += 1;
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn points_that_do_not_constrain_the_rig_are_refused_and_the_rig_kept() {
+    let truth = rig(5);
+    // Camera 3 knocked by 1° and 5 mm.
+    let mut actual = truth.clone();
+    actual[3] = moved(
+        &truth[3],
+        Vector3::new(0.2, 1.0, -0.3),
+        1.0,
+        Vector3::new(0.004, -0.003, 0.0),
+    );
+    let mut rng = SplitMix::new(31);
+    let opts = RefineOptions::default();
+
+    // The wand lying still on the floor: four places in one plane, over 3000 frames (the
+    // viewer's case: refining on them swung cameras by 53 mm).
+    let wand = espion_calib::Wand::ESPION;
+    let floor = Isometry3::from_parts(
+        Translation3::new(0.6, -0.6, wand.diameter / 2.0),
+        UnitQuaternion::identity(),
+    );
+    let places: Vec<Point3<f64>> = wand.markers.iter().map(|m| floor * m).collect();
+    let mut calib = truth.clone();
+    let e = refine(
+        &mut calib,
+        &sightings_of(&actual, &places, 3000, &mut rng),
+        &opts,
+    )
+    .expect_err("refused");
+    eprintln!("the floor wand: {e}");
+    assert!(
+        matches!(e, RefineError::TooFewPositions { found, .. } if found < 10),
+        "{e}"
+    );
+    assert_eq!(calib, truth);
+
+    // Markers sliding over the floor: many places, one plane.
+    let places: Vec<Point3<f64>> = (0..200)
+        .map(|_| Point3::new(3.0 * rng.uniform() - 1.5, 3.0 * rng.uniform() - 1.5, 0.007))
+        .collect();
+    let e = refine(
+        &mut calib,
+        &sightings_of(&actual, &places, 5, &mut rng),
+        &opts,
+    )
+    .expect_err("refused");
+    eprintln!("markers on the floor: {e}");
+    assert!(matches!(e, RefineError::Flat { .. }), "{e}");
+    assert_eq!(calib, truth);
+
+    // Markers only in a corner of the room that camera 1 hardly sees.
+    let places: Vec<Point3<f64>> = (0..300)
+        .map(|_| {
+            Point3::new(
+                1.2 + 0.4 * rng.uniform(),
+                -1.6 + 0.4 * rng.uniform(),
+                0.3 + 0.6 * rng.uniform(),
+            )
+        })
+        .collect();
+    let e = refine(
+        &mut calib,
+        &sightings_of(&actual, &places, 3, &mut rng),
+        &opts,
+    )
+    .expect_err("refused");
+    eprintln!("markers in one corner: {e}");
+    assert!(matches!(e, RefineError::CameraUnsupported { .. }), "{e}");
+    assert_eq!(calib, truth);
+
+    // Markers through the whole volume: refined, camera 3 back in place.
+    let places: Vec<Point3<f64>> = (0..2000).map(|_| random_point(&mut rng)).collect();
+    let report = refine(
+        &mut calib,
+        &sightings_of(&actual, &places, 1, &mut rng),
+        &opts,
+    )
+    .expect("refines");
+    let (p, r, _) = worst(&calib, &actual);
+    eprintln!(
+        "markers through the volume: {} places ({:.0} mm thin), held out {:.3} → {:.3} px; \
+         worst camera {:.3} mm {:.4}°",
+        report.positions,
+        report.spread_m * 1000.0,
+        report.held_out_before_px,
+        report.held_out_after_px,
+        p * 1000.0,
+        r
+    );
+    assert!(p < 0.001 && r < 0.01);
 }

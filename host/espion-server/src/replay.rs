@@ -34,11 +34,10 @@ pub fn replay<R: Read>(
                 thread::sleep(wait);
             }
         }
-        pipeline.poll(r.at_ns, &mut out);
+        pipeline.receive(r.at_ns, r.board, &r.datagram, &mut out);
         for f in out.drain(..) {
             on_frame(pipeline, &f);
         }
-        pipeline.ingest(r.at_ns, r.board, &r.datagram);
         last = r.at_ns;
     }
     // The sets still open close when their wait ends, as they would have live.
