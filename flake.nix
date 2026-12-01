@@ -184,6 +184,10 @@
               rust
               pkgs.espflash
               pkgs.probe-rs-tools
+              # PTP against the boards (firmware/poc-p4-stream/tools/ptp4l-*.cfg): ptp4l,
+              # phc_ctl; `ethtool -T` shows a NIC's hardware timestamping.
+              pkgs.linuxptp
+              pkgs.ethtool
               pkgs.kicad
               solidcraft.packages.${pkgs.stdenv.hostPlatform.system}.solidcraft
               pkgs.pkg-config
