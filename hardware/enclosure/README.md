@@ -59,18 +59,21 @@ script's parameters name every size. The board values come from the board STEP
 
 The camera module comes from `../lib/Module_SZYTF.3dshapes/` (its drawing is not to scale).
 
-- **Walls.** The north wall steps out (`bump_*`) over the FFC loop and the TRIG plug.
-- **USB-C, flush.** The north face steps in to J2's mouth (`usb_face`, 0.04 mm behind it) in a
-  notch through the whole height, from `usb_nx0` to the step-out. Each shell carries a 2.4 mm
-  frame over or under the board's edge there. The front frame has a slot for the receptacle shell
-  (`rec_w`, `rec_top`, `usb_clr`), and the notch leaves room for a plug overmold up to about
-  12.5 mm wide. The board edge shows as a 1.6 mm strip between the two frames, 0.45 mm behind
-  the face (user decision 2026-12-01: "as flush as possible").
+- **North face, flat** (user decision 2026-12-01). It sits at `usb_face`, 0.04 mm behind J2's
+  USB-C mouth, so the receptacle is flush. Over and under the board's north edge the wall is
+  2.4 mm, and the front shell has a slot for the receptacle shell (`rec_w`, `rec_top`,
+  `usb_clr`). The board edge shows as a 1.6 mm strip, 0.45 mm behind the face, either side of
+  the board's FFC notch. In front of the notch the wall closes that band; behind it a pocket
+  (`ffc_wall`, `notch_hw`) leaves room for the FFC loop and the TRIG wires. A relief clears C31
+  under the wall.
+- **J3 removed.** The flat face leaves no room for a plug in J3 (TRIG): its wires are soldered
+  to J3's pads instead and run down through the FFC notch beside the cable (user decision
+  2026-12-01; the PCB is unchanged). The assembly leaves J3 out.
 - **Parting line.** The shells part at the board's bottom face, with a tongue on the front
-  shell in a rabbet of the rear shell (not in the USB-C notch).
+  shell in a rabbet of the rear shell, except along the north wall, where the board edge sits.
 - **RJ45 opening.** A U-shaped slot, open at the parting line, so it prints without bridges. The
-  USB-C slot in the front frame is open toward the board, so its top prints as a ceiling facing
-  up.
+  USB-C slot and the FFC pocket in the front shell open toward the board, so their tops print as
+  ceilings facing up.
 - **Cradle.** Two ribs under the module's hole pairs. They stay inside the module outline,
   because U2 and J1 come up to its edges, and only the bosses round the holes touch the module
   back.
@@ -90,12 +93,15 @@ The camera module comes from `../lib/Module_SZYTF.3dshapes/` (its drawing is not
 
 1. Press the 4 inserts into the front shell with a soldering iron, and press the filter into
    the ring.
-2. Screw the camera module onto the cradle, lens toward the open side and FFC edge north (toward
-   the step-out). Plug the FFC into the module. Solder the TRIG pigtail to the module's back
-   pads (XVS, STROBE, GND) and route it north round the module.
+2. Unsolder J3. Screw the camera module onto the cradle, lens toward the open side and FFC edge
+   north. Plug the FFC into the module. Solder the TRIG wires to the module's back pads (XVS,
+   STROBE, GND) and route them north round the module.
 3. Lay the PCB, top side up, on the rear-shell columns with the lens through the cutout. Wrap
    the FFC round the notch into J4 (contacts down, see
-   [camera](../../docs/hardware/camera.md#ffc-orientation)), and plug the pigtail into J3.
+   [camera](../../docs/hardware/camera.md#ffc-orientation)). Bring the TRIG wires up through the
+   notch, in the 1 mm between the cable and the notch's east edge (thin wire, ≤ 0.8 mm over the
+   insulation), and solder them to J3's pads: pin 1 XVS, pin 3 STROBE, pins 2 and 4 GND
+   ([camera](../../docs/hardware/camera.md#strobe)).
 4. Press the filter ring into the lens cutout from the top.
 5. Fit the front shell and fit the 4 M3 screws from the back.
 
@@ -112,7 +118,7 @@ hardware/enclosure/build.sh --param module_gap="5 mm"      # with any enclosure 
 |---|---|
 | `front-shell.3mf`, `rear-shell.3mf`, `filter-ring.3mf` | print files, each laid on its print face |
 | `espion-cam-enclosure.sc`, `.step` | the three parts |
-| `espion-cam-assembly.sc`, `.step` | board (KiCad STEP), OV9281 module, enclosure, filter, inserts, screws, FFC and TRIG pigtail stand-ins |
+| `espion-cam-assembly.sc`, `.step` | board (KiCad STEP, without J3), OV9281 module, enclosure, filter, inserts, screws, FFC and TRIG wire stand-ins |
 
 `src/espion-cam-enclosure.json` and `src/espion-cam-assembly.json` are the sources. Edit them,
 or rebuild in SolidCraft and write the change back into the script. `solidcraft-cli script`
@@ -145,8 +151,8 @@ Run on this design (2026-12-01, board commit 32967e5):
   ([camera](../../docs/hardware/camera.md#first-board-checks), check 7).
 - **Back of the module.** The parts on the module's back are not modelled. The cradle touches
   only the rings round the holes.
-- **North step-out.** The FFC stiffener, J4's insertion depth and the TRIG plug length are not
-  known; `bump_in` sets the room for them.
+- **FFC room.** The FFC stiffener and J4's insertion depth are not known. The loop has room up
+  to `ffc_wall` (2 mm past the notch edge); a longer stiffener needs a thinner wall there.
 - **Narrow band-pass filter off axis.** An interference filter's passband moves toward shorter
   wavelengths off axis, roughly 40 nm at the 39.7° field edge for a typical coating. The image
   edges may lose 850 nm light. Check this on the first images.

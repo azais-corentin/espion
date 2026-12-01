@@ -75,33 +75,17 @@
   {
    "command": "parameters.add",
    "params": {
+    "name": "usb_face",
+    "expression": "32.45 mm",
+    "comment": "flat north face, just behind J2's USB-C mouth (32.49): the receptacle is flush"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
     "name": "n_in",
-    "expression": "33.0 mm",
-    "comment": "north inner wall at USB-C (mouth at 32.49)"
-   }
-  },
-  {
-   "command": "parameters.add",
-   "params": {
-    "name": "bump_in",
-    "expression": "37.0 mm",
-    "comment": "north inner wall over the FFC loop and the TRIG plug"
-   }
-  },
-  {
-   "command": "parameters.add",
-   "params": {
-    "name": "bump_x0",
-    "expression": "-13.0 mm",
-    "comment": "west end of the north step-out (outer)"
-   }
-  },
-  {
-   "command": "parameters.add",
-   "params": {
-    "name": "bump_x1",
-    "expression": "19.5 mm",
-    "comment": "east end of the north step-out (outer)"
+    "expression": "usb_face - wall",
+    "comment": "north inner wall (over and under the board's north edge)"
    }
   },
   {
@@ -150,14 +134,6 @@
     "name": "no",
     "expression": "n_in + wall",
     "comment": "north outer"
-   }
-  },
-  {
-   "command": "parameters.add",
-   "params": {
-    "name": "bo",
-    "expression": "bump_in + wall",
-    "comment": "north step-out outer"
    }
   },
   {
@@ -216,22 +192,6 @@
       "(n_in + wall)"
      ],
      [
-      "(bump_x1 - wall + wall)",
-      "(n_in + wall)"
-     ],
-     [
-      "(bump_x1 - wall + wall)",
-      "(bump_in + wall)"
-     ],
-     [
-      "(bump_x0 + wall - wall)",
-      "(bump_in + wall)"
-     ],
-     [
-      "(bump_x0 + wall - wall)",
-      "(n_in + wall)"
-     ],
-     [
       "-(xi + wall)",
       "(n_in + wall)"
      ]
@@ -264,22 +224,6 @@
      ],
      [
       "(xi + 0 mm)",
-      "(n_in + 0 mm)"
-     ],
-     [
-      "(bump_x1 - wall + 0 mm)",
-      "(n_in + 0 mm)"
-     ],
-     [
-      "(bump_x1 - wall + 0 mm)",
-      "(bump_in + 0 mm)"
-     ],
-     [
-      "(bump_x0 + wall - 0 mm)",
-      "(bump_in + 0 mm)"
-     ],
-     [
-      "(bump_x0 + wall - 0 mm)",
       "(n_in + 0 mm)"
      ],
      [
@@ -318,22 +262,6 @@
       "(n_in + wall/2)"
      ],
      [
-      "(bump_x1 - wall + wall/2)",
-      "(n_in + wall/2)"
-     ],
-     [
-      "(bump_x1 - wall + wall/2)",
-      "(bump_in + wall/2)"
-     ],
-     [
-      "(bump_x0 + wall - wall/2)",
-      "(bump_in + wall/2)"
-     ],
-     [
-      "(bump_x0 + wall - wall/2)",
-      "(n_in + wall/2)"
-     ],
-     [
       "-(xi + wall/2)",
       "(n_in + wall/2)"
      ]
@@ -366,22 +294,6 @@
      ],
      [
       "(xi + (wall/2 - lip_clr))",
-      "(n_in + (wall/2 - lip_clr))"
-     ],
-     [
-      "(bump_x1 - wall + (wall/2 - lip_clr))",
-      "(n_in + (wall/2 - lip_clr))"
-     ],
-     [
-      "(bump_x1 - wall + (wall/2 - lip_clr))",
-      "(bump_in + (wall/2 - lip_clr))"
-     ],
-     [
-      "(bump_x0 + wall - (wall/2 - lip_clr))",
-      "(bump_in + (wall/2 - lip_clr))"
-     ],
-     [
-      "(bump_x0 + wall - (wall/2 - lip_clr))",
       "(n_in + (wall/2 - lip_clr))"
      ],
      [
@@ -513,32 +425,12 @@
      ],
      [
       34.9,
-      35.4,
+      32.45,
       7.0
      ],
      [
       -34.9,
-      35.4,
-      7.0
-     ],
-     [
-      19.5,
-      39.4,
-      7.0
-     ],
-     [
-      -13,
-      39.4,
-      7.0
-     ],
-     [
-      19.5,
-      35.4,
-      7.0
-     ],
-     [
-      -13,
-      35.4,
+      32.45,
       7.0
      ]
     ],
@@ -563,32 +455,12 @@
      ],
      [
       34.9,
-      35.4,
+      32.45,
       -8.0
      ],
      [
       -34.9,
-      35.4,
-      -8.0
-     ],
-     [
-      19.5,
-      39.4,
-      -8.0
-     ],
-     [
-      -13,
-      39.4,
-      -8.0
-     ],
-     [
-      19.5,
-      35.4,
-      -8.0
-     ],
-     [
-      -13,
-      35.4,
+      32.45,
       -8.0
      ]
     ],
@@ -1798,17 +1670,33 @@
   {
    "command": "parameters.add",
    "params": {
-    "name": "usb_face",
-    "expression": "32.45 mm",
-    "comment": "outer face at J2: just behind its mouth (32.49), so the receptacle is flush"
+    "name": "notch_hw",
+    "expression": "9 mm",
+    "comment": "half width of the board's FFC notch, centred on the lens axis"
    }
   },
   {
    "command": "parameters.add",
    "params": {
-    "name": "usb_nx0",
-    "expression": "-26.4 mm",
-    "comment": "west end of the USB-C notch (east end: the step-out, bump_x0); room for a 12.5 mm overmold"
+    "name": "ffc_wall",
+    "expression": "31.0 mm",
+    "comment": "north wall inner face over the FFC notch: room for the FFC loop and the TRIG wires"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "c31_x",
+    "expression": "22.28 mm",
+    "comment": "C31 (0402, under the north wall) centre X"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "c31_y",
+    "expression": "30.13 mm",
+    "comment": "C31 centre Y"
    }
   },
   {
@@ -1967,55 +1855,91 @@
    "command": "solid.box",
    "params": {
     "corner": [
-     "usb_nx0 - wall",
-     "usb_face - wall",
-     "pcb_t"
+     "-xi",
+     "n_in - 0.1 mm",
+     "-lip_h - 0.2 mm"
     ],
-    "length": "bump_x0 - usb_nx0 + 2*wall",
-    "width": "n_in - usb_face + wall",
-    "height": "z_fo - pcb_t - 0.5 mm",
-    "operation": "join",
+    "length": "2*xi",
+    "width": "wall + 0.3 mm",
+    "height": "pcb_t + lip_h + 0.2 mm",
+    "operation": "cut",
     "targets": [
      "FrontShell"
     ],
-    "name": "UsbFrameFront"
+    "name": "NorthBoardSlot"
    }
   },
   {
    "command": "solid.box",
    "params": {
     "corner": [
-     "usb_nx0 - wall",
-     "usb_face - wall",
-     "z_bi - 0.1 mm"
+     "-xi",
+     "n_in",
+     "-lip_h - 0.1 mm"
     ],
-    "length": "bump_x0 - usb_nx0 + 2*wall",
-    "width": "n_in - usb_face + wall",
-    "height": "-z_bi + 0.1 mm",
+    "length": "2*xi",
+    "width": "wall",
+    "height": "lip_h + 0.1 mm",
     "operation": "join",
     "targets": [
      "RearShell"
     ],
-    "name": "UsbFrameRear"
+    "name": "NorthUnderBoard"
    }
   },
   {
    "command": "solid.box",
    "params": {
     "corner": [
-     "usb_nx0",
-     "usb_face",
-     "z_bo - 1 mm"
+     "lens_x - notch_hw",
+     "n_in - 0.1 mm",
+     "-lip_h"
     ],
-    "length": "bump_x0 - usb_nx0",
-    "width": "no - usb_face + 1 mm",
-    "height": "z_fo - z_bo + 2 mm",
+    "length": "2*notch_hw",
+    "width": "ffc_wall - n_in + 0.1 mm",
+    "height": "pcb_t + lip_h + 1.6 mm",
     "operation": "cut",
     "targets": [
      "FrontShell",
      "RearShell"
     ],
-    "name": "UsbNotch"
+    "name": "FfcPocket"
+   }
+  },
+  {
+   "command": "solid.box",
+   "params": {
+    "corner": [
+     "c31_x - 0.8 mm",
+     "n_in - 0.1 mm",
+     "pcb_t - 0.1 mm"
+    ],
+    "length": "1.6 mm",
+    "width": "c31_y + 0.8 mm - n_in + 0.1 mm",
+    "height": "1.0 mm",
+    "operation": "cut",
+    "targets": [
+     "FrontShell"
+    ],
+    "name": "C31Relief"
+   }
+  },
+  {
+   "command": "solid.box",
+   "params": {
+    "corner": [
+     "lens_x - notch_hw",
+     "ffc_wall",
+     "0 mm"
+    ],
+    "length": "2*notch_hw",
+    "width": "usb_face - ffc_wall",
+    "height": "pcb_t + 0.1 mm",
+    "operation": "join",
+    "targets": [
+     "FrontShell"
+    ],
+    "name": "FfcNotchWall"
    }
   },
   {

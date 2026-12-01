@@ -59,6 +59,17 @@
    }
   },
   {
+   "command": "selection.delete",
+   "params": {
+    "items": [
+     {
+      "type": "body",
+      "name": "JST_SH_SM04B-SRSS-TB_1x04-1MP_P1.00mm_Horizontal"
+     }
+    ]
+   }
+  },
+  {
    "command": "component.insert_design",
    "params": {
     "path": "../build/espion-cam-enclosure.sc",
@@ -533,14 +544,14 @@
   {
    "command": "solid.cylinder",
    "params": {
-    "radius": 1.0,
-    "height": 4.6,
+    "radius": 0.45,
+    "height": 2.85,
     "base": [
      13.4,
-     30.9,
-     2.6
+     27.0,
+     2.2
     ],
-    "axis": "Y",
+    "axis": "Z",
     "operation": "new",
     "body_name": "TRIG_pigtail_stand-in",
     "name": "Pigtail0"
@@ -549,14 +560,14 @@
   {
    "command": "solid.cylinder",
    "params": {
-    "radius": 1.0,
-    "height": 6.6,
+    "radius": 0.45,
+    "height": 8.1,
     "base": [
-     13.4,
-     34.5,
-     -3.0
+     5.75,
+     27.0,
+     4.6
     ],
-    "axis": "Z",
+    "axis": "X",
     "operation": "join",
     "targets": [
      "TRIG_pigtail_stand-in"
@@ -567,14 +578,14 @@
   {
    "command": "solid.cylinder",
    "params": {
-    "radius": 1.0,
-    "height": 7.2,
+    "radius": 0.45,
+    "height": 3.5,
     "base": [
-     7.2,
-     34.5,
-     -2.0
+     6.2,
+     26.55,
+     4.6
     ],
-    "axis": "X",
+    "axis": "Y",
     "operation": "join",
     "targets": [
      "TRIG_pigtail_stand-in"
@@ -585,14 +596,14 @@
   {
    "command": "solid.cylinder",
    "params": {
-    "radius": 1.0,
-    "height": 18.0,
+    "radius": 0.45,
+    "height": 7.5,
     "base": [
-     8.2,
-     17.5,
-     -2.0
+     6.2,
+     29.6,
+     -2.45
     ],
-    "axis": "Y",
+    "axis": "Z",
     "operation": "join",
     "targets": [
      "TRIG_pigtail_stand-in"
@@ -603,14 +614,14 @@
   {
    "command": "solid.cylinder",
    "params": {
-    "radius": 1.0,
-    "height": 6.8,
+    "radius": 0.45,
+    "height": 12.0,
     "base": [
-     8.2,
-     18.5,
-     -7.8
+     6.2,
+     18.05,
+     -2.0
     ],
-    "axis": "Z",
+    "axis": "Y",
     "operation": "join",
     "targets": [
      "TRIG_pigtail_stand-in"
@@ -621,14 +632,14 @@
   {
    "command": "solid.cylinder",
    "params": {
-    "radius": 1.0,
-    "height": 13.2,
+    "radius": 0.45,
+    "height": 5.7,
     "base": [
-     -4.0,
+     6.2,
      18.5,
-     -6.8
+     -7.25
     ],
-    "axis": "X",
+    "axis": "Z",
     "operation": "join",
     "targets": [
      "TRIG_pigtail_stand-in"
@@ -639,11 +650,29 @@
   {
    "command": "solid.cylinder",
    "params": {
-    "radius": 1.0,
-    "height": 24.5,
+    "radius": 0.45,
+    "height": 10.1,
+    "base": [
+     -3.45,
+     18.5,
+     -6.8
+    ],
+    "axis": "X",
+    "operation": "join",
+    "targets": [
+     "TRIG_pigtail_stand-in"
+    ],
+    "name": "Pigtail6"
+   }
+  },
+  {
+   "command": "solid.cylinder",
+   "params": {
+    "radius": 0.45,
+    "height": 23.95,
     "base": [
      -3.0,
-     -6.0,
+     -5.45,
      -6.8
     ],
     "axis": "Y",
@@ -651,7 +680,7 @@
     "targets": [
      "TRIG_pigtail_stand-in"
     ],
-    "name": "Pigtail6"
+    "name": "Pigtail7"
    }
   },
   {
