@@ -1548,16 +1548,66 @@
    }
   },
   {
+   "command": "parameters.add",
+   "params": {
+    "name": "fun_gap",
+    "expression": "0.5 mm",
+    "comment": "funnel bottom edge above the LED domes (user decision 2026-12-01)"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "fun_t",
+    "expression": "1.6 mm",
+    "comment": "funnel wall thickness, normal to the wall (4 perimeters)"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "z_fun",
+    "expression": "z_led + fun_gap",
+    "comment": "funnel bottom edge"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "fun_off",
+    "expression": "fun_t * sqrt(1 + tfov^2)",
+    "comment": "funnel wall thickness measured across (horizontal)"
+   }
+  },
+  {
    "command": "solid.cone",
    "params": {
     "base": [
      "lens_x",
      "lens_y",
-     "z_fi - 0.2 mm"
+     "z_fun"
     ],
-    "radius": "led_r + dome_r + ap_m + tfov*(z_fi - 0.2 mm - z_led)",
+    "radius": "led_r + dome_r + ap_m + tfov*(z_fun - z_led) + fun_off",
+    "top_radius": "led_r + dome_r + ap_m + tfov*(z_fi + 0.1 mm - z_led) + fun_off",
+    "height": "z_fi + 0.1 mm - z_fun",
+    "operation": "join",
+    "targets": [
+     "FrontShell"
+    ],
+    "name": "Funnel"
+   }
+  },
+  {
+   "command": "solid.cone",
+   "params": {
+    "base": [
+     "lens_x",
+     "lens_y",
+     "z_fun - 0.1 mm"
+    ],
+    "radius": "led_r + dome_r + ap_m + tfov*(z_fun - 0.1 mm - z_led)",
     "top_radius": "led_r + dome_r + ap_m + tfov*(z_fo + 0.2 mm - z_led)",
-    "height": "t_front + 0.4 mm",
+    "height": "z_fo + 0.2 mm - (z_fun - 0.1 mm)",
     "operation": "cut",
     "targets": [
      "FrontShell"

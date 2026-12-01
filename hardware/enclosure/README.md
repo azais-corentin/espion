@@ -7,7 +7,7 @@ other file is generated into `build/` (gitignored). Licensed under CERN-OHL-P-2.
 
 | Part | Prints on | Supports | Holds |
 |---|---|---|---|
-| Front shell | its front face | none | M3 heat-set inserts, RESET/BOOT flexure buttons, the opening for the lens and the LED ring, the USB-C opening |
+| Front shell | its front face | none | M3 heat-set inserts, RESET/BOOT flexure buttons, the funnel round the lens and the LED ring, the USB-C opening |
 | Rear shell | its back face | none (counterbores bridged in two 0.2 mm layers) | the PCB on 4 columns, the camera module on its cradle, the 1/4"-20 tripod thread, the vents, the RJ45 opening |
 | Filter ring | its spigot | none | the 850 nm filter just in front of the lens; shields the lens from the LED ring's sideways light |
 
@@ -18,6 +18,12 @@ User decisions, 2026-12-01:
 - **Front opening.** A cone on the lens axis that clears the lens view (79.3°) and the
   outermost ray of every LED over that angle. Its wall is the view-cone slope (39.7° from
   vertical), so it prints face-down without supports. There is no window.
+- **Funnel.** The opening's wall carries on inside the case as a 1.6 mm thick funnel (`fun_t`),
+  down to `fun_gap` = 0.5 mm above the LED domes. It hides the board and the inside of the case
+  and keeps stray light (LED light bounced inside the case, ambient light) away from the lens.
+  Only the LED ring, the filter ring and the board between them show through it. Its inner face is
+  the opening's cone, so it blocks no LED light over the camera's view. A dark filament for the
+  front shell helps with the stray light.
 - **Filter ring.** It is pressed into the board's Ø16 lens cutout from the top, with a 45°
   shoulder resting on the cutout's edge, which centres it and sets its height. It holds the
   Ø8 × 1.0 mm 850 nm band-pass filter (pressed in from the top, between crush ribs) at
@@ -120,6 +126,9 @@ Run on this design (2026-12-01, board commit 32967e5):
   filter.
 - **Overhangs**, from the face normals in print orientation: no downward face steeper than 45°
   from vertical, except the bed faces, the counterbore bridge layers and the debossed labels.
+  The funnel's inner face overhangs at 39.7° and its outer face leans the other way.
+- **Funnel:** it clears every top-side part, the stems and the corner columns (part of the
+  interference check above).
 - **Parameters:** `module_gap` (3.6, 6, 7 mm), `top_h` and `bot_h` rebuild without errors.
 
 ## Risks and first-print checks
