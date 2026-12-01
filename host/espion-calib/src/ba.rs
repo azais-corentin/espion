@@ -340,7 +340,8 @@ pub fn adjust(
     let mut s = DMatrix::<f64>::zeros(dim, dim);
     let mut rhs = DVector::<f64>::zeros(dim);
     let mut vinv = vec![WandBlock::zeros(); nf];
-    let mut y = vec![CrossBlock::zeros(); order.len()];
+    let mut wsum = vec![CrossBlock::zeros(); nc];
+    let mut present: Vec<usize> = Vec::with_capacity(nc);
     let mut bf = vec![SVector::<f64, WAND_PARAMS>::zeros(); nf];
     let mut trial_c = cameras.to_vec();
     let mut trial_w = wands.to_vec();
@@ -386,24 +387,32 @@ pub fn adjust(
                 rhs.fixed_rows_mut::<CAMERA_PARAMS>(c * CAMERA_PARAMS)
                     .copy_from(&(-normal.gc[c]));
             }
+            // Per frame, the views' cross blocks summed per camera first: a frame with many
+            // views of one camera (the floor wand's still spell) stays linear in its views.
             let mut start = 0;
             while start < order.len() {
                 let f = views[order[start]].frame;
                 let mut end = start;
+                present.clear();
                 while end < order.len() && views[order[end]].frame == f {
+                    let c = views[order[end]].camera;
+                    if !present.contains(&c) {
+                        present.push(c);
+                        wsum[c] = CrossBlock::zeros();
+                    }
+                    wsum[c] += normal.w[end];
                     end += 1;
                 }
-                for i in start..end {
-                    y[i] = normal.w[i] * vinv[f];
-                    let ci = views[order[i]].camera * CAMERA_PARAMS;
-                    let add = y[i] * normal.gf[f];
-                    let mut r = rhs.fixed_rows_mut::<CAMERA_PARAMS>(ci);
-                    r += add;
-                    for j in start..end {
-                        let cj = views[order[j]].camera * CAMERA_PARAMS;
-                        let sub = y[i] * normal.w[j].transpose();
-                        let mut blk = s.fixed_view_mut::<CAMERA_PARAMS, CAMERA_PARAMS>(ci, cj);
-                        blk -= sub;
+                for &a in &present {
+                    let ya = wsum[a] * vinv[f];
+                    let mut r = rhs.fixed_rows_mut::<CAMERA_PARAMS>(a * CAMERA_PARAMS);
+                    r += ya * normal.gf[f];
+                    for &b in &present {
+                        let mut blk = s.fixed_view_mut::<CAMERA_PARAMS, CAMERA_PARAMS>(
+                            a * CAMERA_PARAMS,
+                            b * CAMERA_PARAMS,
+                        );
+                        blk -= ya * wsum[b].transpose();
                     }
                 }
                 start = end;
