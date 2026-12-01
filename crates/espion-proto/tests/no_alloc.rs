@@ -8,10 +8,10 @@ use std::{
 
 use espion_proto::cam::{
     Blob, CHUNK_MAX, CamError, CameraSettings, Counters, DetectSettings, DetectState, DetectTiming,
-    EncodeSpan, EncoderState, Encoding, Format, FrameBlobs, FrameChunk, FrameTiming, JpegRefusal,
-    MAX_DATAGRAM, Message, ModeInfo, Op, Origin, PpsMode, PpsState, PtpClock, PtpPort, PtpRollover,
-    PtpSource, PtpStamps, PtpState, PtpTransport, Readout, Reply, Request, Response, Span, State,
-    StreamSettings, TestPattern, pack_blobs,
+    EncodeSpan, EncoderState, Encoding, Format, FrameBlobs, FrameChunk, FrameSync, FrameTiming,
+    ImuState, JpegRefusal, MAX_DATAGRAM, Message, ModeInfo, Op, Origin, PpsMode, PpsState,
+    PtpClock, PtpPort, PtpRollover, PtpSource, PtpStamps, PtpState, PtpTransport, Readout, Reply,
+    Request, Response, Span, State, StreamSettings, TestPattern, pack_blobs,
 };
 
 struct Counting;
@@ -151,6 +151,11 @@ fn encode_and_decode_allocate_nothing() {
                 spacing_max_ticks: 40_000_001,
             }),
         }),
+        mac: [0x30, 0xed, 0xa0, 0x12, 0x34, 0x56],
+        imu: Some(ImuState {
+            gravity_ug: [12_000, 998_000, -40_000],
+            bumps: 3,
+        }),
     };
     let data = [0x5Au8; CHUNK_MAX];
     let frame_len = Encoding::Raw10.frame_bytes(1280, 800).unwrap() as u32;
@@ -215,6 +220,11 @@ fn encode_and_decode_allocate_nothing() {
                 hold_budget_us: 900,
             },
             flags: FrameBlobs::AUTO_THRESHOLD,
+            sync: Some(FrameSync {
+                k: 215_000_000_000,
+                capture_ns: 1_791_666_666_666_667,
+                locked: true,
+            }),
             blobs: &packed[..blob_bytes],
         }),
         Message::Response(Response {

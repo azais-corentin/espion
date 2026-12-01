@@ -15,8 +15,8 @@ use anyhow::{Context, Result, anyhow};
 use clap::{Parser, ValueEnum};
 use eframe::{egui, egui_wgpu::wgpu};
 use espion_proto::cam::{CameraSettings, Encoding, Format, Origin, Readout, TestPattern};
+use espion_server::link::addr;
 use poc_viewer::{
-    addr,
     fake::{self, FakeCamera, FakeConfig},
     screen_target::sim::{self, SimScreen},
     stream::StreamEdit,
@@ -26,9 +26,10 @@ use poc_viewer::{
 #[derive(Debug, Parser)]
 #[command(version, about)]
 struct Args {
-    /// Camera address. A link-local one without an interface scope (the default) is looked for
-    /// on every interface; `%name` pins it to one.
-    #[arg(default_value = "[fe80::4553:9281]:5009")]
+    /// Camera address. The default, the discovery group `[ff02::1]:5009`, takes the first
+    /// board that answers on any interface; a link-local address without an interface scope
+    /// is looked for on every interface; `%name` pins it to one.
+    #[arg(default_value_t = addr::discovery().to_string())]
     camera: String,
 
     /// Run against the built-in fake camera on loopback instead of the board.

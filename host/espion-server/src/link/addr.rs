@@ -1,5 +1,6 @@
-//! Camera addresses with an optional interface scope (`[fe80::4553:9281%eth0]:5009`), the
-//! interfaces a link-local camera without one is looked for on, and the local address to bind.
+//! Board addresses with an optional interface scope (`[fe80::82f1:b2ff:feda:e467%eth0]:5009`),
+//! the interfaces a link-local board without one is looked for on, the discovery address
+//! (`[ff02::1]:5009`, `docs/protocol.md`, "Transport"), and the local address to bind.
 //!
 //! Interface names and link-local addresses come from `/proc/net/if_inet6` (Linux), which any
 //! user can read.
@@ -9,6 +10,24 @@ use std::{
     io::{self, ErrorKind},
     net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6},
 };
+
+use espion_proto::cam::{CAM_PORT, DISCOVERY_GROUP};
+
+/// The address that stands for "every board": the discovery group on the camera port, without
+/// a scope, so the boards are looked for on every interface ([`super::find`]).
+pub fn discovery() -> SocketAddr {
+    SocketAddr::V6(SocketAddrV6::new(
+        Ipv6Addr::from(DISCOVERY_GROUP),
+        CAM_PORT,
+        0,
+        0,
+    ))
+}
+
+/// `a` is the discovery group (on any port and interface).
+pub fn is_discovery(a: SocketAddr) -> bool {
+    matches!(a, SocketAddr::V6(v6) if v6.ip().octets() == DISCOVERY_GROUP)
+}
 
 /// One line of `/proc/net/if_inet6`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -105,6 +124,16 @@ pub fn link_local_interfaces() -> Vec<u32> {
     v
 }
 
+/// This computer's own IPv6 addresses (they answer its echo requests to the discovery group
+/// too).
+pub fn own_addresses() -> Vec<Ipv6Addr> {
+    if_inet6()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|i| i.addr)
+        .collect()
+}
+
 /// `camera` is link-local without an interface scope: the interface is found by asking on
 /// each ([`link_local_interfaces`]).
 pub fn unscoped(camera: SocketAddr) -> bool {
@@ -178,5 +207,13 @@ mod tests {
         assert!(!unscoped("[fe80::4553:9281%7]:5009".parse().unwrap()));
         assert!(!unscoped("[::1]:5009".parse().unwrap()));
         assert!(!unscoped("[2001:db8::1]:5009".parse().unwrap()));
+    }
+
+    #[test]
+    fn discovery_is_the_all_nodes_group_on_the_camera_port() {
+        assert_eq!(discovery(), "[ff02::1]:5009".parse().unwrap());
+        assert!(is_discovery("[ff02::1%3]:5009".parse().unwrap()));
+        assert!(!is_discovery("[fe80::1]:5009".parse().unwrap()));
+        assert!(!unscoped(discovery()));
     }
 }

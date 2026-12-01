@@ -14,8 +14,8 @@ use espion_proto::cam::{
     JPEG_QUALITY_MIN, Op, Origin, PpsMode, PtpPort, PtpRollover, PtpSource, PtpTransport, Readout,
     TestPattern,
 };
+use espion_server::link::addr;
 use poc_viewer::{
-    addr,
     blobs::{Markers, TrailPoint, px},
     camera,
     decode::{DecodeStats, Decoder, Picture},

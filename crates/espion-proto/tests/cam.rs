@@ -5,13 +5,13 @@ use espion_proto::{
     cam::{
         AUTO_EXPOSURE_HIGH, AUTO_EXPOSURE_LOW, AUTO_MIN_AREA, AUTO_QUALITY_MIN,
         AUTO_QUALITY_ROOM_PCT, BLOB_BYTES, Blob, CHUNK_MAX, CamError, CameraSettings, Counters,
-        DetectSettings, DetectState, DetectTiming, EncodeSpan, EncoderState, Encoding, Exposure,
-        FRAME_BLOBS_MAX, Format, FrameBlobs, FrameChunk, FrameTiming, GAIN_MAX, GAIN_MIN,
-        JPEG_ALIGN, JPEG_FRAME_MAX, JPEG_QUALITY_MAX, JPEG_QUALITY_MIN, JpegRefusal, MAX_DATAGRAM,
-        Message, ModeInfo, Op, Origin, PpsMode, PpsState, PtpClock, PtpPort, PtpRollover,
-        PtpSource, PtpStamps, PtpState, PtpTransport, Readout, Reply, Request, Response, Span,
-        State, StreamSettings, TestPattern, auto_exposure, auto_exposure_cap, auto_quality,
-        chunk_count, ijg_scale, pack_blobs,
+        DISCOVERY_GROUP, DetectSettings, DetectState, DetectTiming, EncodeSpan, EncoderState,
+        Encoding, Exposure, FRAME_BLOBS_MAX, Format, FrameBlobs, FrameChunk, FrameSync,
+        FrameTiming, GAIN_MAX, GAIN_MIN, ImuState, JPEG_ALIGN, JPEG_FRAME_MAX, JPEG_QUALITY_MAX,
+        JPEG_QUALITY_MIN, JpegRefusal, MAX_DATAGRAM, Message, ModeInfo, Op, Origin, PpsMode,
+        PpsState, PtpClock, PtpPort, PtpRollover, PtpSource, PtpStamps, PtpState, PtpTransport,
+        Readout, Reply, Request, Response, Span, State, StreamSettings, TestPattern, auto_exposure,
+        auto_exposure_cap, auto_quality, chunk_count, ijg_scale, link_local, pack_blobs,
     },
     kind,
 };
@@ -126,6 +126,12 @@ fn state(max: bool) -> State {
             available: max,
         },
         ptp: max.then_some(ptp_max()),
+        mac: [m(u8::MAX as u32) as u8; 6],
+        imu: max.then_some(ImuState {
+            // The longest i32 in zig-zag varint.
+            gravity_ug: [i32::MIN; 3],
+            bumps: u32::MAX,
+        }),
     }
 }
 
@@ -990,6 +996,11 @@ fn frame_blobs(blobs: &[u8]) -> FrameBlobs<'_> {
             hold_budget_us: u16::MAX,
         },
         flags: u8::MAX,
+        sync: Some(FrameSync {
+            k: u64::MAX,
+            capture_ns: u64::MAX,
+            locked: true,
+        }),
         blobs,
     }
 }
@@ -1014,7 +1025,43 @@ fn blobs_round_trip_and_the_most_fit_a_datagram() {
     let packed = vec![0xFFu8; FRAME_BLOBS_MAX * BLOB_BYTES];
     let len = frame_blobs(&packed).encode(&mut buf).unwrap().len();
     assert!(len + BLOB_BYTES > MAX_DATAGRAM, "{len}");
-    assert_eq!(FRAME_BLOBS_MAX, 64);
+    assert_eq!(FRAME_BLOBS_MAX, 63);
+}
+
+#[test]
+fn blobs_without_a_frame_schedule_round_trip() {
+    let packed = vec![0u8; 2 * BLOB_BYTES];
+    let fb = FrameBlobs {
+        sync: None,
+        flags: FrameBlobs::DARK,
+        ..frame_blobs(&packed)
+    };
+    round_trip(Message::Blobs(fb));
+    let unlocked = FrameBlobs {
+        sync: Some(FrameSync {
+            k: 1,
+            capture_ns: 8_333_333,
+            locked: false,
+        }),
+        ..fb
+    };
+    round_trip(Message::Blobs(unlocked));
+}
+
+#[test]
+fn the_link_local_address_is_the_modified_eui64_of_the_mac() {
+    // RFC 4291 appendix A's example: 34-56-78-9A-BC-DE gives 3656:78ff:fe9a:bcde.
+    let a = link_local([0x34, 0x56, 0x78, 0x9a, 0xbc, 0xde]);
+    assert_eq!(
+        std::net::Ipv6Addr::from(a),
+        "fe80::3656:78ff:fe9a:bcde"
+            .parse::<std::net::Ipv6Addr>()
+            .unwrap()
+    );
+    assert_eq!(
+        std::net::Ipv6Addr::from(DISCOVERY_GROUP),
+        std::net::Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0, 1)
+    );
 }
 
 #[test]

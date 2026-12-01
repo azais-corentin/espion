@@ -10,16 +10,19 @@ The `Stream` service (the default) streams the camera as greyscale JPEG from the
 encoder (`esp32p4-jpeg`), or raw, while core 1, started bare (`espion-core1`), takes each frame
 strip by strip: it copies the strips into a frame buffer for the stream and finds the IR
 markers on them, and the board sends their blobs, each with an ID it keeps from frame to frame
-(`FrameBlobs`, protocol version 9;
+(`FrameBlobs`, protocol version 10;
 [Detection on core 1](#detection-on-core-1)); the `Bench` service (the network test it was
 built on) stays selectable. Every service also runs PTP: the EMAC's IEEE 1588 clock steered
 by statime over UDP/IPv6 multicast with hardware timestamps, and its PPS captured through ETM
 ([PTP](#ptp)).
 
-- Addressing: IPv6 only, the fixed link-local address `fe80::4553:9281/64`, neighbour discovery
-  by smoltcp; no IPv4, no DHCP, no SLAAC. The MAC is the chip's factory MAC from eFuse
+- Addressing: IPv6 only, the link-local address of the board's MAC (its modified EUI-64,
+  `espion_proto::cam::link_local`: `fe80::82f1:b2ff:feda:e467/64` on the bench board), neighbour
+  discovery by smoltcp; no IPv4, no DHCP, no SLAAC. Hosts find the board with a request to
+  `ff02::1` (`docs/protocol.md`, "Transport"). The MAC is the chip's factory MAC from eFuse
   (`80:f1:b2:da:e4:67` on the bench board): Espressif's OUI, unique per chip, so several boards
-  on one switch never collide; the P4 has no radio that uses it too.
+  on one switch never collide; the P4 has no radio that uses it too. Before protocol 10 the
+  address was the fixed `fe80::4553:9281`, as the logs below from that time show.
 - Plugged into the host's own port or into a switch or router the host is on: link-local works
   the same on both, and the host finds the interface the board answers on (`poc-viewer`, its
   board test and the tools below). On a shared network the board also receives every other
@@ -97,7 +100,7 @@ stream service is ready once the log shows `stream: ready` and
 `net: link up, 100 Mbit/s full duplex`. Then, from the repository root:
 
 ```sh
-cargo run -p poc-viewer --release                     # the window, [fe80::4553:9281]:5009
+cargo run -p poc-viewer --release                     # the window; finds the board on ff02::1
 cargo test -p poc-viewer --release --test board -- --ignored --nocapture --test-threads=1 settings
 python3 firmware/poc-p4-stream/tools/streamdiag.py mark     # the board's CPU report: mark,
 python3 firmware/poc-p4-stream/tools/streamdiag.py report   # then report,
@@ -117,7 +120,7 @@ With `SERVICE = Service::Bench` the board runs the network test service instead 
 `--iface` names one):
 
 ```sh
-ping -6 -c 20 fe80::4553:9281%enp6s0                          # the interface the board is on
+ping -6 -c 20 fe80::82f1:b2ff:feda:e467%enp6s0                # the bench board, on its interface
 python3 tools/netbench.py tx --source internal --seconds 20   # also psram, camera, capture
 python3 tools/netbench.py tx --source camera --seconds 20 --pgm /tmp/frame.pgm
 python3 tools/netbench.py rx --rate 0 --seconds 60            # host to board, unpaced
@@ -264,7 +267,7 @@ and without `accounting` alike.
 ## The camera stream
 
 `src/stream/`: the protocol of `espion_proto::cam` (`docs/protocol.md`, "Camera stream",
-version 9) on UDP 5009, behaving as the viewer's fake camera (`host/poc-viewer/src/fake.rs`,
+version 10) on UDP 5009, behaving as the viewer's fake camera (`host/poc-viewer/src/fake.rs`,
 the reference) does, with the real sensor, and the blob detector on core 1
 ([Detection](#detection-on-core-1)).
 

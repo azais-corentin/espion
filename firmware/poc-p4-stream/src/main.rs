@@ -3,7 +3,7 @@
 //!
 //! On boot it switches the log UART to [`LOG_BAUD`], prints the chip and memory facts, brings
 //! up PSRAM, then the network (`net`: EMAC, IP101 PHY, embassy-net on the link-local address
-//! `fe80::4553:9281`), and starts the service [`SERVICE`] selects.
+//! of the board's MAC), and starts the service [`SERVICE`] selects.
 //!
 //! Board facts (Waveshare `ESP32-P4-ETH-datasheet.pdf`, the schematic, sheet 1):
 //! - UART0 to the CH343P USB-UART bridge (U4): P4 GPIO37 = U0TXD -> CH343 RXD, CH343 TXD ->

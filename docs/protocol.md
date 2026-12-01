@@ -6,7 +6,7 @@ protocol version and updates this page and its changelog in the same commit.
 > **Status.** The tracking messages (`0x01`..`0x11`) are a draft, not implemented. Settled:
 > header, versioning (exact match), boards identified by their Ethernet MAC, Q11.5 blob
 > coordinates; their other fields may still change. The [camera stream](#camera-stream)
-> (`0x20`..`0x23`) is implemented (version 9).
+> (`0x20`..`0x23`) is implemented (version 10).
 
 ## Transport (tracking)
 
@@ -30,7 +30,7 @@ protocol version and updates this page and its changelog in the same commit.
 | Offset | Size | Field | Meaning |
 |---|---|---|---|
 | 0 | 2 | magic | `0x45 0x53` (`"ES"`). Anything else is not an espion packet |
-| 2 | 1 | version | Protocol version, currently `9` |
+| 2 | 1 | version | Protocol version, currently `10` |
 | 3 | 1 | kind | Message kind (table below) |
 | 4 | … | body | [postcard](https://postcard.jamesmunns.com/wire-format)-encoded struct for (`version`, `kind`) |
 
@@ -99,12 +99,22 @@ the `poc-viewer` host app; not by the tracking path above.
 
 ### Transport
 
-- UDP over **IPv6 link-local**, no IPv4, no DHCP. The board has the fixed address
-  `fe80::4553:9281`, so it is reached the same way on the host's own port and through a
-  switch or router the host is on. The host names the interface in the scope
-  (`fe80::4553:9281%eth0`); without one, `poc-viewer` asks on every interface with a
-  link-local address and keeps to the one the board answers on, so nothing leaves elsewhere
-  once it is found.
+- UDP over **IPv6 link-local**, no IPv4, no DHCP. Each board has its own address: `fe80::`
+  and the modified EUI-64 of its Ethernet MAC (RFC 4291 appendix A: `ff:fe` in the middle,
+  the universal/local bit flipped; `cam::link_local`), so a board is reached the same way on
+  the host's own port and through a switch or router the host is on, and several boards share
+  a link. The host names the interface in the scope (`fe80::3656:78ff:fe9a:bcde%eth0`).
+- **Finding the boards.** The host sends an ICMPv6 echo request to the all-nodes group
+  **`ff02::1`** (`DISCOVERY_GROUP`) on every interface with a link-local address; every IPv6
+  node on the link answers from its own address, the boards too (smoltcp's automatic echo
+  reply). The host then sends a `GetState` to port 5009 of each node that answered: the boards
+  answer, and the answer's `State::mac` names each. Discovery goes through ICMPv6 because a
+  host firewall drops UDP answers to a multicast request (they match no connection it saw
+  leave), while it lets echo replies and the answers to unicast requests through. A host
+  needs unprivileged ICMP sockets for it (Linux: `net.ipv4.ping_group_range` holding the
+  user's group, which also covers IPv6). Asking takes the board: its host becomes whoever
+  sent the `GetState`, as for any request. The host then talks to each board at its own
+  address, on the interface it answered on, so nothing leaves elsewhere once it is found.
 - Board port **5009** (`CAM_PORT`). The host uses any port.
 - **The host talks first.** The board sends nothing until a valid request arrives, then sends
   responses and frames only to the address and port the last valid request came from (a
@@ -199,6 +209,8 @@ the `poc-viewer` host app; not by the tracking path above.
 | timing | `Option<FrameTiming>` | The last frame sent whole and its time on the board (below); `None` before the first |
 | detect | `DetectState` | The blob detector (below) |
 | ptp | `Option<PtpState>` | The PTP port and the EMAC clock it steers (below); `None` when the board runs no PTP |
+| mac | `[u8; 6]` | The board's Ethernet MAC: its identity, and the source of its address |
+| imu | `Option<ImuState>` | The accelerometer (below); `None` when the board has none (the ESP32-P4-ETH) |
 
 `ModeInfo`: `sensor_clock_mhz: u8` (80 or 96), `exceeds_datasheet_clock: bool` (96 MHz),
 `hts: u16`, `vts: u16`, `psv: bool`, `frame_rate_mhz: u32` (at the nominal 24 MHz XVCLK),
@@ -289,8 +301,15 @@ timer):
 | captures | `u32` | Edges captured since boot. Wraps |
 | spacing_min_ticks, spacing_max_ticks | `u32`, `u32` | Shortest and longest spacing of consecutive captures, timer ticks: over the captures made since the previous state was made, each against the capture before it (which may be older); 0 when there is no such pair (no capture since, or the first one since boot). With the host polling faster than the PPS, most states carry 0 |
 
-A full `ptp` takes at most 108 bytes (`None`: 1), so the largest response is 335 bytes, well
-within one datagram (1452).
+A full `ptp` takes at most 108 bytes (`None`: 1), a full `imu` 21 (`None`: 1), so the
+largest response is 362 bytes, well within one datagram (1452).
+
+`ImuState`, the board's accelerometer:
+
+| Field | Type | Meaning |
+|---|---|---|
+| gravity_ug | `[i32; 3]` | The static acceleration (gravity, low-passed), µg, in the **camera's axes**: x to the right of the picture, y down it, z along the optical axis out of the lens. At rest it points down, about 1 000 000 µg long. The board turns its accelerometer's axes into the camera's, so the host needs no board drawing |
+| bumps | `u32` | Bumps detected since boot (the accelerometer's slope interrupt): the camera may have moved and the rig calibration may be stale. Wraps |
 
 `CamError`, the first six mirroring `ov9281::Error` variant for variant (rates in mHz):
 
@@ -401,8 +420,17 @@ detected frame.
 | threshold | `u16` | Threshold the frame was detected with |
 | detect_us | `u32` | Time the detector took for the frame, µs |
 | timing | `DetectTiming` | Where the frame's detection spent its time on the board (below) |
-| flags | `u8` | Bit 0 (`OVERFLOW`): blobs were lost (the detector's capacity or `FRAME_BLOBS_MAX`). Bit 1 (`AUTO_THRESHOLD`): the threshold was chosen automatically |
+| flags | `u8` | Bit 0 (`OVERFLOW`): blobs were lost (the detector's capacity or `FRAME_BLOBS_MAX`). Bit 1 (`AUTO_THRESHOLD`): the threshold was chosen automatically. Bit 2 (`DARK`): the LEDs were off for this frame (one dark frame every N, [timing.md](timing.md) section 4): its blobs are ambient light, not markers |
+| sync | `Option<FrameSync>` | The frame on the rig's timeline (below); `None` when the board triggers no frame schedule (no PTP, or the sensor free-running; `poc-p4-stream` until it schedules XVS) |
 | blobs | `[u8]` | The blobs, 21 bytes each (`BLOB_BYTES`), in the detector's order (postcard: length, then the bytes) |
+
+`FrameSync`:
+
+| Field | Type | Meaning |
+|---|---|---|
+| k | `u64` | Frame number since the frame epoch: the frame triggered at network time `T(k) = T0 + ⌊k · 10⁹ / 120⌋` ns ([timing.md](timing.md) section 3), the same `k` on every board for the same instant |
+| capture_ns | `u64` | Network time of the middle of the exposure, `T(k) + L + exposure / 2`, as the board's clock has it |
+| locked | `bool` | The board's PTP clock and its PPS servo were both locked when the frame was triggered. A host does not triangulate with frames that are not |
 
 A blob is, all little-endian: `id`, `x`, `y` (`u32`), `width` (`u16`), `flux` (`u32`), `area`
 (`u16`), then `peak` (`u8`). `id` is the blob's identity (below, "Identities"): the same from
@@ -416,11 +444,12 @@ rest is measured on the frame around it, so the threshold does not bias it (belo
 `x` and `y` the spot's centre in 1/256 pixel (`SUBPIXEL`), pixel centres at integer
 coordinates; `width` its standard deviation in 1/256 pixel; `flux` the sum of its pixels
 above the local background, in the format's units. This is not the tracking draft's `Blob`
-(Q11.5 in `u16`), which is too coarse for this precision. At most **64 blobs**
+(Q11.5 in `u16`), which is too coarse for this precision. At most **63 blobs**
 (`FRAME_BLOBS_MAX`): header 4 bytes plus the largest varints of frame (5), generation (5),
 timestamp (10), format (1), width (3), height (3), threshold (3), detect time (5), the timing
-(four `u32` of 5, nine `u16` of 3: 47), flags (1) and the blob bytes' length (2) is 89 bytes
-(`FRAME_BLOBS_OVERHEAD_MAX`), and 89 + 64 × 21 = 1433 ≤ 1452. A receiver rejects blob bytes
+(four `u32` of 5, nine `u16` of 3: 47), flags (1), the sync (option tag 1, `k` 10,
+`capture_ns` 10, `locked` 1: 22) and the blob bytes' length (2) is 111 bytes
+(`FRAME_BLOBS_OVERHEAD_MAX`), and 111 + 63 × 21 = 1434 ≤ 1452. A receiver rejects blob bytes
 that are not whole blobs or more than that.
 
 `DetectTiming`: µs relative to the frame's `timestamp_us` (on the board, the end of the last
@@ -541,3 +570,4 @@ The fake camera, which detects whole frames, sends one strip of the frame's heig
 | 7 | Camera stream: `FrameTiming::encode` becomes `Option<EncodeSpan>` (`start_us: i32`, `input_end_us: u32`, `end_us: u32`), so an encode fed strip by strip during the readout can start before the capture and report when its last rows went in. Everything else of version 6 stays |
 | 8 | Camera stream: every blob of `FrameBlobs` gains `id: u32` first (its identity, the same from frame to frame while the board takes it for the same marker, from `espion_vision::track` on the board; never 0, not reused before a restart). A blob takes 21 bytes instead of 17, so a datagram carries at most 64 blobs instead of 80. Everything else of version 7 stays |
 | 9 | Camera stream: `State` gains `ptp: Option<PtpState>` last (the PTP port's state, the grandmaster's `clockIdentity`, offset and mean delay to the master, frequency correction, steps, the EMAC clock's source, rollover and increment, the transport, the event-message timestamp counters, and the PPS output with its capture: pad, mode, timer tick, captures, capture spacing); `None` when the board runs no PTP. Everything else of version 8 stays |
+| 10 | Camera stream: each board has its own link-local address, the modified EUI-64 of its MAC (`cam::link_local`), instead of the fixed `fe80::4553:9281`, and hosts find the boards with a request to `ff02::1` (`DISCOVERY_GROUP`). `State` gains `mac: [u8; 6]` and `imu: Option<ImuState>` (gravity in the camera's axes, µg, and the bump count) last. `FrameBlobs` gains `sync: Option<FrameSync>` (`k` since the frame epoch, network time of mid-exposure, locked) before the blobs, and the flag `DARK` (bit 2); a datagram carries at most 63 blobs instead of 64. Everything else of version 9 stays |

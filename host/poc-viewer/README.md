@@ -1,7 +1,7 @@
 # poc-viewer
 
 Live view and control of the OV9281 camera of the ESP32-P4-ETH proof of concept, over the
-camera stream of `espion-proto` (`docs/protocol.md`, "Camera stream"; protocol version 9). The
+camera stream of `espion-proto` (`docs/protocol.md`, "Camera stream"; protocol version 10). The
 board runs `firmware/poc-p4-stream` with its `Stream` service; the viewer shows its frames as
 they arrive and sends every camera setting the `ov9281` driver knows (format, size, crop or 2x2
 binning, origin, frame rate and tolerance, exposure or automatic exposure, gain, test pattern),
@@ -55,18 +55,24 @@ switch or router this computer is on):
 
 ```sh
 cargo run -p poc-viewer --release
-cargo run -p poc-viewer --release -- '[fe80::4553:9281%enp6s0]:5009'   # pinned to one interface
+cargo run -p poc-viewer --release -- '[fe80::82f1:b2ff:feda:e467%enp6s0]:5009'   # one board, one interface
 ```
 
-The board needs nothing from this computer's network set-up. Without an interface scope (the
-default, `[fe80::4553:9281]:5009`), the viewer sends its requests on every interface with a
-link-local address until the board answers, then only on the one it answered on, and looks
-again on every interface once the link is lost (1.5 s without an answer), so a cable moved
-between this computer and the router is found again within a couple of seconds. The status bar
-shows where the board answered (`[fe80::4553:9281%enp6s0]:5009`). The viewer talks first, so
-the board's answers and frames come back as replies. The viewer adopts the board's settings at
-its first answer, and again after the link was lost or the board restarted. Settings can also
-be sent at start, for example
+The board needs nothing from this computer's network set-up. By default (the discovery
+address `[ff02::1]:5009`) the viewer looks for a board as `docs/protocol.md` ("Transport")
+describes: an ICMPv6 echo request to `ff02::1` on every interface with a link-local address,
+then a state request to each node that answered, and it takes the first board that answers.
+It needs unprivileged ICMP sockets (`net.ipv4.ping_group_range` holding the user's group).
+With several boards on the link, give the one wanted by its address (each board's is the
+EUI-64 of its MAC, `espion_proto::cam::link_local`). A link-local address without an interface
+scope is looked for on every interface; `%name` pins it to one. Once found, the viewer talks
+to the board on the interface it answered on only, and looks again once the link is lost
+(1.5 s without an answer), so a cable moved between this computer and the router is found
+again within a couple of seconds. The status bar shows where the board answered
+(`[fe80::82f1:b2ff:feda:e467%enp6s0]:5009`). The viewer talks first, so the board's answers
+and frames come back as replies (a host firewall lets them in). The viewer adopts the board's
+settings at its first answer, and again after the link was lost or the board restarted.
+Settings can also be sent at start, for example
 `--size 640x400 --binned --rate 250`, `--format raw10 --encoding raw10` or `--encoding jpeg
 --quality 75 --auto-quality false` (`--help` lists them; `--quality` applies with automatic
 quality off). Automatic exposure is on unless `--exposure` or `--gain` is given;
@@ -549,7 +555,7 @@ cargo run -p poc-viewer --release -- --selftest 8 --screenshot /tmp/shot.png \
   throughput tests (link limit, automatic quality, missing chunks, decoding only the frames
   taken) need a quiet machine.
 - `tests/board.rs`, against the real board, ignored by default. With the board running
-  `poc-p4-stream`, found on whichever interface it answers (`POC_CAMERA` overrides the address):
+  `poc-p4-stream`, found as the viewer finds it (`POC_CAMERA` overrides the address):
 
   ```sh
   cargo test -p poc-viewer --release --test board -- --ignored --nocapture --test-threads=1 settings
@@ -590,6 +596,13 @@ cargo run -p poc-viewer --release -- --selftest 8 --screenshot /tmp/shot.png \
   frame elsewhere. `POC_IDS_LOG=DIR` records the matched frames for `tests/ids.rs` `replay`.
   Measured on 2026-11-22: `firmware/poc-p4-stream/README.md`, "Measured: the blobs'
   identities".
+  `lens` (its own test: `POC_GO=/tmp/go ... --exact lens`) measures the lens's focal length:
+  it serves and calibrates the screen target at a fixed 2.7 ms exposure (once the file
+  `POC_GO` names appears, so the screen can be put in place first), then prints the
+  homography and the focal length a tilted screen gives (Zhang's planar constraints with the
+  principal point at the centre; CSS pixels are square, so no size or distance is needed).
+  `POC_LENS_VIEWS` carries earlier views' equations to solve them together. Measured on
+  2026-12-01: `host/espion-sim/README.md`, "Optics".
   `soak`
   streams for `POC_SOAK_SECS` with a mode change every 20 s, dropping and restarting the client
   and sending malformed datagrams in between. Both use the board's test hooks on UDP 5010

@@ -32,6 +32,8 @@ publish      = false
 [workspace.dependencies]
 # Shared, no_std
 espion-proto = { path = "crates/espion-proto" }
+# Host libraries of the product.
+espion-server = { path = "host/espion-server" }
 # OV9281 mode solver, host-buildable; outside the workspace (firmware crate, own lockfile).
 ov9281       = { path = "firmware/ov9281" }
 # Marker blob detector (no_std), for the fake camera; outside the workspace as ov9281.

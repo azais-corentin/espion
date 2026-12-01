@@ -887,6 +887,8 @@ impl Engine {
                 hold_budget_us: sat16(job.period_us),
             },
             flags,
+            // As the board: the sensor free-runs, no frame schedule on the PTP timeline.
+            sync: None,
             blobs: sent,
         }
         .encode(&mut self.out)
@@ -1298,6 +1300,9 @@ impl Engine {
             timing: self.timing,
             detect,
             ptp: Some(ptp_state(now - self.start, &mut self.pps_reported)),
+            mac: FAKE_MAC,
+            // As the ESP32-P4-ETH: no accelerometer.
+            imu: None,
         }
     }
 }
@@ -1318,6 +1323,8 @@ const PTP_FREQ_PPB: f64 = -2_400.0;
 const PTP_EVENT_HZ: f64 = 8.0;
 /// The fake's own `clockIdentity` (EUI-64 of a made-up MAC); the grandmaster while it listens.
 const FAKE_CLOCK_IDENTITY: [u8; 8] = [0x02, 0x00, 0x45, 0xff, 0xfe, 0x53, 0x92, 0x81];
+/// The fake's MAC (locally administered), the one its clock identity is made from.
+pub const FAKE_MAC: [u8; 6] = [0x02, 0x00, 0x45, 0x53, 0x92, 0x81];
 /// The fake's grandmaster's `clockIdentity` (a made-up host).
 const FAKE_GRANDMASTER: [u8; 8] = [0x6c, 0x1f, 0xf7, 0xff, 0xfe, 0x0a, 0x51, 0x3c];
 /// The fake's PPS capture timer tick, ps (`PLL_F80M` / 2).

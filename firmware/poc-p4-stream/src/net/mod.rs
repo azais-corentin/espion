@@ -1,7 +1,7 @@
 //! Ethernet and IPv6 on the Waveshare ESP32-P4-ETH: the EMAC (brought up by esp-hal's
 //! `ethernet` driver, RMII, its DMA then run by this crate's rings in [`eth`]) with the
-//! IP101GRI PHY, embassy-net with the fixed link-local address [`ADDRESS`], and the tasks that
-//! run them.
+//! IP101GRI PHY, embassy-net with the link-local address of the board's MAC ([`address`]), and
+//! the tasks that run them.
 //!
 //! Pins, from the Waveshare schematic (`ESP32-P4-ETH-datasheet.pdf`, sheet 1, the IP101GRI
 //! block U10), each matching Waveshare's ESP-IDF example (`ESP32-P4-Platform`,
@@ -55,9 +55,21 @@ pub use ip101::{LINK_POLL, Report, report};
 
 use crate::cpu;
 
-/// The board's IPv6 address: a fixed link-local one, no SLAAC, no DHCP, no IPv4.
-pub const ADDRESS: Ipv6Address = Ipv6Address::new(0xfe80, 0, 0, 0, 0, 0, 0x4553, 0x9281);
-/// Prefix length of [`ADDRESS`].
+/// The board's factory MAC from eFuse (Espressif OUI, unique per chip). The P4 has no radio
+/// that would use it too.
+pub fn mac() -> [u8; 6] {
+    let mut mac = [0u8; 6];
+    mac.copy_from_slice(esp_hal::efuse::base_mac_address().as_bytes());
+    mac
+}
+
+/// The board's IPv6 address: link-local, the modified EUI-64 of `mac`
+/// (`espion_proto::cam::link_local`, `docs/protocol.md`, "Transport"); no SLAAC, no DHCP, no
+/// IPv4.
+pub fn address(mac: [u8; 6]) -> Ipv6Address {
+    Ipv6Address::from(espion_proto::cam::link_local(mac))
+}
+/// Prefix length of [`address`].
 pub const PREFIX_LEN: u8 = 64;
 /// MDIO address of U10 (straps PHY_AD0 = 1, PHY_AD3 = 0).
 pub const PHY_ADDRESS: u8 = 1;
@@ -162,10 +174,8 @@ pub async fn start(
 )]
 #[inline(never)]
 fn bring_up(p: Pins) -> Option<(Stack<'static>, Runner<'static, Driver>)> {
-    // The factory MAC from eFuse (Espressif OUI, unique per chip). The P4 has no radio that
-    // would use it too.
-    let mut mac = [0u8; 6];
-    mac.copy_from_slice(esp_hal::efuse::base_mac_address().as_bytes());
+    let mac = mac();
+    let address = address(mac);
     let hal: Ethernet<'static, Blocking, ip101::Ip101> = match Ethernet::new(
         p.eth,
         hal_storage(),
@@ -191,14 +201,14 @@ fn bring_up(p: Pins) -> Option<(Stack<'static>, Runner<'static, Driver>)> {
     };
     let (eth, opmode) = eth::Eth::take_over(hal);
     log_opmode(opmode);
-    chunk::set_source(mac, ADDRESS);
+    chunk::set_source(mac, address);
     let r = report();
     info!(
         "net: EMAC up, MAC {:02x?}, PHY at MDIO {PHY_ADDRESS} id {:#06x} {:#06x}, own DMA rings: {RX_DESCRIPTORS} RX + {TX_DESCRIPTORS} TX descriptors ({RING_BYTES} B), TX completion interrupt every {IC_EVERY} frames",
         mac, r.id.0, r.id.1,
     );
     let config = Config::ipv6_static(StaticConfigV6 {
-        address: Ipv6Cidr::new(ADDRESS, PREFIX_LEN),
+        address: Ipv6Cidr::new(address, PREFIX_LEN),
         gateway: None,
         dns_servers: Default::default(),
     });
@@ -206,7 +216,7 @@ fn bring_up(p: Pins) -> Option<(Stack<'static>, Runner<'static, Driver>)> {
     let seed = u64::from(rng.random()) << 32 | u64::from(rng.random());
     let up = embassy_net::new(device::Measured(eth), config, RESOURCES.take(), seed);
     info!(
-        "net: stack up, address {ADDRESS}/{PREFIX_LEN}, {SOCKETS} sockets ({} B of stack resources)",
+        "net: stack up, address {address}/{PREFIX_LEN}, {SOCKETS} sockets ({} B of stack resources)",
         core::mem::size_of::<StackResources<SOCKETS>>()
     );
     Some(up)

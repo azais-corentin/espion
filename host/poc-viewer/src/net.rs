@@ -44,12 +44,14 @@ use espion_proto::cam::{
     FrameChunk, FrameTiming, MAX_DATAGRAM, Message, Op, Reply, Request, Response, State,
     StreamSettings, chunk_count,
 };
+use espion_server::link::{addr, find::Finder};
 use socket2::{Domain, Protocol, Socket, Type};
 
-use crate::{
-    addr,
-    ptp::{PtpHistory, PtpSummary},
-};
+use crate::ptp::{PtpHistory, PtpSummary};
+
+/// Sequence number of the state requests sent to the discovery group: never one of a request
+/// in flight, so their answers only find the board.
+const DISCOVERY_SEQ: u32 = 0;
 
 /// Poll period when no other request is pending.
 pub const POLL_INTERVAL: Duration = Duration::from_millis(250);
@@ -318,7 +320,8 @@ impl Client {
         let worker = Worker {
             sock,
             camera,
-            search: addr::unscoped(camera),
+            search: addr::unscoped(camera) || addr::is_discovery(camera),
+            finder: addr::is_discovery(camera).then(Finder::new).transpose()?,
             rx,
             shared: shared.clone(),
             wake: Box::new(wake),
@@ -480,8 +483,12 @@ struct Worker {
     sock: UdpSocket,
     /// The camera's address as given.
     camera: SocketAddr,
-    /// The camera is link-local without a scope: its interface is looked for.
+    /// The camera is link-local without a scope, or the discovery group: its interface is
+    /// looked for.
     search: bool,
+    /// Looks for the board with the discovery group (`docs/protocol.md`, "Transport") when
+    /// the camera's address is that group: the first board that answers is it.
+    finder: Option<Finder>,
     rx: Receiver<Command>,
     shared: Shared,
     wake: Box<dyn Fn() + Send>,
@@ -537,9 +544,10 @@ impl Worker {
             }
             let now = Instant::now();
             self.timers(now);
+            self.probe(now);
             // Errors are timeouts: nothing to do but wait.
             if let Ok((n, from)) = self.sock.recv_from(&mut buf)
-                && self.is_camera(from)
+                && self.is_camera(from, &buf[..n], now)
             {
                 if self.stats.camera != Some(from) {
                     self.stats.camera = Some(from);
@@ -570,7 +578,8 @@ impl Worker {
                 };
                 if let Some(op) = next {
                     let seq = self.seq;
-                    self.seq = self.seq.wrapping_add(1);
+                    // Never the discovery group's number.
+                    self.seq = self.seq.wrapping_add(1).max(DISCOVERY_SEQ + 1);
                     self.inflight = Some(Inflight {
                         seq,
                         op,
@@ -594,7 +603,15 @@ impl Worker {
     }
 
     /// `from` is the camera: its address and port, and its interface unless it is looked for.
-    fn is_camera(&self, from: SocketAddr) -> bool {
+    /// Looked for with the discovery group, the camera is the board found while it answers, and
+    /// before that any board that answers (`d`, its datagram, is a response).
+    fn is_camera(&self, from: SocketAddr, d: &[u8], now: Instant) -> bool {
+        if self.finder.is_some() {
+            return match self.stats.camera {
+                Some(found) if self.stats.connected(now) => from == found,
+                _ => matches!(Message::decode(d), Ok(Message::Response(_))),
+            };
+        }
         match (from, self.camera) {
             (SocketAddr::V6(f), SocketAddr::V6(c)) => {
                 f.ip() == c.ip()
@@ -617,6 +634,9 @@ impl Worker {
             && self.stats.connected(now)
         {
             let _ = self.sock.send_to(d, found);
+        } else if let Some(f) = &mut self.finder {
+            // The nodes that answer are asked for their state as they answer ([`probe`]).
+            f.ping();
         } else if let SocketAddr::V6(mut to) = self.camera {
             for scope in addr::link_local_interfaces() {
                 to.set_scope_id(scope);
@@ -625,6 +645,28 @@ impl Worker {
         }
         self.stats.requests_sent += 1;
         self.last_sent = Some(now);
+    }
+
+    /// While the board is looked for: a state request to every node that answered the
+    /// finder's echo request. Its number is no request's in flight, so its answer only finds
+    /// the board; the request in flight goes to the board once it is found.
+    fn probe(&mut self, now: Instant) {
+        let Some(f) = &mut self.finder else {
+            return;
+        };
+        if self.stats.camera.is_some() && self.stats.connected(now) {
+            return;
+        }
+        let mut buf = [0u8; MAX_DATAGRAM];
+        let d = Request {
+            seq: DISCOVERY_SEQ,
+            op: Op::GetState,
+        }
+        .encode(&mut buf)
+        .expect("a request fits a datagram");
+        for node in f.answers() {
+            let _ = self.sock.send_to(d, node);
+        }
     }
 
     fn datagram(&mut self, d: &[u8]) {

@@ -628,7 +628,7 @@ impl Control {
     #[allow(
         clippy::large_stack_frames,
         reason = "once per request: the response carries the whole state, its PTP part \
-        (protocol version 9) included"
+        (protocol version 9 on) included"
     )]
     #[inline(never)]
     fn answer(&self, seq: u32, to: IpEndpoint, r: Result<(), CamError>) -> Outgoing {
@@ -712,6 +712,9 @@ impl Control {
             timing,
             detect,
             ptp: crate::ptp::state(),
+            mac: crate::net::mac(),
+            // The ESP32-P4-ETH has no accelerometer.
+            imu: None,
         }
     }
 }

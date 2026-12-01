@@ -65,8 +65,7 @@ pub fn start(spawner: Spawner, stack: Stack<'static>, psram: &'static mut [u8]) 
         CONFIG.increment_ps(),
         clock.reader().nominal_addend()
     );
-    let mut mac = [0u8; 6];
-    mac.copy_from_slice(esp_hal::efuse::base_mac_address().as_bytes());
+    let mac = crate::net::mac();
     let mut clock = clock;
     if let Err(e) = clock.pps_fixed(pps::CTRL) {
         error!("ptp: PPS0 control {}: {e}", pps::CTRL);

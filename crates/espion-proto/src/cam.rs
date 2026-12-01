@@ -14,6 +14,10 @@
 //! The board answers and streams only to the address and port the last valid request came
 //! from, and stops sending frames when no valid request arrived for [`STREAM_TIMEOUT_MS`].
 //!
+//! Each board has its own link-local address, [`link_local`] of its Ethernet MAC (EUI-64). A
+//! host finds the boards with a request to [`DISCOVERY_GROUP`] (all nodes) on [`CAM_PORT`]:
+//! every board answers from its own address, and its [`State::mac`] names it.
+//!
 //! The types mirror the `ov9281` driver's (format, readout, test pattern, its errors) without
 //! depending on it: each side converts.
 
@@ -25,6 +29,33 @@ use crate::{Error, HEADER_LEN, decode_body, encode, kind, read_header};
 
 /// UDP port of the camera stream on the board.
 pub const CAM_PORT: u16 = 5009;
+
+/// The IPv6 group a host sends a request to on [`CAM_PORT`] to find the boards: `ff02::1`,
+/// all nodes on the link, which every IPv6 node receives without joining.
+pub const DISCOVERY_GROUP: [u8; 16] = [0xff, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+
+/// The board's IPv6 link-local address for its Ethernet MAC: `fe80::` and the modified EUI-64
+/// of the MAC (RFC 4291 appendix A: `ff:fe` in the middle, the universal/local bit flipped).
+pub const fn link_local(mac: [u8; 6]) -> [u8; 16] {
+    [
+        0xfe,
+        0x80,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        mac[0] ^ 0x02,
+        mac[1],
+        mac[2],
+        0xff,
+        0xfe,
+        mac[3],
+        mac[4],
+        mac[5],
+    ]
+}
 
 /// Largest UDP payload: a 1500-byte IPv6 packet minus the IPv6 (40) and UDP (8) headers, so
 /// IPv6 never fragments.
@@ -868,6 +899,18 @@ pub struct PtpState {
     pub pps: Option<PpsState>,
 }
 
+/// The board's accelerometer ([`State::imu`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ImuState {
+    /// The static acceleration (gravity, low-passed), µg, in the camera's axes: x to the
+    /// right of the picture, y down it, z along the optical axis out of the lens. With the
+    /// board at rest it points down, about 1 000 000 µg long.
+    pub gravity_ug: [i32; 3],
+    /// Bumps the accelerometer detected since boot (its slope interrupt): the camera may have
+    /// moved, so the rig calibration may be stale. Wraps at `u32::MAX`.
+    pub bumps: u32,
+}
+
 /// The board's complete state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct State {
@@ -891,6 +934,10 @@ pub struct State {
     pub detect: DetectState,
     /// The PTP port and clock; `None` when the board runs no PTP.
     pub ptp: Option<PtpState>,
+    /// The board's Ethernet MAC: its identity (its address is [`link_local`] of it).
+    pub mac: [u8; 6],
+    /// The accelerometer; `None` when the board has none.
+    pub imu: Option<ImuState>,
 }
 
 /// Why the board refused a request. The first six mirror `ov9281::Error`, rates in
@@ -1164,9 +1211,10 @@ pub const BLOB_BYTES: usize = 21;
 /// Bytes of a [`FrameBlobs`] datagram besides its blobs, at the largest value of every field:
 /// header, then the postcard varints of frame (5), generation (5), timestamp (10), format
 /// (1), width (3), height (3), threshold (3), detect time (5), the timing ([`DetectTiming`]:
-/// four `u32` of 5 and nine `u16` of 3), flags (1) and the blob bytes' length (2).
+/// four `u32` of 5 and nine `u16` of 3), flags (1), the frame's sync ([`FrameSync`]: the
+/// option's tag (1), `k` (10), `capture_ns` (10), `locked` (1)) and the blob bytes' length (2).
 pub const FRAME_BLOBS_OVERHEAD_MAX: usize =
-    HEADER_LEN + 5 + 5 + 10 + 1 + 3 + 3 + 3 + 5 + (4 * 5 + 9 * 3) + 1 + 2;
+    HEADER_LEN + 5 + 5 + 10 + 1 + 3 + 3 + 3 + 5 + (4 * 5 + 9 * 3) + 1 + (1 + 10 + 10 + 1) + 2;
 
 /// Most blobs one [`FrameBlobs`] datagram carries; a frame with more sends these and sets
 /// [`FrameBlobs::OVERFLOW`].
@@ -1305,6 +1353,21 @@ pub struct DetectTiming {
     pub hold_budget_us: u16,
 }
 
+/// The frame's place on the rig's common timeline ([`FrameBlobs::sync`]): which triggered
+/// frame it is, and when its exposure was, in network time (`docs/timing.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct FrameSync {
+    /// Frame number since the frame epoch: the frame triggered at network time
+    /// `T(k) = T0 + ⌊k · 10⁹ / 120⌋` ns, the same `k` on every board for the same instant.
+    pub k: u64,
+    /// Network time (PTP ns on the grandmaster's timescale) of the middle of the exposure:
+    /// `T(k) + L + exposure / 2`, as the board's clock has it.
+    pub capture_ns: u64,
+    /// The board's PTP clock and its PPS servo were both locked when the frame was
+    /// triggered. A host does not triangulate with frames that are not.
+    pub locked: bool,
+}
+
 /// Board to host (`0x23`): the blobs the detector found in one frame, after the area filter.
 ///
 /// Sent for every frame detected while a host polls, whether frames are sent or not; it
@@ -1330,8 +1393,11 @@ pub struct FrameBlobs<'a> {
     pub detect_us: u32,
     /// Where the frame's detection spent its time on the board.
     pub timing: DetectTiming,
-    /// [`FrameBlobs::OVERFLOW`], [`FrameBlobs::AUTO_THRESHOLD`].
+    /// [`FrameBlobs::OVERFLOW`], [`FrameBlobs::AUTO_THRESHOLD`], [`FrameBlobs::DARK`].
     pub flags: u8,
+    /// The frame on the rig's timeline; `None` when the board triggers no frame schedule
+    /// (no PTP, or the sensor free-running).
+    pub sync: Option<FrameSync>,
     /// The blobs, [`BLOB_BYTES`] each ([`pack_blobs`]; read with [`FrameBlobs::blobs`]), at
     /// most [`FRAME_BLOBS_MAX`], in the detector's order.
     #[serde(serialize_with = "serialize_bytes")]
@@ -1343,6 +1409,9 @@ impl<'a> FrameBlobs<'a> {
     pub const OVERFLOW: u8 = 1;
     /// Flag: the threshold was chosen automatically.
     pub const AUTO_THRESHOLD: u8 = 2;
+    /// Flag: the LEDs were off for this frame (a dark frame: ambient light only, so its blobs
+    /// are not markers).
+    pub const DARK: u8 = 4;
 
     /// The blobs.
     pub fn blobs(&self) -> impl ExactSizeIterator<Item = Blob> + 'a {

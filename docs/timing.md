@@ -118,7 +118,9 @@ to change them at runtime, so rules 2 and 3 need a statime change (upstream, or 
   edges with no exposure); a scope on XVS and STROBE cross-checks it. The capture counters are those of
   section 2: on TG1 timer 0 the STROBE and PPS captures share its one latch, and one overwrites the other
   unless the CPU reads between them; MCPWM capture has three registers per unit.
-- **Capture time** in each packet is the network time of mid-exposure: `T(k) + L + exposure / 2`.
+- **Capture time** in each packet is the network time of mid-exposure: `T(k) + L + exposure / 2`. In
+  the camera stream it travels in `FrameBlobs::sync` (protocol 10) with `k` and whether the board was
+  locked ([protocol.md](protocol.md), "`0x23` FrameBlobs").
 - Until both the PTP clock and the PPS servo are locked, packets carry `SyncState::Acquiring` and the host
   doesn't use them for triangulation.
 

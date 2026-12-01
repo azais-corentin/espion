@@ -60,7 +60,7 @@ def find_iface(board):
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     p.add_argument("--iface", help="default: the interface the board answers a ping on")
-    p.add_argument("--board", default="fe80::4553:9281")
+    p.add_argument("--board", default="fe80::82f1:b2ff:feda:e467", help="the board's link-local address, the EUI-64 of its MAC (default: the bench board, 80:f1:b2:da:e4:67)")
     p.add_argument(
         "command",
         choices=[

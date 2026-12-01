@@ -1,7 +1,8 @@
 //! The viewer's network layer ([`poc_viewer::net::Client`]) against the real board running
 //! `poc-p4-stream`'s `Stream` service. Ignored by default: run them with the board on this
 //! computer's own port or on its network, found on whichever interface it answers
-//! (`POC_CAMERA` overrides the address, default `[fe80::4553:9281]:5009`):
+//! (`POC_CAMERA` overrides the address, default the discovery group `[ff02::1]:5009`: the
+//! first board that answers):
 //!
 //! ```sh
 //! cargo test -p poc-viewer --release --test board -- --ignored --nocapture --test-threads=1 settings
@@ -80,8 +81,8 @@ use espion_proto::cam::{
     Message, Op, Origin, PpsMode, PtpPort, PtpState, Readout, Reply, Request, STREAM_TIMEOUT_MS,
     State, StreamSettings, TestPattern, auto_exposure_cap, chunk_count,
 };
+use espion_server::link::addr;
 use poc_viewer::{
-    addr,
     blobs::Markers,
     camera,
     decode::Decoder,
@@ -105,7 +106,7 @@ const WIRE_OVERHEAD: f64 = 86.0;
 
 /// The board's address with its interface: where it answers a client of `POC_CAMERA`.
 fn camera_addr() -> SocketAddr {
-    let s = std::env::var("POC_CAMERA").unwrap_or_else(|_| "[fe80::4553:9281]:5009".into());
+    let s = std::env::var("POC_CAMERA").unwrap_or_else(|_| addr::discovery().to_string());
     let given = addr::parse(&s).expect("camera address");
     let c = Client::connect(given, || {}).expect("client connects");
     let at = c
@@ -2554,18 +2555,10 @@ impl TargetRig {
     }
 }
 
-/// How stable the blobs' identities are, against the screen target's page on a screen in
-/// front of the camera (`host/poc-viewer/README.md`, "Screen target"): serves the page
-/// (`POC_TARGET_LISTEN`, default `127.0.0.1:8765`), waits for it, calibrates, then runs the
-/// scenes `static`, `lissajous`, `sweep` and `walk` (`POC_ONLY` picks some; the random walk
-/// runs `POC_IDS_SECS`, default 90, with seed `POC_IDS_SEED`, default 1) and prints for each
-/// the check's figures and the identity figures: of the board's IDs, and of the blobs' index
-/// in their frame (what a host has without them). `POC_IDS_LOG=DIR` writes each scene's
-/// matched frames to `DIR/<scene>.jsonl`. It fails when a marker changed its ID in the
-/// static scene, or when the IDs are not far steadier than the frame index in the others.
-#[test]
-#[ignore = "needs the board running poc-p4-stream and the screen target's page in its view"]
-fn ids() {
+/// The screen target served and its page calibrated (`host/poc-viewer/README.md`, "Screen
+/// target"): serves the page (`POC_TARGET_LISTEN`, default `127.0.0.1:8765`), puts the board in
+/// `settings` with the start-up stream and detection, waits for the page, calibrates.
+fn calibrated_rig(settings: CameraSettings) -> TargetRig {
     let camera = camera_addr();
     let client = Arc::new(Client::connect(camera, || {}).expect("client connects"));
     let decoder = Decoder::spawn(client.clone(), || {}).expect("decoder starts");
@@ -2582,9 +2575,9 @@ fn ids() {
         .serve(listen.parse().expect("POC_TARGET_LISTEN"))
         .expect("the page is served");
     println!("serving the page on http://{at}/");
-    // The board's start-up mode and stream, everything automatic.
+    // The camera as asked, the start-up stream and detection.
     for c in [
-        Command::SetCamera(fake_default()),
+        Command::SetCamera(settings),
         Command::SetStream(jstream(90, true)),
         Command::SetDetect(DetectSettings::DEFAULT),
     ] {
@@ -2594,15 +2587,22 @@ fn ids() {
             .wait_until(ANSWER_WAIT, |s| s.answers > before)
             .unwrap_or_else(|| panic!("no answer to {c:?}"));
     }
+    // `POC_GO=FILE`: the page may connect long before the screen is in place, so the
+    // calibration waits for FILE to appear (and removes it), up to an hour.
+    let go = std::env::var("POC_GO").ok();
+    let wait = if go.is_some() { 3600.0 } else { 120.0 };
     assert!(
         rig.run(
-            120.0,
+            wait,
             |_| {},
             |t| t
                 .page()
                 .is_some_and(|p| p.viewport.is_some() && p.rtt_us.is_some() && !p.stale)
+                && go
+                    .as_deref()
+                    .is_none_or(|f| std::fs::remove_file(f).is_ok())
         ),
-        "no page connected within 120 s"
+        "no page connected (or no go) within {wait} s"
     );
     // A page that just reloaded says its size again.
     rig.run(3.0, |_| {}, |_| false);
@@ -2623,6 +2623,107 @@ fn ids() {
     );
     // The camera's settings are back.
     rig.run(2.0, |_| {}, |_| false);
+    rig
+}
+
+/// The lens's focal length from the screen target's page held at a tilt (the lens check of
+/// `host/espion-sim/README.md`): calibrates the page as [`calibrated_rig`] and prints the
+/// homography from the screen (CSS pixels) to the undistorted sensor (1280x800 crop), the
+/// distortion and the focal length that view gives. A plane's homography `H = K [r1 r2 t]`
+/// (Zhang 2000) with the principal point at the distortion's centre, square pixels and no skew
+/// leaves one unknown, `w = 1/f²`, and two equations, `r1·r2 = 0` and `|r1| = |r2|`, each
+/// `a w + b = 0` ([`focal_equations`]); CSS pixels are square, so neither the screen's size nor
+/// its distance enter. A screen square to the camera leaves both equations empty: tilt it.
+/// Several views (`POC_LENS_VIEWS`: the `a b` pairs of earlier runs, `;`-separated) are solved
+/// together by least squares.
+#[test]
+#[ignore = "needs the board running poc-p4-stream and the screen target's page in its view"]
+fn lens() {
+    // A fixed exposure longer than a backlight's PWM period, so the dots come out alike and
+    // bright whatever the automatic exposure would hold without a marker in view.
+    let rig = calibrated_rig(CameraSettings {
+        exposure_lines: 300,
+        gain_sixteenths: 16,
+        ..crop(Format::Raw8, 1280, 800, 120.0)
+    });
+    let fit = rig.target.fit().expect("a fit");
+    let m = fit.model;
+    println!(
+        "lens: homography {:?}, k1 {:.5}, k2 {:.5}, distortion centre ({:.1}, {:.1}), norm \
+         {:.1} px, page {:?}, visible {:.0} %, reach {:.0} px, RMS {:.3} px",
+        m.h,
+        m.k1,
+        m.k2,
+        m.cx,
+        m.cy,
+        m.norm,
+        rig.target.page().and_then(|p| p.viewport),
+        fit.visible * 100.0,
+        fit.reach,
+        fit.rms,
+    );
+    let eqs = focal_equations(&m.h, m.cx, m.cy);
+    let line = eqs
+        .iter()
+        .map(|(a, b)| format!("{a:e} {b:e}"))
+        .collect::<Vec<_>>()
+        .join(";");
+    println!("lens: this view's equations: {line}");
+    let solve = |eqs: &[(f64, f64)]| {
+        let (aa, ab) = eqs
+            .iter()
+            .fold((0.0, 0.0), |(aa, ab), (a, b)| (aa + a * a, ab + a * b));
+        let w = -ab / aa;
+        (w > 0.0).then(|| 1.0 / w.sqrt())
+    };
+    println!("lens: this view: f = {:?} px", solve(&eqs));
+    let mut all = eqs.to_vec();
+    if let Ok(views) = std::env::var("POC_LENS_VIEWS") {
+        for pair in views.split(';').filter(|p| !p.trim().is_empty()) {
+            let mut it = pair
+                .split_whitespace()
+                .map(|v| v.parse::<f64>().expect("a number"));
+            all.push((it.next().expect("a"), it.next().expect("b")));
+        }
+    }
+    println!(
+        "lens: {} equations together: f = {:?} px",
+        all.len(),
+        solve(&all)
+    );
+}
+
+/// The two equations `a w + b = 0` in `w = 1/f²` that a plane's homography `h` (row-major,
+/// plane to undistorted pixels) gives with the principal point at (`cx`, `cy`), square pixels
+/// and no skew: the columns `h1`, `h2` of `h` moved to the principal point are `K r1`, `K r2`
+/// up to scale, and `r1·r2 = 0`, `|r1|² = |r2|²`.
+fn focal_equations(h: &[f64; 9], cx: f64, cy: f64) -> [(f64, f64); 2] {
+    let col = |j: usize| {
+        let (x, y, z) = (h[j], h[3 + j], h[6 + j]);
+        (x - cx * z, y - cy * z, z)
+    };
+    let (h1, h2) = (col(0), col(1));
+    [
+        (h1.0 * h2.0 + h1.1 * h2.1, h1.2 * h2.2),
+        (
+            h1.0 * h1.0 + h1.1 * h1.1 - h2.0 * h2.0 - h2.1 * h2.1,
+            h1.2 * h1.2 - h2.2 * h2.2,
+        ),
+    ]
+}
+
+/// How stable the blobs' identities are, against the screen target's page on a screen in
+/// front of the camera: calibrates ([`calibrated_rig`]), then runs the scenes `static`,
+/// `lissajous`, `sweep` and `walk` (`POC_ONLY` picks some; the random walk runs
+/// `POC_IDS_SECS`, default 90, with seed `POC_IDS_SEED`, default 1) and prints for each the
+/// check's figures and the identity figures: of the board's IDs, and of the blobs' index in
+/// their frame (what a host has without them). `POC_IDS_LOG=DIR` writes each scene's matched
+/// frames to `DIR/<scene>.jsonl`. It fails when a marker changed its ID in the static scene,
+/// or when the IDs are not far steadier than the frame index in the others.
+#[test]
+#[ignore = "needs the board running poc-p4-stream and the screen target's page in its view"]
+fn ids() {
+    let mut rig = calibrated_rig(fake_default());
 
     let env = |k: &str, d: f64| {
         std::env::var(k)

@@ -509,6 +509,14 @@ impl Work {
         if settings.auto_threshold {
             flags |= FrameBlobs::AUTO_THRESHOLD;
         }
+        self.send(r, m, flags, detect_us, bytes);
+    }
+
+    /// Queues the frame's `FrameBlobs` (its blobs packed in the first `bytes` of the pack) for
+    /// the send task. Out of line, so the datagram and its encoder stay out of
+    /// [`Work::result`]'s frame.
+    #[inline(never)]
+    fn send(&mut self, r: &FrameResult, m: &Meta, flags: u8, detect_us: u32, bytes: usize) {
         let blobs = FrameBlobs {
             frame: m.number,
             generation: m.generation,
@@ -520,6 +528,8 @@ impl Work {
             detect_us,
             timing: timing(r, m, self.mhz),
             flags,
+            // The sensor free-runs: no XVS on the PTP timeline yet (`docs/timing.md`, section 3).
+            sync: None,
             blobs: &self.pack[..bytes],
         };
         let queued = self.out.push_with(|o| {
@@ -534,6 +544,7 @@ impl Work {
             second(|s| s.sent += 1);
             BLOBS_READY.signal(());
         } else {
+            let packed = (bytes / BLOB_BYTES) as u32;
             shared(|s| s.detect.blobs_dropped = s.detect.blobs_dropped.wrapping_add(packed));
         }
     }
