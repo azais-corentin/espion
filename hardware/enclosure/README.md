@@ -7,7 +7,7 @@ other file is generated into `build/` (gitignored). Licensed under CERN-OHL-P-2.
 
 | Part | Prints on | Supports | Holds |
 |---|---|---|---|
-| Front shell | its front face | none | M3 heat-set inserts, RESET/BOOT flexure buttons, the funnel round the lens and the LED ring, the USB-C opening |
+| Front shell | its front face | none | M3 heat-set inserts, RESET/BOOT flexure buttons, the funnel round the lens and the LED ring, the flush USB-C frame |
 | Rear shell | its back face | none (counterbores bridged in two 0.2 mm layers) | the PCB on 4 columns, the camera module on its cradle, the 1/4"-20 tripod thread, the vents, the RJ45 opening |
 | Filter ring | its spigot | none | the 850 nm filter just in front of the lens; shields the lens from the LED ring's sideways light |
 
@@ -54,17 +54,23 @@ script's parameters name every size. The board values come from the board STEP
 - `top_h` and `bot_h`: the tallest part on each side.
 - `lens_x` and `lens_y`: the lens cutout centre.
 - `hole_x`: the mounting holes.
-- `usb_*` and `rj_*`: the J2 and J1 mouths.
+- `usb_*`, `rec_*` and `rj_*`: J2 (its mouth, shell width and top) and the J1 mouth.
 - `sw*`: the switches.
 
 The camera module comes from `../lib/Module_SZYTF.3dshapes/` (its drawing is not to scale).
 
-- **Walls.** The north wall steps out (`bump_*`) over the FFC loop and the TRIG plug, so that
-  the USB-C wall stays close to the plug.
+- **Walls.** The north wall steps out (`bump_*`) over the FFC loop and the TRIG plug.
+- **USB-C, flush.** The north face steps in to J2's mouth (`usb_face`, 0.04 mm behind it) in a
+  notch through the whole height, from `usb_nx0` to the step-out. Each shell carries a 2.4 mm
+  frame over or under the board's edge there. The front frame has a slot for the receptacle shell
+  (`rec_w`, `rec_top`, `usb_clr`), and the notch leaves room for a plug overmold up to about
+  12.5 mm wide. The board edge shows as a 1.6 mm strip between the two frames, 0.45 mm behind
+  the face (user decision 2026-12-01: "as flush as possible").
 - **Parting line.** The shells part at the board's bottom face, with a tongue on the front
-  shell in a rabbet of the rear shell.
-- **RJ45 and USB-C openings.** U-shaped slots, open at the parting line, so they print without
-  bridges.
+  shell in a rabbet of the rear shell (not in the USB-C notch).
+- **RJ45 opening.** A U-shaped slot, open at the parting line, so it prints without bridges. The
+  USB-C slot in the front frame is open toward the board, so its top prints as a ceiling facing
+  up.
 - **Cradle.** Two ribs under the module's hole pairs. They stay inside the module outline,
   because U2 and J1 come up to its edges, and only the bosses round the holes touch the module
   back.

@@ -1792,31 +1792,47 @@
    "params": {
     "name": "usb_x",
     "expression": "-19.4 mm",
-    "comment": "J2 USB-C mouth centre X"
+    "comment": "J2 USB-C centre X"
    }
   },
   {
    "command": "parameters.add",
    "params": {
-    "name": "usb_z",
-    "expression": "3.28 mm",
-    "comment": "J2 mouth centre height"
+    "name": "usb_face",
+    "expression": "32.45 mm",
+    "comment": "outer face at J2: just behind its mouth (32.49), so the receptacle is flush"
    }
   },
   {
    "command": "parameters.add",
    "params": {
-    "name": "usb_w",
-    "expression": "12.4 mm",
-    "comment": "USB-C plug overmold opening width"
+    "name": "usb_nx0",
+    "expression": "-26.4 mm",
+    "comment": "west end of the USB-C notch (east end: the step-out, bump_x0); room for a 12.5 mm overmold"
    }
   },
   {
    "command": "parameters.add",
    "params": {
-    "name": "usb_h",
-    "expression": "7.5 mm",
-    "comment": "USB-C plug overmold opening height"
+    "name": "rec_w",
+    "expression": "8.94 mm",
+    "comment": "J2 shell width (HRO drawing)"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "rec_top",
+    "expression": "4.86 mm",
+    "comment": "J2 shell top (board STEP)"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "usb_clr",
+    "expression": "0.25 mm",
+    "comment": "clearance round the J2 shell"
    }
   },
   {
@@ -1951,36 +1967,73 @@
    "command": "solid.box",
    "params": {
     "corner": [
-     "usb_x - usb_w/2",
-     "n_in - 0.5 mm",
-     "-lip_h - 0.1 mm"
+     "usb_nx0 - wall",
+     "usb_face - wall",
+     "pcb_t"
     ],
-    "length": "usb_w",
-    "width": "wall + 1 mm",
-    "height": "usb_z + usb_h/2 + lip_h + 0.1 mm",
-    "operation": "cut",
+    "length": "bump_x0 - usb_nx0 + 2*wall",
+    "width": "n_in - usb_face + wall",
+    "height": "z_fo - pcb_t - 0.5 mm",
+    "operation": "join",
     "targets": [
      "FrontShell"
     ],
-    "name": "UsbSlot"
+    "name": "UsbFrameFront"
    }
   },
   {
    "command": "solid.box",
    "params": {
     "corner": [
-     "usb_x - usb_w/2",
-     "n_in - 0.5 mm",
-     "usb_z - usb_h/2"
+     "usb_nx0 - wall",
+     "usb_face - wall",
+     "z_bi - 0.1 mm"
     ],
-    "length": "usb_w",
-    "width": "wall + 1 mm",
-    "height": "-(usb_z - usb_h/2) + 0.1 mm",
-    "operation": "cut",
+    "length": "bump_x0 - usb_nx0 + 2*wall",
+    "width": "n_in - usb_face + wall",
+    "height": "-z_bi + 0.1 mm",
+    "operation": "join",
     "targets": [
      "RearShell"
     ],
-    "name": "UsbRearNotch"
+    "name": "UsbFrameRear"
+   }
+  },
+  {
+   "command": "solid.box",
+   "params": {
+    "corner": [
+     "usb_nx0",
+     "usb_face",
+     "z_bo - 1 mm"
+    ],
+    "length": "bump_x0 - usb_nx0",
+    "width": "no - usb_face + 1 mm",
+    "height": "z_fo - z_bo + 2 mm",
+    "operation": "cut",
+    "targets": [
+     "FrontShell",
+     "RearShell"
+    ],
+    "name": "UsbNotch"
+   }
+  },
+  {
+   "command": "solid.box",
+   "params": {
+    "corner": [
+     "usb_x - rec_w/2 - usb_clr",
+     "usb_face - wall - 0.5 mm",
+     "pcb_t - 0.5 mm"
+    ],
+    "length": "rec_w + 2*usb_clr",
+    "width": "wall + 1 mm",
+    "height": "rec_top + usb_clr - pcb_t + 0.5 mm",
+    "operation": "cut",
+    "targets": [
+     "FrontShell"
+    ],
+    "name": "UsbOpening"
    }
   },
   {
