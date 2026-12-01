@@ -209,7 +209,7 @@ fn style(s: &mut egui::Style) {
     sp.window_margin = Margin::same(16);
     sp.menu_margin = Margin::same(8);
     sp.scroll.bar_width = 6.0;
-    sp.scroll.floating = true;
+    sp.scroll.floating = false;
     sp.tooltip_width = 320.0;
     s.interaction.tooltip_delay = 0.35;
 

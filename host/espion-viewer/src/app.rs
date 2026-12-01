@@ -1,7 +1,8 @@
-//! The window: the top bar (the source, the replay's transport, the live figures, the side
-//! panels' switches), the session panel on the left (calibration, upkeep, simulation, ground
-//! truth, activity), the health panel on the right, and in the middle the 3D view over the
-//! camera panels with a splitter between them. Events come up as toasts over the 3D view.
+//! The window: the top bar (the source, the replay's transport, the rig's state in a line, the
+//! live figures, the activity log, the side panels' switches), the session panel on the left
+//! (calibration, refinement, simulation, ground truth), the health panel on the right, and in
+//! the middle the 3D view over the camera panels with a splitter between them. Events come up
+//! as toasts at the top of the middle, and stay in the activity log.
 
 use std::{
     path::PathBuf,
@@ -16,6 +17,7 @@ use eframe::egui::{
 };
 
 use crate::{
+    calib::CalibCommand,
     cameras2d, fmt, health,
     history::History,
     ident::Ident,
@@ -30,13 +32,13 @@ use crate::{
 const TOAST: Duration = Duration::from_secs(6);
 /// Top bar height, points.
 const BAR_H: f32 = 52.0;
+/// Smallest share of the middle's height for the 3D view and for the cameras, points.
+const MIN_REGION: f32 = 220.0;
 
 /// What the window keeps between paints.
 pub struct UiState {
     /// Where "Save rig" writes (as typed).
     pub rig_path: String,
-    /// The rig file given at the start, if any.
-    pub loaded: Option<PathBuf>,
     /// A failover's outage, s.
     pub outage_s: f64,
     pub layers: Layers,
@@ -48,6 +50,8 @@ pub struct UiState {
     pub focus: Option<espion_calib::Mac>,
     /// A question the user must answer first.
     pub confirm: Option<Confirm>,
+    /// The activity log is open.
+    pub activity_open: bool,
 }
 
 /// What the 3D view and the camera panels draw.
@@ -58,6 +62,8 @@ pub struct Layers {
     pub labels: bool,
     pub coverage: bool,
     pub legend: bool,
+    /// The legend is folded to its title (`None`: folded in a small view, open otherwise).
+    pub legend_folded: Option<bool>,
     /// The 3D view's layers panel is open.
     pub panel: bool,
 }
@@ -67,8 +73,8 @@ pub struct Layers {
 pub enum Confirm {
     /// Writing over an existing file.
     Overwrite(PathBuf),
-    /// Solving a session that has not met its requirements.
-    SolveAnyway,
+    /// Solving a session that has not met these requirements.
+    SolveAnyway(Vec<String>),
 }
 
 pub struct App {
@@ -85,6 +91,10 @@ pub struct App {
     /// Each event's first paint, for its toast.
     toasts: Vec<(u64, Instant)>,
     seen: u64,
+    /// The newest event the user has seen in the log.
+    read: u64,
+    /// The top bar's right group's width last paint, points.
+    right_w: f32,
 }
 
 impl App {
@@ -93,7 +103,6 @@ impl App {
         commands: Sender<Command>,
         worker: JoinHandle<()>,
         rig_path: PathBuf,
-        loaded: Option<PathBuf>,
     ) -> Self {
         let view = worker::lock(&shared).clone();
         let rig_path = std::path::absolute(&rig_path).unwrap_or(rig_path);
@@ -107,7 +116,6 @@ impl App {
             history: History::default(),
             state: UiState {
                 rig_path: rig_path.display().to_string(),
-                loaded: loaded.map(|p| std::path::absolute(&p).unwrap_or(p)),
                 outage_s: 3.0,
                 layers: Layers {
                     truth: true,
@@ -115,6 +123,7 @@ impl App {
                     labels: true,
                     coverage: true,
                     legend: true,
+                    legend_folded: None,
                     panel: false,
                 },
                 left_open: true,
@@ -122,10 +131,13 @@ impl App {
                 split: 0.6,
                 focus: None,
                 confirm: None,
+                activity_open: false,
             },
             installed: false,
             toasts: Vec::new(),
             seen: 0,
+            read: 0,
+            right_w: 420.0,
         }
     }
 
@@ -136,8 +148,9 @@ impl App {
         }
     }
 
-    /// The keys: space plays or pauses a replay, the arrows step it, Home restarts it, R
-    /// frames the room, Escape leaves a camera shown alone.
+    /// The keys: Escape closes what floats (a popover, a camera shown alone); with nothing
+    /// focused, Space plays or pauses a replay, the arrows step it, Home restarts it, R frames
+    /// the room.
     fn keys(&mut self, ctx: &egui::Context) {
         if ctx.egui_wants_keyboard_input() || self.state.confirm.is_some() {
             return;
@@ -152,6 +165,18 @@ impl App {
                 i.key_pressed(Key::Escape),
             )
         });
+        if esc {
+            if self.state.activity_open || self.state.layers.panel {
+                self.state.activity_open = false;
+                self.state.layers.panel = false;
+            } else {
+                self.state.focus = None;
+            }
+        }
+        // A focused control takes its own keys.
+        if ctx.memory(|m| m.focused().is_some()) {
+            return;
+        }
         if let Mode::Replay {
             paused, finished, ..
         } = &self.view.mode
@@ -176,69 +201,146 @@ impl App {
         if r {
             self.orbit = None;
         }
-        if esc {
-            self.state.focus = None;
-        }
     }
 
     fn top_bar(&mut self, ui: &mut Ui, ident: &Ident) {
         let full = ui.max_rect();
-        ui.horizontal_centered(|ui| {
-            ui.spacing_mut().item_spacing.x = 10.0;
-            ui.add_space(4.0);
-            brand(ui);
-            ui.add_space(6.0);
-            self.source(ui, ident);
-            ui.add_space(8.0);
-            // The right side first, so the transport takes what is left.
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                if widgets::icon_button(
-                    ui,
-                    Icon::PanelRight,
-                    if self.state.right_open {
-                        "Hide the health panel"
-                    } else {
-                        "Show the health panel"
-                    },
-                    true,
-                    self.state.right_open,
-                )
-                .clicked()
-                {
-                    self.state.right_open = !self.state.right_open;
-                }
-                if widgets::icon_button(
-                    ui,
-                    Icon::PanelLeft,
-                    if self.state.left_open {
-                        "Hide the session panel"
-                    } else {
-                        "Show the session panel"
-                    },
-                    true,
-                    self.state.left_open,
-                )
-                .clicked()
-                {
-                    self.state.left_open = !self.state.left_open;
-                }
-                ui.add_space(10.0);
-                self.figures(ui);
-                ui.add_space(10.0);
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+        // The right group, laid out left to right (so Tab goes left to right) in the width it
+        // took last time.
+        let right = Rect::from_min_max(pos2(full.right() - self.right_w, full.top()), full.max);
+        let used = ui
+            .scope_builder(
+                UiBuilder::new()
+                    .max_rect(right)
+                    .layout(Layout::left_to_right(Align::Center)),
+                |ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    let start = ui.cursor().left();
+                    self.status(ui, ident);
+                    ui.add_space(12.0);
+                    self.figures(ui);
+                    ui.add_space(12.0);
+                    self.panel_switches(ui, ident);
+                    ui.cursor().left() - start
+                },
+            )
+            .inner;
+        if (used - self.right_w).abs() > 0.5 {
+            self.right_w = used;
+            ui.ctx().request_repaint();
+        }
+        let left = Rect::from_min_max(full.min, pos2(right.left() - 12.0, full.bottom()));
+        ui.scope_builder(
+            UiBuilder::new()
+                .max_rect(left)
+                .layout(Layout::left_to_right(Align::Center)),
+            |ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                ui.add_space(4.0);
+                brand(ui);
+                ui.add_space(6.0);
+                self.source(ui);
+                if !self.transport_below(ui.ctx()) {
+                    ui.add_space(8.0);
                     self.transport(ui);
-                });
-            });
-        });
+                }
+            },
+        );
         ui.painter().line_segment(
             [full.left_bottom(), full.right_bottom()],
             Stroke::new(1.0, HAIRLINE),
         );
     }
 
+    /// Whether a replay's transport goes in its own strip above the 3D view: a narrow
+    /// window has no room for it in the top bar.
+    fn transport_below(&self, ctx: &egui::Context) -> bool {
+        matches!(self.view.mode, Mode::Replay { .. }) && ctx.content_rect().width() < 1360.0
+    }
+
+    /// The rig's state in one line; a click opens the health panel.
+    fn status(&mut self, ui: &mut Ui, ident: &Ident) {
+        let (tone, text) = health::summary(&self.view, ident, &self.history);
+        let r = widgets::pill_with(ui, &text, tone, true)
+            .on_hover_text("The rig's health: click to show the health panel")
+            .on_hover_cursor(CursorIcon::PointingHand);
+        if r.clicked() {
+            self.state.right_open = true;
+            if ui.ctx().content_rect().width() < 1250.0 {
+                self.state.left_open = false;
+            }
+        }
+    }
+
+    fn panel_switches(&mut self, ui: &mut Ui, ident: &Ident) {
+        let unread = self
+            .view
+            .events
+            .iter()
+            .filter(|e| e.seq > self.read)
+            .count();
+        let r = widgets::icon_button(
+            ui,
+            Icon::List,
+            &if unread > 0 {
+                format!("Activity log ({unread} new)")
+            } else {
+                "Activity log".to_owned()
+            },
+            true,
+            self.state.activity_open,
+        );
+        if unread > 0 {
+            count_badge(ui, r.rect, unread);
+        }
+        if r.clicked() {
+            self.state.activity_open = !self.state.activity_open;
+        }
+        let r = widgets::icon_button(
+            ui,
+            Icon::PanelLeft,
+            if self.state.left_open {
+                "Hide the session panel"
+            } else {
+                "Show the session panel"
+            },
+            true,
+            self.state.left_open,
+        );
+        // A narrow window keeps room for the middle: one side panel at a time.
+        let narrow = ui.ctx().content_rect().width() < 1250.0;
+        if r.clicked() {
+            self.state.left_open = !self.state.left_open;
+            if self.state.left_open && narrow {
+                self.state.right_open = false;
+            }
+        }
+        let (tone, _) = health::summary(&self.view, ident, &self.history);
+        let r = widgets::icon_button(
+            ui,
+            Icon::PanelRight,
+            if self.state.right_open {
+                "Hide the health panel"
+            } else {
+                "Show the health panel"
+            },
+            true,
+            self.state.right_open,
+        );
+        if !self.state.right_open && matches!(tone, Tone::Warn | Tone::Error) {
+            ui.painter()
+                .circle_filled(r.rect.right_top() + vec2(-5.0, 5.0), 4.0, tone.colour());
+        }
+        if r.clicked() {
+            self.state.right_open = !self.state.right_open;
+            if self.state.right_open && narrow {
+                self.state.left_open = false;
+            }
+        }
+    }
+
     /// Where the frames come from.
-    fn source(&self, ui: &mut Ui, _ident: &Ident) {
+    fn source(&self, ui: &mut Ui) {
         match &self.view.mode {
             Mode::Live {
                 boards,
@@ -252,14 +354,16 @@ impl App {
                 };
                 if *simulated {
                     widgets::pill(ui, "Simulation", Tone::Info).on_hover_text(
-                        "A simulated rig runs in this window: its boards, scene and faults",
+                        "A simulated rig runs in this window: its cameras, scene and faults",
                     );
                     widgets::caption(ui, format!("{boards} simulated cameras"));
                 } else {
                     let tone = if answering == 0 { Tone::Warn } else { Tone::Ok };
                     widgets::pill(ui, "Live", tone)
                         .on_hover_text("Talking to the camera boards on the network");
-                    let text = if answering == *boards {
+                    let text = if answering == 0 {
+                        format!("Asking {boards} addresses for cameras")
+                    } else if answering == *boards {
                         format!("{boards} cameras answering")
                     } else {
                         format!("{answering} of {boards} answering")
@@ -267,24 +371,19 @@ impl App {
                     widgets::caption(ui, text);
                 }
                 if let Some(p) = recording {
-                    let name = p.file_name().map_or_else(
-                        || p.display().to_string(),
-                        |n| n.to_string_lossy().into_owned(),
-                    );
-                    widgets::pill(ui, &format!("Recording {name}"), Tone::Error)
+                    widgets::pill(ui, &format!("Recording {}", file_name(p)), Tone::Error)
                         .on_hover_text(format!("Every datagram is written to {}", p.display()));
                 }
             }
             Mode::Replay { file, .. } => {
                 widgets::pill(ui, "Replay", Tone::Info).on_hover_text("Playing back a recording");
-                let name = file.file_name().map_or_else(
-                    || file.display().to_string(),
-                    |n| n.to_string_lossy().into_owned(),
-                );
-                ui.label(
-                    egui::RichText::new(name)
-                        .font(theme::mono(12.0))
-                        .color(TEXT_DIM),
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(file_name(file))
+                            .font(theme::mono(12.0))
+                            .color(TEXT_DIM),
+                    )
+                    .truncate(),
                 )
                 .on_hover_text(file.display().to_string());
             }
@@ -303,19 +402,32 @@ impl App {
             finished,
             speed,
             looping,
+            frame_sets,
             ..
         } = self.view.mode.clone()
         else {
             return;
         };
         ui.spacing_mut().item_spacing.x = 2.0;
-        if widgets::icon_button(ui, Icon::Restart, "Back to the start (Home)", true, false)
-            .clicked()
+        if widgets::icon_button(
+            ui,
+            Icon::ToStart,
+            "Back to the start (Home)",
+            at_ns > 0,
+            false,
+        )
+        .clicked()
         {
             self.send(Command::Restart);
         }
-        if widgets::icon_button(ui, Icon::StepBack, "Previous frame (←)", at_ns > 0, false)
-            .clicked()
+        if widgets::icon_button(
+            ui,
+            Icon::StepBack,
+            "Previous frame set (←)",
+            frame_sets > 1,
+            false,
+        )
+        .clicked()
         {
             self.send(Command::StepBack);
         }
@@ -334,33 +446,54 @@ impl App {
                 Command::Play
             });
         }
-        if widgets::icon_button(ui, Icon::StepForward, "Next frame (→)", !finished, false).clicked()
+        if widgets::icon_button(
+            ui,
+            Icon::StepForward,
+            "Next frame set (→)",
+            !finished,
+            false,
+        )
+        .clicked()
         {
             self.send(Command::Step);
         }
         ui.add_space(8.0);
-        let time_w = 92.0;
-        let rest = 150.0 + 36.0;
-        let width = (ui.available_width() - time_w - rest).clamp(80.0, 560.0);
+        let time_w = 150.0;
+        let rest = 190.0;
+        let width = (ui.available_width() - time_w - rest).clamp(80.0, 640.0);
         let (seek, preview) = widgets::scrubber(ui, width, at_ns, duration_ns);
         if let Some(t) = seek {
             self.send(Command::Seek(t));
         }
-        ui.add_space(6.0);
+        ui.add_space(8.0);
         let shown = preview.unwrap_or(at_ns);
-        ui.label(
-            egui::RichText::new(format!(
-                "{} / {}",
-                fmt::clock(shown),
-                fmt::clock(duration_ns)
-            ))
-            .font(theme::body(theme::BODY))
-            .color(TEXT),
-        );
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(format!(
+                        "{} / {}",
+                        fmt::clock_ms(shown),
+                        fmt::clock(duration_ns)
+                    ))
+                    .font(theme::body(theme::BODY))
+                    .color(TEXT),
+                )
+                .extend(),
+            );
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(format!("Frame set {}", fmt::count(frame_sets)))
+                        .font(theme::body(theme::CAPTION))
+                        .color(TEXT_FAINT),
+                )
+                .extend(),
+            );
+        });
         ui.add_space(8.0);
         let speeds = [
-            (0.25, "¼×"),
-            (0.5, "½×"),
+            (0.25, "0.25×"),
+            (0.5, "0.5×"),
             (1.0, "1×"),
             (2.0, "2×"),
             (4.0, "4×"),
@@ -389,15 +522,11 @@ impl App {
     /// The live figures: markers, frame rate, latency.
     fn figures(&mut self, ui: &mut Ui) {
         let calibrated = !self.view.rig.cameras.is_empty();
-        let markers = if calibrated {
-            self.view
-                .frame
-                .as_ref()
-                .map_or("0".to_owned(), |f| f.markers.len().to_string())
-        } else {
-            "—".to_owned()
+        let markers = match &self.view.frame {
+            Some(f) if calibrated => f.markers.len().to_string(),
+            _ => "—".to_owned(),
         };
-        let span = self.history.span_s();
+        let span = self.history.span_s(&self.view);
         let rate = self
             .history
             .pipeline(&self.view)
@@ -413,19 +542,6 @@ impl App {
             let (_, m, _) = v.select_nth_unstable(mid);
             fmt::ms(*m)
         };
-        // Right to left.
-        figure(
-            ui,
-            "Latency",
-            &p50,
-            "Median time from a frame's exposure to its frame set closing here",
-        );
-        figure(
-            ui,
-            "Frame sets/s",
-            &rate,
-            "Frame sets tracked per second, over the last 10 s",
-        );
         figure(
             ui,
             "Markers",
@@ -435,6 +551,18 @@ impl App {
             } else {
                 "Markers are tracked once the rig is calibrated"
             },
+        );
+        figure(
+            ui,
+            "Frame sets/s",
+            &rate,
+            "Frame sets tracked per second of frame time, over the last 10 s",
+        );
+        figure(
+            ui,
+            "Latency",
+            &p50,
+            "Median time from a frame's exposure to its frame set closing here",
         );
     }
 
@@ -448,11 +576,16 @@ impl App {
             }
         }
         self.toasts.retain(|(_, t)| now.duration_since(*t) < TOAST);
+        if self.state.activity_open {
+            self.read = self.seen;
+        }
     }
 
-    fn toasts(&self, ui: &Ui, area: Rect) {
+    /// The newest toasts at the top of `area`, newest first.
+    fn toasts(&self, ui: &Ui, area: Rect, ident: &Ident) {
         let now = Instant::now();
-        let mut y = area.bottom() - 14.0;
+        // Right-aligned under the 3D view's buttons, clear of its banner on the left.
+        let mut y = area.top() + 56.0;
         for (seq, t) in self.toasts.iter().rev().take(3) {
             let Some(e) = self.view.events.iter().find(|e| e.seq == *seq) else {
                 continue;
@@ -462,19 +595,19 @@ impl App {
             let fade = ((TOAST.as_secs_f32() - age) / 0.6).clamp(0.0, 1.0);
             let galley = widgets::truncated(
                 ui,
-                &e.text,
+                &ident.rename(&e.text),
                 theme::body(theme::BODY),
                 TEXT,
-                (area.width() - 80.0).min(620.0),
+                (area.width() * 0.5 - 40.0).clamp(160.0, 460.0),
             );
             let size = vec2(galley.size().x + 40.0, 34.0);
-            let rect = Rect::from_min_size(pos2(area.center().x - size.x / 2.0, y - size.y), size);
-            y -= size.y + 8.0;
+            let rect = Rect::from_min_size(pos2(area.right() - 10.0 - size.x, y), size);
+            y += size.y + 6.0;
             let p = ui.painter();
             p.rect(
                 rect,
                 8.0,
-                theme::alpha(theme::SURFACE, 0.96 * fade),
+                theme::alpha(theme::SURFACE, 0.97 * fade),
                 Stroke::new(1.0, theme::alpha(LINE, fade)),
                 egui::StrokeKind::Inside,
             );
@@ -492,6 +625,80 @@ impl App {
         }
     }
 
+    /// The activity log, under its button at the top right.
+    fn activity(&mut self, ctx: &egui::Context, ident: &Ident) {
+        if !self.state.activity_open {
+            return;
+        }
+        let screen = ctx.content_rect();
+        let area = egui::Area::new(egui::Id::unique("activity log"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(pos2(screen.right() - 392.0, BAR_H + 6.0))
+            .show(ctx, |ui| {
+                Frame::new()
+                    .fill(theme::SURFACE)
+                    .stroke(Stroke::new(1.0, LINE))
+                    .corner_radius(10.0)
+                    .inner_margin(Margin::same(14))
+                    .show(ui, |ui| {
+                        ui.set_width(352.0);
+                        ui.label(
+                            egui::RichText::new("Activity")
+                                .font(theme::semibold(theme::TITLE))
+                                .color(TEXT),
+                        );
+                        ui.add_space(6.0);
+                        if self.view.events.is_empty() {
+                            widgets::caption(ui, "No activity yet.");
+                            return;
+                        }
+                        egui::ScrollArea::vertical()
+                            .max_height((screen.height() - BAR_H - 80.0).max(120.0))
+                            .show(ui, |ui| {
+                                for e in self.view.events.iter().rev() {
+                                    let tone: Tone = e.tone.into();
+                                    ui.horizontal_top(|ui| {
+                                        let (rect, _) =
+                                            ui.allocate_exact_size(vec2(8.0, 18.0), Sense::hover());
+                                        ui.painter().circle_filled(
+                                            rect.center() - vec2(0.0, 1.0),
+                                            3.0,
+                                            tone.colour(),
+                                        );
+                                        ui.vertical(|ui| {
+                                            ui.spacing_mut().item_spacing.y = 0.0;
+                                            widgets::text(
+                                                ui,
+                                                ident.rename(&e.text),
+                                                if tone == Tone::Error {
+                                                    theme::ERROR
+                                                } else {
+                                                    TEXT
+                                                },
+                                            );
+                                            ui.label(
+                                                egui::RichText::new(session::ago(e.at))
+                                                    .font(theme::body(theme::CAPTION))
+                                                    .color(TEXT_FAINT),
+                                            );
+                                        });
+                                    });
+                                    ui.add_space(4.0);
+                                }
+                            });
+                    });
+            });
+        // A click elsewhere closes it (its own button toggles it).
+        let r = area.response;
+        if ctx.input(|i| i.pointer.any_click())
+            && !r.hovered()
+            && ctx.pointer_interact_pos().is_none_or(|p| p.y > BAR_H)
+            && !r.contains_pointer()
+        {
+            self.state.activity_open = false;
+        }
+    }
+
     fn confirm(&mut self, ctx: &egui::Context) {
         let Some(c) = self.state.confirm.clone() else {
             return;
@@ -499,7 +706,13 @@ impl App {
         let (title, body, yes) = match &c {
             Confirm::Overwrite(p) => (
                 "Replace the rig file?",
-                if self.state.loaded.as_deref() == Some(p.as_path()) {
+                if self
+                    .view
+                    .calib
+                    .saved
+                    .as_ref()
+                    .is_some_and(|x| x.at.is_none() && x.path == *p)
+                {
                     format!(
                         "{} already exists and is the rig this session was started with. \
                          Saving replaces it with the rig tracking uses now.",
@@ -513,11 +726,13 @@ impl App {
                 },
                 "Replace",
             ),
-            Confirm::SolveAnyway => (
+            Confirm::SolveAnyway(missing) => (
                 "Solve before the session is ready?",
-                "Not every requirement is met: the solve may fail, or give a poor calibration. \
-                 Capture goes on while it solves."
-                    .to_owned(),
+                format!(
+                    "Not met yet:\n• {}\n\nThe solve may fail or give a poor calibration. \
+                     Capture goes on while it solves.",
+                    missing.join("\n• ")
+                ),
                 "Solve anyway",
             ),
         };
@@ -532,7 +747,7 @@ impl App {
                     .inner_margin(Margin::same(20)),
             )
             .show(ctx, |ui| {
-                ui.set_width(420.0);
+                ui.set_width(440.0);
                 ui.label(
                     egui::RichText::new(title)
                         .font(theme::semibold(16.0))
@@ -541,12 +756,17 @@ impl App {
                 ui.add_space(6.0);
                 widgets::text(ui, body, TEXT_DIM);
                 ui.add_space(16.0);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if widgets::button(ui, yes, None, Kind::Primary, true).clicked() {
-                        answer = Some(true);
-                    }
+                ui.horizontal(|ui| {
+                    // Cancel first in the Tab order; the answer on the right.
+                    let w = ui.available_width();
+                    let cancel_w = 80.0;
+                    let yes_w = 130.0;
+                    ui.add_space((w - cancel_w - yes_w - 8.0).max(0.0));
                     if widgets::button(ui, "Cancel", None, Kind::Secondary, true).clicked() {
                         answer = Some(false);
+                    }
+                    if widgets::button(ui, yes, None, Kind::Primary, true).clicked() {
+                        answer = Some(true);
                     }
                 });
             });
@@ -557,12 +777,8 @@ impl App {
             Some(true) => {
                 self.state.confirm = None;
                 match c {
-                    Confirm::Overwrite(p) => {
-                        self.send(Command::Calib(crate::calib::CalibCommand::Save(p)));
-                    }
-                    Confirm::SolveAnyway => {
-                        self.send(Command::Calib(crate::calib::CalibCommand::Solve));
-                    }
+                    Confirm::Overwrite(p) => self.send(Command::Calib(CalibCommand::Save(p))),
+                    Confirm::SolveAnyway(_) => self.send(Command::Calib(CalibCommand::Solve)),
                 }
             }
             Some(false) => self.state.confirm = None,
@@ -570,16 +786,33 @@ impl App {
         }
     }
 
-    /// The 3D view over the camera panels, with a splitter between them.
+    /// The 3D view over the camera panels, with a splitter between them. The cameras take
+    /// only the height their panels fill; the 3D view the rest.
     fn middle(&mut self, ui: &mut Ui, ident: &Ident) {
         let area = ui.max_rect();
         ui.painter().rect_filled(area, 0.0, BG);
-        let inner = area.shrink(10.0);
+        let mut inner = area.shrink(10.0);
+        if self.transport_below(ui.ctx()) {
+            let strip = Rect::from_min_size(inner.min, vec2(inner.width(), 36.0));
+            ui.scope_builder(
+                UiBuilder::new()
+                    .max_rect(strip)
+                    .layout(Layout::left_to_right(Align::Center)),
+                |ui| self.transport(ui),
+            );
+            inner.min.y = strip.bottom() + 8.0;
+        }
         let handle_h = 10.0;
-        let min_3d = 160.0_f32.min(inner.height() * 0.5);
-        let min_cams = 120.0_f32.min(inner.height() * 0.4);
-        let h3d = (inner.height() * self.state.split)
+        let min_3d = MIN_REGION.min(inner.height() * 0.4);
+        let min_cams = MIN_REGION.min(inner.height() * 0.4);
+        let mut h3d = (inner.height() * self.state.split)
             .clamp(min_3d, (inner.height() - min_cams - handle_h).max(min_3d));
+        let cams_h = inner.height() - h3d - handle_h;
+        let wanted =
+            cameras2d::wanted_height(ui, &self.view, ident, &self.state, inner.width(), cams_h);
+        if wanted < cams_h {
+            h3d += cams_h - wanted;
+        }
         let r3d = Rect::from_min_size(inner.min, vec2(inner.width(), h3d));
         let handle = Rect::from_min_size(
             pos2(inner.left(), r3d.bottom()),
@@ -598,7 +831,6 @@ impl App {
         if reset {
             self.orbit = None;
         }
-        self.toasts(ui, r3d);
 
         // The splitter.
         let r = ui.interact(handle, ui.scope_id().with("split"), Sense::click_and_drag());
@@ -610,7 +842,7 @@ impl App {
             )
         });
         if r.dragged() {
-            self.state.split = ((h3d + r.drag_delta().y) / inner.height()).clamp(0.15, 0.9);
+            self.state.split = ((h3d + r.drag_delta().y) / inner.height()).clamp(0.1, 0.9);
         }
         if r.double_clicked() {
             self.state.split = 0.6;
@@ -628,7 +860,35 @@ impl App {
         ui.scope_builder(UiBuilder::new().max_rect(rcams), |ui| {
             cameras2d::show(ui, &self.view, ident, &mut self.state);
         });
+        self.toasts(ui, area, ident);
     }
+}
+
+fn file_name(p: &std::path::Path) -> String {
+    p.file_name().map_or_else(
+        || p.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    )
+}
+
+/// A count on the corner of a button.
+fn count_badge(ui: &Ui, rect: Rect, n: usize) {
+    let text = if n > 9 {
+        "9+".to_owned()
+    } else {
+        n.to_string()
+    };
+    let c = rect.right_top() + vec2(-4.0, 4.0);
+    let w = if n > 9 { 18.0 } else { 14.0 };
+    let r = Rect::from_center_size(c, vec2(w, 14.0));
+    ui.painter().rect_filled(r, 7.0, AMBER);
+    ui.painter().text(
+        r.center() - vec2(0.0, 0.5),
+        Align2::CENTER_CENTER,
+        text,
+        theme::semibold(10.0),
+        theme::ON_AMBER,
+    );
 }
 
 /// The product's mark: a ring with a lit centre (a marker seen by a camera), and the name.
@@ -646,7 +906,7 @@ fn brand(ui: &mut Ui) {
     );
 }
 
-/// One live figure in the top bar: its label over its value.
+/// One live figure in the top bar: its label over its value, both right-aligned.
 fn figure(ui: &mut Ui, label: &str, value: &str, tip: &str) {
     let lw = ui
         .painter()
@@ -681,13 +941,26 @@ fn figure(ui: &mut Ui, label: &str, value: &str, tip: &str) {
     let _ = r.on_hover_text(tip);
 }
 
+/// A side panel's title.
+fn panel_title(ui: &mut Ui, title: &str) {
+    ui.label(
+        egui::RichText::new(title)
+            .font(theme::medium(theme::CAPTION))
+            .color(TEXT_FAINT),
+    );
+}
+
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         if !self.installed {
             theme::install(&ctx);
-            // Narrow windows start with the side panels closed.
+            // Big screens get bigger type; narrow windows start with the side panels closed.
             let w = ctx.content_rect().width();
+            if w >= 2200.0 {
+                ctx.set_zoom_factor(1.3);
+            }
+            let w = w / ctx.zoom_factor();
             self.state.left_open = w >= 1180.0;
             self.state.right_open = w >= 1380.0;
             self.installed = true;
@@ -704,27 +977,29 @@ impl eframe::App for App {
             .show_separator_line(false)
             .show(ui, |ui| self.top_bar(ui, &ident));
         let width = ctx.content_rect().width();
-        let side = |share: f32| (width * share).clamp(280.0, 400.0);
+        let side = |share: f32| (width * share).clamp(280.0, 440.0);
+        let tx = self.commands.clone();
+        let mut send = move |c| {
+            if let Some(tx) = &tx {
+                let _ = tx.send(c);
+            }
+        };
         if self.state.left_open {
             egui::Panel::left("session")
                 .resizable(true)
                 .default_size(side(0.21))
-                .size_range(260.0..=520.0)
+                .size_range(280.0..=560.0)
                 .frame(
                     Frame::new()
                         .fill(BG)
                         .inner_margin(Margin::symmetric(10, 10)),
                 )
                 .show(ui, |ui| {
+                    panel_title(ui, "Session");
                     egui::ScrollArea::vertical()
                         .auto_shrink(false)
                         .show(ui, |ui| {
-                            let tx = self.commands.clone();
-                            session::show(ui, &self.view, &ident, &mut self.state, &mut |c| {
-                                if let Some(tx) = &tx {
-                                    let _ = tx.send(c);
-                                }
-                            });
+                            session::show(ui, &self.view, &ident, &mut self.state, &mut send);
                         });
                 });
         }
@@ -732,23 +1007,32 @@ impl eframe::App for App {
             egui::Panel::right("health")
                 .resizable(true)
                 .default_size(side(0.22))
-                .size_range(260.0..=520.0)
+                .size_range(300.0..=560.0)
                 .frame(
                     Frame::new()
                         .fill(BG)
                         .inner_margin(Margin::symmetric(10, 10)),
                 )
                 .show(ui, |ui| {
+                    panel_title(ui, "Health");
                     egui::ScrollArea::vertical()
                         .auto_shrink(false)
                         .show(ui, |ui| {
-                            health::show(ui, &self.view, &ident, &self.history, &mut self.latency);
+                            health::show(
+                                ui,
+                                &self.view,
+                                &ident,
+                                &self.history,
+                                &mut self.latency,
+                                &mut send,
+                            );
                         });
                 });
         }
         egui::CentralPanel::default()
             .frame(Frame::new().fill(BG))
             .show(ui, |ui| self.middle(ui, &ident));
+        self.activity(&ctx, &ident);
         self.confirm(&ctx);
         // Keeps the figures fresh when nothing arrives.
         ctx.request_repaint_after(Duration::from_millis(250));

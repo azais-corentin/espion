@@ -17,7 +17,8 @@ use std::{
 };
 
 use eframe::egui;
-use espion_calib::{Camera, Rig};
+use espion_calib::{Camera, Mac, Rig};
+use espion_proto::cam::PtpPort;
 use espion_server::{
     pipeline::{BoardHealth, Health, Pipeline, TrackedFrame},
     record::{Reader, Writer},
@@ -42,6 +43,11 @@ const REPLAY_TICK: Duration = Duration::from_millis(10);
 const IDLE_TICK: Duration = Duration::from_millis(100);
 /// Real time a seek runs between two looks at the commands.
 const SEEK_SLICE: Duration = Duration::from_millis(20);
+/// How long a board's clock state (locked or not, the reference clock) must hold before it is
+/// told, ns of the session's time: a failover's back and forth gives one event per change.
+const CLOCK_HOLD_NS: u64 = 500_000_000;
+/// Frame sets a replay started paused looks through for its first complete one.
+const FIRST_SET_SCAN: u64 = 1200;
 
 /// Where the frames come from.
 pub enum Source {
@@ -87,6 +93,9 @@ pub enum Command {
     /// Start over at the end instead of finishing.
     Loop(bool),
     Calib(CalibCommand),
+    /// The operator checked this camera after a knock: its bump counter is the new baseline
+    /// (the board no longer bumped, the upkeep's verdict no longer "bumped").
+    ClearBump(Mac),
     Sim(SimCommand),
     /// The truth's score starts over.
     ResetScore,
@@ -141,6 +150,9 @@ pub enum Mode {
         /// where it stopped (a seek's target, the arrival of the record that closed a stepped
         /// frame); `duration_ns` at the end.
         at_ns: u64,
+        /// Frame sets tracked so far in this pass of the replay (its playhead in frame sets):
+        /// 0 at the start, again after a restart, a loop or a seek backwards.
+        frame_sets: u64,
         /// How long the recording plays: its last record's arrival, ns since its start.
         duration_ns: u64,
         paused: bool,
@@ -249,6 +261,8 @@ struct Core {
     ctx: egui::Context,
     calibration: Calibration,
     truth: Option<TruthTrack>,
+    /// The boards' clocks as last told.
+    clocks: ClockWatch,
     /// The next event's number.
     next_seq: u64,
     /// Events of the calibration and the simulation not told yet.
@@ -257,10 +271,14 @@ struct Core {
 
 impl Core {
     /// Tells the operator: into the view's events (the oldest dropped past [`EVENTS`]) and
-    /// the log.
+    /// the log, at the level of its tone.
     fn event(&mut self, tone: Tone, text: impl Into<String>) {
         let text = text.into();
-        tracing::info!(?tone, "{text}");
+        match tone {
+            Tone::Error => tracing::error!("{text}"),
+            Tone::Warning => tracing::warn!("{text}"),
+            Tone::Info | Tone::Success => tracing::info!("{text}"),
+        }
         let seq = self.next_seq;
         self.next_seq += 1;
         let mut view = lock(&self.shared);
@@ -301,6 +319,7 @@ impl Core {
                     t.command(SimCommand::RestartWand, &mut self.pending);
                 }
             }
+            Command::ClearBump(mac) => self.calibration.clear_bump(mac, p, &mut self.pending),
             Command::Sim(c) => match &mut self.truth {
                 Some(t) => t.command(c, &mut self.pending),
                 None => self.pending.push((
@@ -331,15 +350,19 @@ impl Core {
     }
 
     /// The frames that closed through the calibration and the truth, then into the view with
-    /// the pipeline's state after them; `mode` updates the view's mode.
+    /// the pipeline's state after them; the boards' clocks watched at `t_ns` (the session's
+    /// time, ns), `quiet`ly (taken without events) while a seek runs; `mode` updates the
+    /// view's mode.
     fn publish(
         &mut self,
         p: &Pipeline,
         frames: &mut Vec<TrackedFrame>,
         links: Option<&mut dyn Iterator<Item = (SocketAddr, LinkStatus)>>,
+        (t_ns, quiet): (u64, bool),
         mode: impl FnOnce(&mut Mode),
     ) {
         self.calibration.poll(&mut self.pending);
+        self.clocks.watch(p, t_ns, quiet, &mut self.pending);
         self.flush();
         for f in frames.iter() {
             self.calibration.frame(p, f);
@@ -352,7 +375,7 @@ impl Core {
         }
         let mut view = lock(&self.shared);
         view.update(p, frames.drain(..));
-        self.calibration.view(&mut view.calib);
+        self.calibration.view(p.rig(), &mut view.calib);
         match (&self.truth, &mut view.truth) {
             (Some(t), Some(v)) => v.clone_from(t.view()),
             (Some(t), v) => *v = Some(t.view().clone()),
@@ -368,11 +391,152 @@ impl Core {
     }
 }
 
+/// A state told once it held [`CLOCK_HOLD_NS`]; the first one seen is taken without telling.
+#[derive(Debug, Clone, Copy)]
+struct Held<T> {
+    told: T,
+    /// The state seen last and since when, ns.
+    seen: (T, u64),
+}
+
+impl<T: Copy + PartialEq> Held<T> {
+    fn new(now: T, t_ns: u64) -> Self {
+        Self {
+            told: now,
+            seen: (now, t_ns),
+        }
+    }
+
+    /// The state `now` at `t_ns`: the change to tell (from, to), once it held long enough;
+    /// `quiet` takes it at once without telling.
+    fn see(&mut self, now: T, t_ns: u64, quiet: bool) -> Option<(T, T)> {
+        if self.seen.0 != now {
+            self.seen = (now, t_ns);
+        }
+        if quiet {
+            self.told = now;
+            return None;
+        }
+        let (state, since) = self.seen;
+        if state == self.told || t_ns.saturating_sub(since) < CLOCK_HOLD_NS {
+            return None;
+        }
+        let from = std::mem::replace(&mut self.told, state);
+        Some((from, state))
+    }
+}
+
+/// The boards' clocks between two publishes: each board's lock and the reference clock, told
+/// when they change and the change held. A board silent for [`CLOCK_HOLD_NS`] (no frame) is
+/// left out: its last state is stale (a board whose link is down still says it was master).
+#[derive(Debug, Default)]
+struct ClockWatch {
+    boards: Vec<BoardClock>,
+    /// The reference clock's identity.
+    reference: Option<Held<[u8; 8]>>,
+}
+
+#[derive(Debug)]
+struct BoardClock {
+    mac: Mac,
+    /// Its frames received, and when that count last moved, ns.
+    frames: u64,
+    heard_ns: u64,
+    /// Its clock locked (its PTP port slave or master).
+    locked: Held<bool>,
+}
+
+impl ClockWatch {
+    /// The pipeline's boards at `t_ns`; their changes into `events`.
+    fn watch(&mut self, p: &Pipeline, t_ns: u64, quiet: bool, events: &mut Vec<(Tone, String)>) {
+        let mut master = None;
+        let mut votes: Vec<([u8; 8], usize)> = Vec::new();
+        for b in p.boards() {
+            let Some(ptp) = b.ptp() else {
+                continue;
+            };
+            let locked = matches!(ptp.port, PtpPort::Slave | PtpPort::Master);
+            let mac = b.mac;
+            let Some(c) = self.boards.iter_mut().find(|c| c.mac == mac) else {
+                self.boards.push(BoardClock {
+                    mac,
+                    frames: b.frames,
+                    heard_ns: t_ns,
+                    locked: Held::new(locked, t_ns),
+                });
+                continue;
+            };
+            if c.frames != b.frames {
+                c.frames = b.frames;
+                c.heard_ns = t_ns;
+            }
+            if t_ns.saturating_sub(c.heard_ns) > CLOCK_HOLD_NS {
+                continue;
+            }
+            match c.locked.see(locked, t_ns, quiet) {
+                Some((false, true)) => {
+                    events.push((Tone::Success, format!("camera {mac}: clock locked again")));
+                }
+                Some((true, false)) => {
+                    events.push((Tone::Warning, format!("camera {mac}: clock lost its lock")));
+                }
+                _ => {}
+            }
+            match ptp.port {
+                PtpPort::Master => master = master.or(Some(ptp.grandmaster)),
+                PtpPort::Slave => match votes.iter_mut().find(|(id, _)| *id == ptp.grandmaster) {
+                    Some((_, n)) => *n += 1,
+                    None => votes.push((ptp.grandmaster, 1)),
+                },
+                _ => {}
+            }
+        }
+        // The board that is master is the reference; else the one most slaves follow.
+        let reference = master.or_else(|| {
+            let mut best: Option<([u8; 8], usize)> = None;
+            for &(id, n) in &votes {
+                if best.is_none_or(|(_, m)| n > m) {
+                    best = Some((id, n));
+                }
+            }
+            best.map(|(id, _)| id)
+        });
+        let Some(reference) = reference else {
+            return;
+        };
+        match &mut self.reference {
+            Some(held) => {
+                if let Some((_, id)) = held.see(reference, t_ns, quiet) {
+                    events.push((
+                        Tone::Info,
+                        format!("{} is now the reference clock", clock_name(id)),
+                    ));
+                }
+            }
+            None => self.reference = Some(Held::new(reference, t_ns)),
+        }
+    }
+}
+
+/// A PTP clock identity as the operator knows it: `camera {mac}` for a board's (its MAC with
+/// `ff:fe` in the middle), else the identity itself.
+fn clock_name(id: [u8; 8]) -> String {
+    if id[3..5] == [0xff, 0xfe] {
+        let mac = Mac([id[0], id[1], id[2], id[5], id[6], id[7]]);
+        format!("camera {mac}")
+    } else {
+        let hex: Vec<String> = id.iter().map(|b| format!("{b:02x}")).collect();
+        format!("Clock {}", hex.join(":"))
+    }
+}
+
 /// Starts the pipeline's thread on `source`; it stops when `commands` is dropped (a live
-/// session's recording is then finished).
+/// session's recording is then finished). `rig_file`: the file the pipeline's rig was loaded
+/// from.
 pub fn spawn(
     source: Source,
     pipeline: Pipeline,
+    rig_file: Option<PathBuf>,
     shared: Shared,
     commands: Receiver<Command>,
     ctx: egui::Context,
@@ -383,8 +547,9 @@ pub fn spawn(
             let mut core = Core {
                 shared: shared.clone(),
                 ctx: ctx.clone(),
-                calibration: Calibration::new(pipeline.rig()),
+                calibration: Calibration::new(pipeline.rig(), rig_file),
                 truth: None,
+                clocks: ClockWatch::default(),
                 next_seq: 1,
                 pending: Vec::new(),
             };
@@ -417,6 +582,7 @@ pub fn spawn(
                 }
             };
             if let Err(e) = result {
+                tracing::error!("{e}");
                 lock(&shared).error = Some(e.to_string());
                 ctx.request_repaint();
             }
@@ -431,6 +597,7 @@ fn live(
     commands: &Receiver<Command>,
 ) -> io::Result<()> {
     let mut session = Session::new(boards, pipeline, record)?;
+    let start = Instant::now();
     let mut out = Vec::new();
     loop {
         loop {
@@ -443,7 +610,14 @@ fn live(
         }
         session.step(&mut out)?;
         let mut links = session.links();
-        core.publish(session.pipeline(), &mut out, Some(&mut links), |_| {});
+        let t_ns = start.elapsed().as_nanos() as u64;
+        core.publish(
+            session.pipeline(),
+            &mut out,
+            Some(&mut links),
+            (t_ns, false),
+            |_| {},
+        );
     }
 }
 
@@ -468,6 +642,10 @@ fn replay(
         told_end: false,
         out: Vec::new(),
     };
+    if paused {
+        r.first_complete_set(core)?;
+        r.run(core)?;
+    }
     loop {
         let wait = if r.seek.is_some() {
             Duration::ZERO
@@ -495,6 +673,7 @@ struct Replay {
     stepper: Stepper<File>,
     duration_ns: u64,
     clock: Clock,
+    /// Stays paused when it finishes, so a seek after the end stays where it lands.
     paused: bool,
     looping: bool,
     /// Where the replay is, as [`Mode::Replay`] shows it.
@@ -556,6 +735,36 @@ impl Replay {
         Ok(())
     }
 
+    /// Paused at the start: shows the first frame set with a frame of every board, or the
+    /// first frame set when none has. The boards are those known once no new one came for
+    /// [`CLOCK_HOLD_NS`] of the recording (they say who they are one after the other), looking
+    /// through [`FIRST_SET_SCAN`] sets at most.
+    fn first_complete_set(&mut self, core: &mut Core) -> io::Result<()> {
+        // Each set's frame count, until the boards settled and a set had them all.
+        let mut sizes = Vec::new();
+        let (mut boards, mut grown_ns) = (0, 0);
+        while let Some(f) = self.stepper.step_frame()? {
+            sizes.push(f.set.frames.len());
+            let known = self.stepper.pipeline().boards().len();
+            if known > boards {
+                (boards, grown_ns) = (known, self.stepper.at_ns());
+            }
+            let settled = self.stepper.at_ns().saturating_sub(grown_ns) >= CLOCK_HOLD_NS;
+            if (settled && sizes.contains(&boards)) || self.stepper.frames() >= FIRST_SET_SCAN {
+                break;
+            }
+        }
+        let target = sizes
+            .iter()
+            .position(|&n| n > 0 && n >= boards)
+            .map_or(1, |i| i as u64 + 1);
+        self.rewind(core)?;
+        self.stepper
+            .seek(Target::Frame(target), None, &mut self.out)?;
+        self.head = self.stepper.at_ns();
+        Ok(())
+    }
+
     /// Starts a seek to `target`, from the recording's start if it lies behind (the view shows
     /// where the replay was meanwhile). The frames passed over go to the view (its trails and
     /// figures as playing would leave them) but not to the calibration (which saw them or
@@ -595,6 +804,8 @@ impl Replay {
         self.out.clear();
         self.head = 0;
         self.told_end = false;
+        // The boards' clocks are met afresh.
+        core.clocks = ClockWatch::default();
         let mut view = lock(&core.shared);
         view.frame = None;
         view.frames = 0;
@@ -606,6 +817,7 @@ impl Replay {
     /// One slice of a running seek, or playing up to the clock; then the view, the end told
     /// and, looping, the start again.
     fn run(&mut self, core: &mut Core) -> io::Result<()> {
+        let seeking = self.seek.is_some();
         if let Some(target) = self.seek {
             let done =
                 self.stepper
@@ -635,38 +847,110 @@ impl Replay {
             self.head = self.duration_ns;
         }
         self.head = self.head.min(self.duration_ns);
-        let (at, duration, paused, speed, looping) = (
+        let (at, sets, duration, speed, looping) = (
             self.head,
+            self.stepper.frames(),
             self.duration_ns,
-            self.paused,
             self.clock.speed(),
             self.looping,
         );
-        core.publish(self.stepper.pipeline(), &mut self.out, None, |mode| {
-            if let Mode::Replay {
-                at_ns,
-                duration_ns,
-                paused: p,
-                finished: f,
-                speed: s,
-                looping: l,
-                ..
-            } = mode
-            {
-                (*at_ns, *duration_ns, *p, *f, *s, *l) =
-                    (at, duration, paused, finished, speed, looping);
-            }
-        });
-        if finished && !self.told_end && self.seek.is_none() {
-            if self.looping && !self.paused && self.duration_ns > 0 {
-                self.restart(core)?;
-                self.clock.set(0, Instant::now());
-                core.event(Tone::Info, "Replay looped back to the start");
-            } else {
-                self.told_end = true;
-                core.event(Tone::Info, "Replay finished");
-            }
+        let ends = finished && !self.told_end && self.seek.is_none();
+        let loops = ends && self.looping && !self.paused && self.duration_ns > 0;
+        if ends && !loops {
+            // Finished: paused there, so a seek afterwards stays where it lands.
+            self.paused = true;
+        }
+        let paused = self.paused;
+        let clock = (self.stepper.at_ns(), seeking);
+        core.publish(
+            self.stepper.pipeline(),
+            &mut self.out,
+            None,
+            clock,
+            |mode| {
+                if let Mode::Replay {
+                    at_ns,
+                    frame_sets,
+                    duration_ns,
+                    paused: p,
+                    finished: f,
+                    speed: s,
+                    looping: l,
+                    ..
+                } = mode
+                {
+                    (*at_ns, *frame_sets, *duration_ns, *p, *f, *s, *l) =
+                        (at, sets, duration, paused, finished, speed, looping);
+                }
+            },
+        );
+        if loops {
+            self.restart(core)?;
+            self.clock.set(0, Instant::now());
+            core.event(Tone::Info, "Replay looped back to the start");
+        } else if ends {
+            self.told_end = true;
+            core.event(Tone::Info, "Replay finished");
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use espion_server::pipeline::Config;
+    use espion_sim::sim::{self, Simulation, config::FailoverConfig};
+
+    use super::*;
+
+    #[test]
+    fn a_clock_failover_is_told_once_per_board_and_change() {
+        // The reference clock's link down at 2 s for 5 s: another board takes over at 5 s and
+        // the others relock to it; the old one comes back as a slave and relocks too.
+        let mut cfg = sim::Config {
+            seed: 3,
+            duration_s: 12.0,
+            ..sim::Config::default()
+        };
+        cfg.ptp.failovers = vec![FailoverConfig {
+            at_s: 2.0,
+            outage_s: 5.0,
+        }];
+        let mut events = Simulation::new(cfg)
+            .expect("a valid scenario")
+            .into_events();
+        let mut p = Pipeline::new(Config::default(), Rig::default());
+        let (mut watch, mut told) = (ClockWatch::default(), Vec::new());
+        let (mut out, mut next_ns) = (Vec::new(), 0);
+        for e in events.by_ref() {
+            p.receive(e.arrival_ns, e.source, &e.bytes, &mut out);
+            out.clear();
+            // Watched as often as the window's thread publishes.
+            if e.arrival_ns >= next_ns {
+                watch.watch(&p, e.arrival_ns, false, &mut told);
+                next_ns = e.arrival_ns + 20_000_000;
+            }
+        }
+        let count = |tone: Tone, end: &str| {
+            told.iter()
+                .filter(|(t, text)| *t == tone && text.ends_with(end))
+                .count()
+        };
+        assert_eq!(
+            count(Tone::Info, "is now the reference clock"),
+            1,
+            "{told:?}"
+        );
+        assert_eq!(count(Tone::Warning, "clock lost its lock"), 4, "{told:?}");
+        assert_eq!(count(Tone::Success, "clock locked again"), 4, "{told:?}");
+        assert_eq!(told.len(), 9, "{told:?}");
+    }
+
+    #[test]
+    fn a_clock_identity_names_its_camera() {
+        let id = [0x02, 0x45, 0x8d, 0xff, 0xfe, 0xd0, 0xdd, 0x01];
+        assert_eq!(clock_name(id), "camera 02:45:8d:d0:dd:01");
+        let host = [0x6c, 0x1f, 0xf7, 0x01, 0x02, 0x0a, 0x51, 0x3c];
+        assert_eq!(clock_name(host), "Clock 6c:1f:f7:01:02:0a:51:3c");
     }
 }

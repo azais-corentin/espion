@@ -1,8 +1,8 @@
-//! The session panel: the calibration as four steps (capture the wand, solve, apply, save),
-//! the upkeep's refinement, the simulation's faults, the ground truth's score and the
-//! activity so far.
+//! The session panel: the calibration as four steps (capture the wand, solve, apply, save)
+//! or, with a rig already in use, its summary; the refinement of the camera positions; the
+//! simulation's faults; the ground truth's score.
 
-use std::path::PathBuf;
+use std::{path::PathBuf, time::SystemTime};
 
 use eframe::egui::{self, DragValue, RichText, TextEdit, Ui, vec2};
 
@@ -30,7 +30,7 @@ pub fn show(
     ui.spacing_mut().item_spacing.y = 10.0;
     calibration(ui, view, ident, s, send);
     if !view.rig.cameras.is_empty() {
-        upkeep(ui, view, send);
+        refine(ui, view, send);
     }
     if let Some(t) = &view.truth
         && !t.boards.is_empty()
@@ -40,54 +40,107 @@ pub fn show(
     if view.truth.is_some() {
         truth(ui, view, s, send);
     }
-    activity(ui, view);
 }
 
-/// A step's number and title, its state on the right.
-fn step_header(ui: &mut Ui, n: usize, title: &str, state: Check, active: bool) {
+/// "12 s ago", "3 min ago".
+pub fn ago(at: SystemTime) -> String {
+    let secs = SystemTime::now()
+        .duration_since(at)
+        .map_or(0, |d| d.as_secs());
+    if secs < 5 {
+        "just now".to_owned()
+    } else if secs < 60 {
+        format!("{secs} s ago")
+    } else if secs < 3600 {
+        format!("{} min ago", secs / 60)
+    } else {
+        format!("{} h ago", secs / 3600)
+    }
+}
+
+/// A step's number (or its check) and title; only the current step is lit.
+fn step_header(ui: &mut Ui, n: usize, title: &str, done: bool, current: bool) {
     ui.horizontal(|ui| {
         let (rect, _) = ui.allocate_exact_size(vec2(22.0, 22.0), egui::Sense::hover());
         let p = ui.painter();
-        match state {
-            Check::Done => {
-                p.circle_filled(rect.center(), 11.0, theme::alpha(OK, 0.18));
-                widgets::paint_icon(p, rect.shrink(6.0), Icon::Check, OK);
-            }
-            _ => {
-                let (fill, fg) = if active {
-                    (AMBER, theme::ON_AMBER)
-                } else {
-                    (RAISED, TEXT_FAINT)
-                };
-                p.circle_filled(rect.center(), 11.0, fill);
-                p.text(
-                    rect.center(),
-                    egui::Align2::CENTER_CENTER,
-                    n.to_string(),
-                    theme::semibold(12.0),
-                    fg,
-                );
-            }
-        }
-        ui.label(RichText::new(title).font(theme::medium(BODY)).color(
-            if active || state == Check::Done {
-                TEXT
+        if done && !current {
+            p.circle_filled(rect.center(), 11.0, theme::alpha(OK, 0.18));
+            widgets::paint_icon(p, rect.shrink(6.0), Icon::Check, OK);
+        } else {
+            let (fill, fg) = if current {
+                (AMBER, theme::ON_AMBER)
             } else {
-                TEXT_FAINT
-            },
-        ));
+                (RAISED, TEXT_FAINT)
+            };
+            p.circle_filled(rect.center(), 11.0, fill);
+            p.text(
+                rect.center() - vec2(0.0, 1.0),
+                egui::Align2::CENTER_CENTER,
+                n.to_string(),
+                theme::semibold(12.0),
+                fg,
+            );
+        }
+        ui.label(
+            RichText::new(title)
+                .font(theme::medium(BODY))
+                .color(if current || done { TEXT } else { TEXT_FAINT }),
+        )
+        .widget_info(|| {
+            egui::WidgetInfo::labeled(
+                egui::Role::Label,
+                true,
+                format!(
+                    "Step {n}: {title}{}",
+                    if current {
+                        " (current)"
+                    } else if done {
+                        " (done)"
+                    } else {
+                        ""
+                    }
+                ),
+            )
+        });
     });
 }
 
-/// The content under a step, indented past its number.
+/// The content under a step, indented past its number, never wider than the panel.
 fn step_body(ui: &mut Ui, body: impl FnOnce(&mut Ui)) {
+    let width = ui.available_width() - 30.0;
     ui.horizontal(|ui| {
         ui.add_space(30.0);
         ui.vertical(|ui| {
+            ui.set_max_width(width);
             ui.spacing_mut().item_spacing.y = 6.0;
             body(ui);
         });
     });
+}
+
+/// What is missing before the session is ready, in words.
+fn missing(view: &View, ident: &Ident) -> Vec<String> {
+    let Some(p) = &view.calib.progress else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    if !p.covered {
+        for c in p.cameras.iter().filter(|c| c.coverage < p.need_coverage) {
+            out.push(format!(
+                "{} is {} covered (needs {})",
+                ident.name(c.mac),
+                fmt::percent(c.coverage),
+                fmt::percent(p.need_coverage)
+            ));
+        }
+    }
+    if !p.floor {
+        out.push(format!(
+            "The wand has not lain still on the floor for {:.1} s yet",
+            p.need_still_s
+        ));
+    }
+    out
 }
 
 fn calibration(
@@ -118,67 +171,54 @@ fn calibration(
         },
         |ui| {
             ui.spacing_mut().item_spacing.y = 8.0;
-            let answering = view.boards.len();
-            let solved = cal.solution.is_some();
-            let applied = cal.solution.as_ref().is_some_and(|x| x.applied);
+            let solution = cal.solution.as_ref();
+            // A rig in use and no work under way: its summary.
+            if calibrated && !cal.session && solution.is_none() {
+                summary(ui, view, s, send);
+                return;
+            }
             let ready = cal.progress.as_ref().is_some_and(|p| p.ready());
+            let solved = solution.is_some() && !cal.solving;
+            let applied = solution.is_some_and(|x| x.applied);
+            let saved = cal
+                .saved
+                .as_ref()
+                .is_some_and(|x| x.current && x.at.is_some());
+            let done = [ready || solved, solved, applied, saved];
+            // Every step done: none is current.
+            let current = done.iter().position(|d| !d).unwrap_or(done.len());
 
-            // 1. Capture.
-            let captured = solved || (calibrated && !cal.session);
-            step_header(
-                ui,
-                1,
-                "Capture the wand",
-                if captured && !cal.session {
-                    Check::Done
-                } else {
-                    Check::Pending
-                },
-                !captured || cal.session,
-            );
-            step_body(ui, |ui| capture(ui, view, ident, s, answering, send));
+            step_header(ui, 1, "Capture the wand", done[0], current == 0);
+            step_body(ui, |ui| capture(ui, view, ident, s, send));
 
-            // 2. Solve.
-            step_header(
-                ui,
-                2,
-                "Solve",
-                if solved && !cal.solving {
-                    Check::Done
-                } else {
-                    Check::Pending
-                },
-                cal.solving || (ready && !solved),
-            );
-            if cal.solving || solved {
-                step_body(ui, |ui| solve(ui, view, ident, send));
+            step_header(ui, 2, "Solve", done[1], current == 1);
+            if cal.progress.is_some() || solution.is_some() {
+                step_body(ui, |ui| solve(ui, view, ident, s, send));
             }
 
-            // 3. Apply.
-            step_header(
-                ui,
-                3,
-                "Apply to tracking",
-                if applied { Check::Done } else { Check::Pending },
-                solved && !applied,
-            );
-            if solved {
+            step_header(ui, 3, "Apply to tracking", done[2], current == 2);
+            if let Some(sol) = solution.filter(|_| !cal.solving) {
                 step_body(ui, |ui| {
-                    if applied {
+                    if sol.applied {
                         widgets::caption(ui, "Tracking uses this calibration.");
-                    } else {
+                    } else if sol.warnings.is_empty() {
                         widgets::caption(
                             ui,
                             "Tracking keeps its current calibration until you apply this one.",
                         );
-                        if widgets::button(
+                        if widgets::button(ui, "Apply calibration", None, Kind::Primary, true)
+                            .clicked()
+                        {
+                            send(Command::Calib(CalibCommand::Apply));
+                        }
+                    } else {
+                        widgets::text(
                             ui,
-                            "Apply calibration",
-                            None,
-                            Kind::Primary,
-                            !cal.solving,
-                        )
-                        .clicked()
+                            "The solve has warnings (above): tracking may be off with it.",
+                            theme::WARN,
+                        );
+                        if widgets::button(ui, "Apply anyway", None, Kind::Secondary, true)
+                            .clicked()
                         {
                             send(Command::Calib(CalibCommand::Apply));
                         }
@@ -186,17 +226,68 @@ fn calibration(
                 });
             }
 
-            // 4. Save.
-            step_header(
-                ui,
-                4,
-                "Save the rig",
-                Check::Pending,
-                calibrated && (applied || !solved),
-            );
-            step_body(ui, |ui| save(ui, view, s, send));
+            step_header(ui, 4, "Save the rig", done[3], current == 3);
+            if calibrated {
+                step_body(ui, |ui| save(ui, view, s, send));
+            }
         },
     );
+}
+
+/// The rig in use, where it comes from, and what can be done with it.
+fn summary(ui: &mut Ui, view: &View, s: &mut UiState, send: &mut dyn FnMut(Command)) {
+    let cal = &view.calib;
+    let n = view.rig.cameras.len();
+    let text = match &cal.saved {
+        Some(x) if x.at.is_none() => format!(
+            "Tracking uses the rig loaded from {}{} ({n} cameras).",
+            file_name(&x.path),
+            if x.current { "" } else { ", changed since" }
+        ),
+        Some(x) => format!(
+            "Tracking uses the rig saved to {}{} ({n} cameras).",
+            file_name(&x.path),
+            if x.current { "" } else { ", changed since" }
+        ),
+        None => format!("Tracking uses a rig of {n} cameras, not saved yet."),
+    };
+    widgets::text(ui, text, TEXT);
+    let enough = view.boards.len() >= MIN_CAMERAS;
+    let b = widgets::button(
+        ui,
+        "Start a new wand session",
+        Some(Icon::Play),
+        Kind::Secondary,
+        enough && !cal.solving,
+    );
+    let b = if enough {
+        b.on_hover_text("Calibrates the rig again from scratch; tracking keeps this rig meanwhile")
+    } else {
+        b.on_hover_text(start_blocked(view))
+    };
+    if b.clicked() {
+        send(Command::Calib(CalibCommand::Start));
+    }
+    widgets::hairline(ui);
+    save(ui, view, s, send);
+}
+
+fn file_name(p: &std::path::Path) -> String {
+    p.file_name().map_or_else(
+        || p.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    )
+}
+
+/// Why a wand session cannot start.
+fn start_blocked(view: &View) -> String {
+    let n = view.boards.len();
+    match view.mode {
+        Mode::Replay { paused, .. } if n == 0 && paused => {
+            "Play the replay first: no camera has sent frames yet".to_owned()
+        }
+        _ => format!("Needs at least {MIN_CAMERAS} cameras sending frames ({n} now)"),
+    }
 }
 
 fn capture(
@@ -204,9 +295,9 @@ fn capture(
     view: &View,
     ident: &Ident,
     s: &mut UiState,
-    answering: usize,
     send: &mut dyn FnMut(Command),
 ) {
+    let _ = s;
     let cal = &view.calib;
     let simulated = view.truth.as_ref().is_some_and(|t| !t.boards.is_empty());
     let Some(p) = &cal.progress else {
@@ -222,42 +313,33 @@ fn capture(
                 "In the simulation the wand is waved and laid down for you.",
             );
         }
-        let enough = answering >= MIN_CAMERAS;
+        let enough = view.boards.len() >= MIN_CAMERAS;
         let r = widgets::button(
             ui,
-            if view.rig.cameras.is_empty() {
-                "Start wand session"
-            } else {
-                "Start a new wand session"
-            },
+            "Start wand session",
             Some(Icon::Play),
-            if view.rig.cameras.is_empty() {
-                Kind::Primary
-            } else {
-                Kind::Secondary
-            },
+            Kind::Primary,
             enough && !cal.solving,
         );
         let r = if enough {
             r.on_hover_text("Starts collecting the wand's frames from every camera")
         } else {
-            r.on_hover_text(format!(
-                "Needs at least {MIN_CAMERAS} cameras sending frames ({answering} now)"
-            ))
+            r.on_hover_text(start_blocked(view))
         };
         if r.clicked() {
             send(Command::Calib(CalibCommand::Start));
         }
         if matches!(view.mode, Mode::Replay { .. }) {
-            widgets::caption(ui, "Calibrating from the recording's frames.");
+            widgets::caption(ui, "Calibrates from the recording's frames.");
         }
         return;
     };
     let need = p.need_coverage;
-    // The checklist.
+    // The requirements, each with how far along it is under it.
     let worst = p
         .cameras
         .iter()
+        .filter(|c| c.coverage < need)
         .min_by(|a, b| a.coverage.total_cmp(&b.coverage));
     widgets::check_row(
         ui,
@@ -267,29 +349,35 @@ fn capture(
             Check::Pending
         },
         &format!("Each camera {} covered", fmt::percent(need)),
-        &worst.map_or(String::new(), |c| {
-            if p.covered {
-                String::new()
-            } else {
-                format!("{} at {}", ident.name(c.mac), fmt::percent(c.coverage))
-            }
-        }),
+        "",
     );
+    if let Some(c) = worst.filter(|_| !p.covered) {
+        requirement_detail(
+            ui,
+            &format!(
+                "Lowest: {} at {}",
+                ident.name(c.mac),
+                fmt::percent(c.coverage)
+            ),
+        );
+    }
     let stillest = p.cameras.iter().map(|c| c.still_s).fold(0.0_f64, f64::max);
     widgets::check_row(
         ui,
         if p.floor { Check::Done } else { Check::Pending },
         &format!("Wand still on the floor {:.1} s", p.need_still_s),
-        &if p.floor {
-            String::new()
-        } else {
-            format!(
-                "{:.1} / {:.1} s",
+        "",
+    );
+    if !p.floor {
+        requirement_detail(
+            ui,
+            &format!(
+                "Still for {:.1} of {:.1} s",
                 stillest.min(p.need_still_s),
                 p.need_still_s
-            )
-        },
-    );
+            ),
+        );
+    }
     // Each camera's coverage.
     ui.add_space(2.0);
     let mut cams: Vec<_> = p.cameras.iter().collect();
@@ -298,18 +386,22 @@ fn capture(
         ui.horizontal(|ui| {
             let name = ident.name(c.mac);
             widgets::badge(ui, ident.number(c.mac), ident.colour(c.mac), &name);
-            let w = (ui.available_width() - 48.0).max(40.0);
-            let colour = if c.coverage >= need { OK } else { theme::COVERAGE };
+            let w = (ui.available_width() - 52.0).max(40.0);
+            let colour = if c.coverage >= need {
+                OK
+            } else {
+                theme::COVERAGE
+            };
             widgets::meter(ui, w, c.coverage as f32, Some(need as f32), colour).on_hover_text(
                 format!(
-                    "{}: the wand was found in {} of {} frames, its image {} covered (needs {}); still for {:.1} s{}",
+                    "{}: the wand was found in {} of {} frames; {} of its image covered \
+                     (needs {}); still for {:.1} s",
                     ident.long_name(c.mac),
                     fmt::count(c.stats.found),
                     fmt::count(c.stats.frames),
                     fmt::percent(c.coverage),
                     fmt::percent(need),
                     c.still_s,
-                    c.rms_px.map_or(String::new(), |r| format!("; {} since the solve", fmt::px(r)))
                 ),
             );
             ui.label(
@@ -333,92 +425,70 @@ fn capture(
             fmt::count(p.frames as u64)
         ),
     );
-    if let Some(w) = view.truth.as_ref().and_then(|t| t.wand) {
-        ui.horizontal(|ui| {
-            let text = match w {
-                WandPhase::Waving { left_s } => {
-                    format!("Simulated wand: waving, {left_s:.0} s left")
-                }
-                WandPhase::Laying { left_s } => {
-                    format!("Simulated wand: being laid down, {left_s:.0} s left")
-                }
-                WandPhase::Resting => "Simulated wand: lying still on the floor".to_owned(),
-            };
-            widgets::caption(ui, text);
-        });
+    if cal.running {
         if widgets::button(
             ui,
-            "Wave the wand again",
-            Some(Icon::Restart),
-            Kind::Quiet,
+            "Pause capture",
+            Some(Icon::Pause),
+            Kind::Secondary,
             true,
         )
-        .on_hover_text("The simulated wand is waved through the room again, then laid down")
+        .on_hover_text("Stops collecting frames; the frames so far are kept")
         .clicked()
         {
-            send(Command::Sim(SimCommand::RestartWand));
+            send(Command::Calib(CalibCommand::Stop));
         }
+    } else if widgets::button(
+        ui,
+        "Resume capture",
+        Some(Icon::Play),
+        Kind::Secondary,
+        !cal.solving,
+    )
+    .on_hover_text("Collects the wand's frames again, adding to those so far")
+    .clicked()
+    {
+        send(Command::Calib(CalibCommand::Start));
     }
-    ui.horizontal_wrapped(|ui| {
-        let ready = p.ready();
-        let again = cal.solution.is_some();
-        if widgets::button(
-            ui,
-            if again { "Solve again" } else { "Solve" },
-            None,
-            if again {
-                Kind::Secondary
-            } else {
-                Kind::Primary
-            },
-            ready && !cal.solving,
-        )
-        .on_hover_text(if ready {
-            "Computes every camera's lens and pose from the wand's frames"
-        } else {
-            "Ready once both requirements above are met"
-        })
-        .clicked()
-        {
-            send(Command::Calib(CalibCommand::Solve));
-        }
-        if cal.running {
-            if widgets::button(
-                ui,
-                "Pause capture",
-                Some(Icon::Pause),
-                Kind::Secondary,
-                true,
-            )
-            .on_hover_text("Stops collecting frames; the frames so far are kept")
-            .clicked()
-            {
-                send(Command::Calib(CalibCommand::Stop));
-            }
-        } else if widgets::button(
-            ui,
-            "Resume capture",
-            Some(Icon::Play),
-            Kind::Secondary,
-            !cal.solving,
-        )
-        .clicked()
-        {
-            send(Command::Calib(CalibCommand::Start));
-        }
-        if !ready
-            && p.frames > 0
-            && !cal.solving
-            && widgets::button(ui, "Solve anyway…", None, Kind::Quiet, true)
-                .on_hover_text("Solves with what there is; asks first")
-                .clicked()
-        {
-            s.confirm = Some(Confirm::SolveAnyway);
-        }
+    if let Some(w) = view.truth.as_ref().and_then(|t| t.wand) {
+        simulated_wand(ui, w, send);
+    }
+}
+
+/// A line under a checklist row: how far along it is.
+fn requirement_detail(ui: &mut Ui, text: &str) {
+    ui.horizontal(|ui| {
+        ui.add_space(24.0);
+        widgets::caption(ui, text);
     });
 }
 
-fn solve(ui: &mut Ui, view: &View, ident: &Ident, send: &mut dyn FnMut(Command)) {
+/// The simulated wand's phase and its restart, set apart from the real controls.
+fn simulated_wand(ui: &mut Ui, w: WandPhase, send: &mut dyn FnMut(Command)) {
+    widgets::hairline(ui);
+    let text = match w {
+        WandPhase::Waving { left_s } => format!("Simulated wand: waving, {left_s:.0} s left"),
+        WandPhase::Laying { left_s } => {
+            format!("Simulated wand: being laid down, {left_s:.0} s left")
+        }
+        WandPhase::Resting => "Simulated wand: lying still on the floor".to_owned(),
+    };
+    widgets::caption(ui, text);
+    if widgets::button(
+        ui,
+        "Wave the wand again",
+        Some(Icon::Restart),
+        Kind::Quiet,
+        true,
+    )
+    .on_hover_text("The simulated wand is waved through the room again, then laid down")
+    .clicked()
+    {
+        send(Command::Sim(SimCommand::RestartWand));
+    }
+}
+
+fn solve(ui: &mut Ui, view: &View, ident: &Ident, s: &mut UiState, send: &mut dyn FnMut(Command)) {
     let cal = &view.calib;
     if cal.solving {
         ui.horizontal(|ui| {
@@ -435,10 +505,51 @@ fn solve(ui: &mut Ui, view: &View, ident: &Ident, send: &mut dyn FnMut(Command))
         if cal.running {
             widgets::caption(ui, "Capture goes on while it solves.");
         }
+        return;
     }
-    let Some(sol) = &cal.solution else {
+    if let Some(sol) = &cal.solution {
+        results(ui, ident, sol);
+    }
+    let Some(p) = &cal.progress else {
         return;
     };
+    let ready = p.ready();
+    let again = cal.solution.is_some();
+    ui.horizontal_wrapped(|ui| {
+        let r = widgets::button(
+            ui,
+            if again { "Solve again" } else { "Solve" },
+            None,
+            if again {
+                Kind::Secondary
+            } else {
+                Kind::Primary
+            },
+            ready,
+        );
+        let r = if ready {
+            r.on_hover_text("Computes every camera's lens and position from the wand's frames")
+        } else {
+            r.on_hover_text(format!(
+                "Ready once step 1's requirements are met: {}",
+                missing(view, ident).join("; ")
+            ))
+        };
+        if r.clicked() {
+            send(Command::Calib(CalibCommand::Solve));
+        }
+        if !ready
+            && p.frames > 0
+            && widgets::button(ui, "Solve anyway…", None, Kind::Quiet, true)
+                .on_hover_text("Solves with what there is; asks first")
+                .clicked()
+        {
+            s.confirm = Some(Confirm::SolveAnyway(missing(view, ident)));
+        }
+    });
+}
+
+fn results(ui: &mut Ui, ident: &Ident, sol: &crate::calib::SolutionView) {
     let tone = if sol.rms_px <= 0.3 {
         Tone::Ok
     } else {
@@ -450,7 +561,8 @@ fn solve(ui: &mut Ui, view: &View, ident: &Ident, send: &mut dyn FnMut(Command))
         "Reprojection error",
         &fmt::px(sol.rms_px),
         Some(tone),
-        "Root mean square distance between the wand's blobs and where the solved cameras put them",
+        "Root mean square distance between the wand's blobs and where the solved cameras put \
+         them",
     );
     widgets::kv(
         ui,
@@ -467,54 +579,88 @@ fn solve(ui: &mut Ui, view: &View, ident: &Ident, send: &mut dyn FnMut(Command))
     widgets::kv(
         ui,
         "Solution",
-        "Views dropped",
+        "Outlier views left out",
         &fmt::count(sol.outliers as u64),
         None,
-        "Single camera views of the wand left out as outliers",
+        "Single camera views of the wand that disagreed with the rest and were left out",
     );
-    widgets::caption(ui, "Each camera's error");
+    widgets::caption(ui, "Each camera's reprojection error");
+    // Each chip is one widget: a nested layout would not wrap and would widen the panel.
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(10.0, 4.0);
         let mut cams: Vec<_> = sol.cameras.iter().collect();
         cams.sort_by_key(|(m, _)| ident.number(*m));
         for (mac, rms) in cams {
             let name = ident.name(*mac);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                widgets::badge(ui, ident.number(*mac), ident.colour(*mac), &name);
-                let r = ui.label(
-                    RichText::new(fmt::px(*rms))
-                        .font(theme::body(CAPTION))
-                        .color(if *rms <= 0.3 { OK } else { theme::WARN }),
-                );
-                r.widget_info(|| {
-                    egui::WidgetInfo::labeled(
-                        egui::Role::Label,
-                        true,
-                        format!("{name} solve error {}", fmt::px(*rms)),
-                    )
-                });
-                r.on_hover_text("This camera's reprojection error in the solve");
+            let colour = if *rms <= 0.3 { OK } else { theme::WARN };
+            let galley = ui
+                .painter()
+                .layout_no_wrap(fmt::px(*rms), theme::body(CAPTION), colour);
+            let (rect, r) =
+                ui.allocate_exact_size(vec2(24.0 + galley.size().x, 18.0), egui::Sense::hover());
+            let p = ui.painter();
+            widgets::paint_badge(
+                p,
+                egui::Rect::from_min_size(rect.min, vec2(20.0, 18.0)),
+                ident.number(*mac),
+                ident.colour(*mac),
+            );
+            p.galley(
+                egui::pos2(rect.left() + 24.0, rect.center().y - galley.size().y / 2.0),
+                galley,
+                colour,
+            );
+            r.widget_info(|| {
+                egui::WidgetInfo::labeled(
+                    egui::Role::Label,
+                    true,
+                    format!("{name} solve error {}", fmt::px(*rms)),
+                )
             });
+            r.on_hover_text(format!("{name}: its reprojection error in the solve"));
         }
     });
-    widgets::caption(ui, "World frame");
-    widgets::text(ui, sol.world.clone(), TEXT);
+    let world = widgets::caption(ui, "Floor and axes");
+    let _ = world.on_hover_text(
+        "Where the room's floor and axes come from: the wand lying still on the floor sets \
+         the origin and the floor",
+    );
+    widgets::text(ui, ident.rename(&sol.world), TEXT);
     for w in &sol.warnings {
         ui.horizontal(|ui| {
             let (rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), egui::Sense::hover());
             widgets::paint_icon(ui.painter(), rect, Icon::Warn, theme::WARN);
-            widgets::text(ui, w.clone(), theme::WARN);
+            widgets::text(ui, ident.rename(w), theme::WARN);
         });
     }
 }
 
 fn save(ui: &mut Ui, view: &View, s: &mut UiState, send: &mut dyn FnMut(Command)) {
+    let cal = &view.calib;
     let calibrated = !view.rig.cameras.is_empty();
-    if let Some(l) = &s.loaded {
-        widgets::caption(ui, format!("Started with {}", l.display()));
-    }
     let label = widgets::caption(ui, "Save to");
+    let path = PathBuf::from(s.rig_path.trim());
+    let path = std::path::absolute(&path).unwrap_or(path);
+    let problem = if s.rig_path.trim().is_empty() {
+        Some("Enter a file name".to_owned())
+    } else if path.is_dir() {
+        Some(format!(
+            "{} is a folder: add a file name, e.g. {}",
+            path.display(),
+            path.join("rig.toml").display()
+        ))
+    } else if path
+        .parent()
+        .is_some_and(|d| !d.as_os_str().is_empty() && !d.is_dir())
+    {
+        Some(format!(
+            "The folder {} does not exist",
+            path.parent()
+                .map_or(String::new(), |d| d.display().to_string())
+        ))
+    } else {
+        None
+    };
     let edit = ui
         .add(
             TextEdit::singleline(&mut s.rig_path)
@@ -523,86 +669,101 @@ fn save(ui: &mut Ui, view: &View, s: &mut UiState, send: &mut dyn FnMut(Command)
                 .margin(vec2(8.0, 6.0)),
         )
         .labelled_by(label.id);
-    if edit.has_focus() {
+    let ring = if problem.is_some() {
+        Some(theme::WARN)
+    } else if widgets::focused(ui, &edit) {
+        Some(AMBER)
+    } else {
+        None
+    };
+    if let Some(c) = ring {
         ui.painter().rect_stroke(
             edit.rect.expand(1.0),
             6.0,
-            egui::Stroke::new(1.5, AMBER),
+            egui::Stroke::new(1.5, c),
             egui::StrokeKind::Outside,
         );
     }
-    let path = PathBuf::from(s.rig_path.trim());
-    let path = std::path::absolute(&path).unwrap_or(path);
-    let folder_ok = path
-        .parent()
-        .is_none_or(|d| d.as_os_str().is_empty() || d.is_dir());
-    if !s.rig_path.trim().is_empty() && !folder_ok {
-        widgets::text(
-            ui,
-            format!(
-                "The folder {} does not exist",
-                path.parent()
-                    .map_or(String::new(), |d| d.display().to_string())
-            ),
-            theme::WARN,
-        );
+    if let Some(p) = &problem {
+        widgets::text(ui, p.clone(), theme::WARN);
     }
-    let can = calibrated && !s.rig_path.trim().is_empty() && folder_ok;
-    let r = widgets::button(ui, "Save rig", None, Kind::Secondary, can);
-    let r = if calibrated {
-        r.on_hover_text("Writes the calibration tracking uses now")
-    } else {
-        r.on_hover_text("Nothing to save before the rig is calibrated")
-    };
-    if r.clicked() {
-        if path.exists() {
-            s.confirm = Some(Confirm::Overwrite(path));
+    // Nothing to write: the rig in use is the one in that very file.
+    let unchanged = cal.saved.as_ref().filter(|x| x.current && x.path == path);
+    let can = calibrated && problem.is_none() && unchanged.is_none();
+    ui.horizontal_wrapped(|ui| {
+        let r = widgets::button(ui, "Save rig", None, Kind::Secondary, can);
+        let r = if !calibrated {
+            r.on_hover_text("Nothing to save before the rig is calibrated")
+        } else if let Some(x) = unchanged {
+            r.on_hover_text(if x.at.is_none() {
+                "Nothing changed since this file was loaded"
+            } else {
+                "Nothing changed since this file was saved"
+            })
+        } else if let Some(p) = &problem {
+            r.on_hover_text(p.clone())
         } else {
-            send(Command::Calib(CalibCommand::Save(path)));
+            r.on_hover_text("Writes the calibration tracking uses now")
+        };
+        if r.clicked() {
+            if path.exists() {
+                s.confirm = Some(Confirm::Overwrite(path.clone()));
+            } else {
+                send(Command::Calib(CalibCommand::Save(path.clone())));
+            }
         }
+        if let Some(x) = &cal.saved {
+            let text = match x.at {
+                Some(at) if x.current => format!("Saved {}", ago(at)),
+                Some(_) => "Changed since the last save".to_owned(),
+                None if x.current => "As loaded".to_owned(),
+                None => "Changed since it was loaded".to_owned(),
+            };
+            widgets::caption(ui, text).on_hover_text(x.path.display().to_string());
+        }
+    });
+    if let Some(e) = &cal.save_error {
+        widgets::text(ui, format!("Not saved: {e}"), theme::ERROR);
     }
 }
 
-fn upkeep(ui: &mut Ui, view: &View, send: &mut dyn FnMut(Command)) {
+fn refine(ui: &mut Ui, view: &View, send: &mut dyn FnMut(Command)) {
     widgets::card(
         ui,
-        "Refine extrinsics",
+        "Refine camera positions",
         |_| {},
         |ui| {
             widgets::text(
                 ui,
-                "Adjusts the cameras' poses to the markers tracked since the calibration, \
-                 after a camera was bumped or drifted. Move markers through the whole room first.",
+                "Adjusts the cameras' positions to the markers tracked since the calibration, \
+                 after a camera was bumped or drifted. Move markers through the whole room \
+                 first.",
                 TEXT_DIM,
             );
             let Some(r) = view.calib.refine else {
                 return;
             };
-            ui.horizontal(|ui| {
-                let w = (ui.available_width() - 70.0).max(40.0);
-                let frac = r.places as f32 / r.needed.max(1) as f32;
-                widgets::meter(
-                    ui,
-                    w,
-                    frac,
-                    None,
-                    if r.places >= r.needed {
-                        OK
-                    } else {
-                        theme::COVERAGE
-                    },
-                );
-                ui.label(
-                    RichText::new(format!("{} / {}", r.places.min(99_999), r.needed))
-                        .font(theme::body(CAPTION))
-                        .color(TEXT_DIM),
-                )
-                .on_hover_text(
-                    "Distinct places markers have been seen at, and how many a refinement needs",
-                );
-            });
             let enough = r.places >= r.needed;
-            let b = widgets::button(ui, "Refine extrinsics", None, Kind::Secondary, enough);
+            ui.horizontal(|ui| {
+                let w = (ui.available_width() - 96.0).max(40.0);
+                let frac = r.places as f32 / r.needed.max(1) as f32;
+                widgets::meter(ui, w, frac, None, if enough { OK } else { theme::COVERAGE });
+                ui.label(
+                    RichText::new(if enough {
+                        "Ready".to_owned()
+                    } else {
+                        format!("{} of {} places", r.places, r.needed)
+                    })
+                    .font(theme::body(CAPTION))
+                    .color(TEXT_DIM),
+                )
+                .on_hover_text(format!(
+                    "Distinct places markers have been seen at: {} so far, {} needed",
+                    fmt::count(r.places as u64),
+                    r.needed
+                ));
+            });
+            let b = widgets::button(ui, "Refine camera positions", None, Kind::Secondary, enough);
             let b = if enough {
                 b.on_hover_text(
                     "Refines now; keeps the rig unless the result is better on held-back markers",
@@ -615,6 +776,24 @@ fn upkeep(ui: &mut Ui, view: &View, send: &mut dyn FnMut(Command)) {
             };
             if b.clicked() {
                 send(Command::Calib(CalibCommand::Refine));
+            }
+            if !enough && view.truth.as_ref().is_some_and(|t| t.wand.is_some()) {
+                widgets::caption(
+                    ui,
+                    "In this simulation only the wand is in the room: wave it again to move \
+                     markers through the room.",
+                );
+                if widgets::button(
+                    ui,
+                    "Wave the wand again",
+                    Some(Icon::Restart),
+                    Kind::Quiet,
+                    true,
+                )
+                .clicked()
+                {
+                    send(Command::Sim(SimCommand::RestartWand));
+                }
             }
         },
     );
@@ -662,9 +841,10 @@ fn simulation(
                 !t.bumped.is_empty(),
             )
             .on_hover_text(if t.bumped.is_empty() {
-                "No camera has been bumped"
+                "No camera has been moved"
             } else {
-                "Every bumped camera goes back to where it was"
+                "Every bumped camera goes back to where it was. Its knock stays flagged until \
+                 you clear it in its health details."
             })
             .clicked()
             {
@@ -720,11 +900,12 @@ fn bump_chip(ui: &mut Ui, ident: &Ident, mac: espion_calib::Mac, bumped: bool) -
         egui::WidgetInfo::labeled(
             egui::Role::Button,
             true,
-            format!("Bump {name}{}", if bumped { " (bumped)" } else { "" }),
+            format!("Bump {name}{}", if bumped { " (moved)" } else { "" }),
         )
     });
+    widgets::settle(ui, &r);
     let p = ui.painter();
-    let hot = r.hovered() || r.has_focus();
+    let hot = r.hovered() || widgets::focused(ui, &r);
     p.rect(
         rect,
         6.0,
@@ -749,11 +930,11 @@ fn bump_chip(ui: &mut Ui, ident: &Ident, mac: espion_calib::Mac, bumped: bool) -
         theme::medium(CAPTION),
         if bumped { theme::ERROR } else { TEXT },
     );
-    if r.has_focus() {
+    if widgets::focused(ui, &r) {
         p.rect_stroke(
             rect.expand(2.0),
             8.0,
-            egui::Stroke::new(1.5, AMBER),
+            egui::Stroke::new(2.0, AMBER),
             egui::StrokeKind::Outside,
         );
     }
@@ -761,7 +942,7 @@ fn bump_chip(ui: &mut Ui, ident: &Ident, mac: espion_calib::Mac, bumped: bool) -
         "{}{}",
         ident.long_name(mac),
         if bumped {
-            ": bumped; click to knock it again"
+            ": moved by a bump; click to knock it again"
         } else {
             ""
         }
@@ -791,15 +972,21 @@ fn truth(ui: &mut Ui, view: &View, s: &mut UiState, send: &mut dyn FnMut(Command
                 return;
             };
             let w = (ui.available_width() - 8.0) / 2.0;
+            let scored = sc.matched > 0;
             let misses = sc.misses as f64 / sc.visible.max(1) as f64;
+            let dash = "—".to_owned();
             ui.horizontal(|ui| {
                 widgets::stat(
                     ui,
                     w,
                     "Position error",
-                    &format!("{:.2}", sc.rms_mm),
-                    "mm",
-                    Some(if sc.rms_mm < 2.0 {
+                    &if scored {
+                        format!("{:.2}", sc.rms_mm)
+                    } else {
+                        dash.clone()
+                    },
+                    if scored { "mm" } else { "" },
+                    scored.then_some(if sc.rms_mm < 2.0 {
                         Tone::Ok
                     } else {
                         Tone::Warn
@@ -810,9 +997,13 @@ fn truth(ui: &mut Ui, view: &View, s: &mut UiState, send: &mut dyn FnMut(Command
                     ui,
                     w,
                     "Missed",
-                    &fmt::percent(misses),
+                    &if sc.visible > 0 {
+                        fmt::percent(misses)
+                    } else {
+                        dash.clone()
+                    },
                     "",
-                    Some(if misses < 0.02 { Tone::Ok } else { Tone::Warn }),
+                    (sc.visible > 0).then_some(if misses < 0.02 { Tone::Ok } else { Tone::Warn }),
                     &format!(
                         "{} of {} visible true markers had no tracked marker",
                         fmt::count(sc.misses),
@@ -862,57 +1053,19 @@ fn truth(ui: &mut Ui, view: &View, s: &mut UiState, send: &mut dyn FnMut(Command
                     }
                 });
             });
-            widgets::caption(ui, format!("Drawn in the {} frame.", t.frame));
-        },
-    );
-}
-
-fn activity(ui: &mut Ui, view: &View) {
-    widgets::card(
-        ui,
-        "Activity",
-        |_| {},
-        |ui| {
-            if view.events.is_empty() {
-                widgets::caption(ui, "What you do and what comes of it shows here.");
-                return;
-            }
-            let now = std::time::SystemTime::now();
-            for e in view.events.iter().rev().take(8) {
-                let tone: Tone = e.tone.into();
-                ui.horizontal_top(|ui| {
-                    let (rect, _) = ui.allocate_exact_size(vec2(8.0, 18.0), egui::Sense::hover());
-                    ui.painter()
-                        .circle_filled(rect.center() - vec2(0.0, 1.0), 3.0, tone.colour());
-                    let ago = now.duration_since(e.at).map_or(0, |d| d.as_secs());
-                    let when = if ago < 5 {
-                        "now".to_owned()
-                    } else if ago < 60 {
-                        format!("{ago} s ago")
-                    } else if ago < 3600 {
-                        format!("{} min ago", ago / 60)
-                    } else {
-                        format!("{} h ago", ago / 3600)
-                    };
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = 0.0;
-                        widgets::text(
-                            ui,
-                            e.text.clone(),
-                            if tone == Tone::Error {
-                                theme::ERROR
-                            } else {
-                                TEXT
-                            },
-                        );
-                        ui.label(
-                            RichText::new(when)
-                                .font(theme::body(CAPTION))
-                                .color(TEXT_FAINT),
-                        );
-                    });
-                });
-            }
+            let floor = t.frame == "floor wand";
+            widgets::caption(
+                ui,
+                if floor {
+                    "True positions use the rig's axes, set from the floor wand."
+                } else {
+                    "True positions use the room's axes, as the rig does."
+                },
+            )
+            .on_hover_text(
+                "The truth is drawn in the same axes as the rig's calibration, so true and \
+                 tracked positions can be compared",
+            );
         },
     );
 }

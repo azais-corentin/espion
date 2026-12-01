@@ -397,6 +397,22 @@ impl Upkeep {
         &self.rig
     }
 
+    pub fn options(&self) -> &UpkeepOptions {
+        &self.opts
+    }
+
+    /// The operator checked the camera with this MAC after a knock: its verdict leaves
+    /// [`Status::Bumped`] and its baseline is learnt afresh (the knock may have moved it a
+    /// little). `false` when the rig has no such camera.
+    pub fn clear_bump(&mut self, mac: Mac) -> bool {
+        let Some(c) = self.rig.cameras.iter().position(|cam| cam.mac == mac) else {
+            return false;
+        };
+        self.baselines[c] = Baseline::default();
+        self.drift.rebaseline(c, 0.0);
+        true
+    }
+
     fn camera(&mut self, p: &Pipeline, board: usize) -> Option<usize> {
         if self.cameras.len() <= board {
             self.cameras.resize(board + 1, None);
@@ -510,13 +526,13 @@ impl Upkeep {
     /// Refines the extrinsics from the points kept: the new rig (for [`Pipeline::set_rig`])
     /// and what moved; then the points are dropped, the baselines learnt again and the flags
     /// cleared. Refused, with the reason, when the points don't support it (too few distinct
-    /// places, in a plane, a camera that saw too few, or no gain on held-out points; see
+    /// places, in a plane, a camera that saw too few, or no gain on held-back points; see
     /// [`espion_calib::refine`]): the rig and the points are kept as they were.
     pub fn refine(&mut self) -> Result<(Rig, RefineReport), RefineError> {
         let sightings = self.sightings();
         let mut cameras: Vec<Camera> = self.rig.cameras.clone();
         let report = refine::refine(&mut cameras, &sightings, &self.opts.refine)?;
-        // `refine` only returns a rig whose held-out error dropped.
+        // `refine` only returns a rig whose held-back error dropped.
         self.rig = Rig { cameras };
         self.points.clear();
         self.positions = 0;

@@ -75,7 +75,8 @@ pub struct BoardHealth {
     pub transit_ns: i64,
     /// Its blobs' reprojection error in the triangulated points, px, smoothed over ~1 s.
     pub reprojection_px: f64,
-    /// The bump counter moved since the pipeline first saw it: the camera may have moved.
+    /// The bump counter moved since its baseline (the pipeline's first sight of it, the last
+    /// [`Pipeline::set_rig`] or [`Pipeline::clear_bump`]): the camera may have moved.
     pub bumped: bool,
     /// Ambient IR spots learnt from its dark frames.
     pub ambient: Ambient,
@@ -93,6 +94,13 @@ impl BoardHealth {
 
     pub fn imu(&self) -> Option<&ImuState> {
         self.state.as_ref().and_then(|s| s.imu.as_ref())
+    }
+
+    /// The bump counter now is the baseline: not bumped.
+    fn rebaseline_bumps(&mut self) {
+        let now = self.imu().map(|imu| imu.bumps);
+        self.bumps0 = now;
+        self.bumped = false;
     }
 }
 
@@ -165,14 +173,26 @@ impl Pipeline {
         &self.rig
     }
 
-    /// A new calibration: every known board's camera is looked up again.
+    /// A new calibration: every known board's camera is looked up again, and every board's
+    /// bump counter is its new baseline (a knock before the calibration is in it).
     pub fn set_rig(&mut self, rig: Rig) {
         self.rig = rig;
         for (i, b) in self.boards.iter_mut().enumerate() {
             let cam = self.rig.camera(b.mac).cloned();
             b.calibrated = cam.is_some();
             self.recon.set_camera(i, cam);
+            b.rebaseline_bumps();
         }
+    }
+
+    /// The operator checked the camera of the board with this MAC after a knock: its bump
+    /// counter now is its new baseline. `false` when no board has that MAC.
+    pub fn clear_bump(&mut self, mac: Mac) -> bool {
+        let Some(i) = self.board(mac) else {
+            return false;
+        };
+        self.boards[i].rebaseline_bumps();
+        true
     }
 
     /// The boards, in the pipeline's numbering (order of first `State`).

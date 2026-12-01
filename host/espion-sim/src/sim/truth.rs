@@ -267,8 +267,9 @@ enum RecordIn {
     },
 }
 
+/// A truth file's content error (its callers name the file).
 fn invalid(e: impl std::fmt::Display) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, format!("truth file: {e}"))
+    io::Error::new(io::ErrorKind::InvalidData, e.to_string())
 }
 
 /// Writes a truth sidecar as the frames come.

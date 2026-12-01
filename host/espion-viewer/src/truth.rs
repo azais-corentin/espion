@@ -27,7 +27,7 @@ use crate::worker::Tone;
 pub enum SimCommand {
     /// Knocks the camera of board `i` (an index into [`TruthView::boards`]) by 1° and 5 mm.
     Bump(usize),
-    /// The grandmaster drops out for this long, s.
+    /// The reference clock drops out for this long, s.
     Failover(f64),
     /// The simulated wand's session starts over now: waved over every camera, laid down on
     /// the floor, left there.
@@ -93,7 +93,7 @@ pub struct TruthView {
     pub boards: Vec<Mac>,
     /// The simulated wand's phase now (`None` without a wand, or with a truth file).
     pub wand: Option<WandPhase>,
-    /// A grandmaster outage running: the seconds left (`None` with a truth file).
+    /// A reference clock outage running: the seconds left (`None` with a truth file).
     pub outage_left_s: Option<f64>,
     /// The cameras the simulation has displaced since its start or the last
     /// [`SimCommand::ResetBumps`].
@@ -170,7 +170,7 @@ impl TruthTrack {
             SimCommand::Bump(i) => match (name(i), sim.bump(i)) {
                 (Some(mac), Ok(())) => (
                     Tone::Warning,
-                    format!("Camera {mac} bumped: turned 1° and moved 5 mm"),
+                    format!("camera {mac} bumped: turned 1° and moved 5 mm"),
                 ),
                 (_, Err(_)) | (None, _) => (
                     Tone::Error,
@@ -179,10 +179,7 @@ impl TruthTrack {
             },
             SimCommand::Failover(s) => {
                 sim.failover(s);
-                (
-                    Tone::Warning,
-                    format!("Grandmaster failover: its link is down for {s:.1} s"),
-                )
+                (Tone::Warning, format!("Reference clock failed for {s} s"))
             }
             SimCommand::RestartWand => {
                 if sim.restart_wand() {

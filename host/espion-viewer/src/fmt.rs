@@ -15,8 +15,8 @@ pub fn count(n: u64) -> String {
     out
 }
 
-/// A share `n` of `of`, as a percentage with the precision it needs: `0 %`, `<0.1 %`,
-/// `0.4 %`, `12 %`, `100 %`; `—` when there is nothing to share.
+/// A share `n` of `of`, as a percentage to one decimal: `0 %`, `<0.1 %`, `0.4 %`, `12.0 %`,
+/// `100 %`; `—` when there is nothing to share.
 pub fn share(n: u64, of: u64) -> String {
     if of == 0 {
         return "—".to_owned();
@@ -31,10 +31,20 @@ pub fn percent(f: f64) -> String {
         "0 %".to_owned()
     } else if p < 0.1 {
         "<0.1 %".to_owned()
-    } else if p < 10.0 && (p - p.round()).abs() >= 0.05 {
-        format!("{p:.1} %")
+    } else if p >= 99.95 {
+        "100 %".to_owned()
     } else {
-        format!("{p:.0} %")
+        format!("{p:.1} %")
+    }
+}
+
+/// A signed figure with `decimals`, a true minus sign and no negative zero: `−0.512`.
+pub fn signed(v: f64, decimals: usize) -> String {
+    let s = format!("{v:.decimals$}");
+    match s.strip_prefix('-') {
+        Some(rest) if rest.chars().any(|c| c.is_ascii_digit() && c != '0') => format!("−{rest}"),
+        Some(rest) => rest.to_owned(),
+        None => s,
     }
 }
 
@@ -69,6 +79,12 @@ pub fn clock(ns: u64) -> String {
     format!("{}:{:02}.{}", tenths / 600, tenths / 10 % 60, tenths % 10)
 }
 
+/// A replay time to the millisecond, `m:ss.sss`: frame sets come every few ms.
+pub fn clock_ms(ns: u64) -> String {
+    let ms = (ns + 500_000) / 1_000_000;
+    format!("{}:{:02}.{:03}", ms / 60_000, ms / 1000 % 60, ms % 1000)
+}
+
 /// Pixels: `0.063 px`.
 pub fn px(v: f64) -> String {
     format!("{v:.3} px")
@@ -95,7 +111,10 @@ mod tests {
         assert_eq!(share(1, 2000), "<0.1 %");
         assert_eq!(share(1, 200), "0.5 %");
         assert_eq!(share(10, 10), "100 %");
-        assert_eq!(share(1, 3), "33 %");
+        assert_eq!(share(1, 3), "33.3 %");
+        assert_eq!(signed(-0.0001, 3), "0.000");
+        assert_eq!(signed(-0.5124, 3), "−0.512");
+        assert_eq!(signed(1.25, 2), "1.25");
         assert_eq!(ms(4_060_000), "4.1 ms");
         assert_eq!(ms(420_000), "0.42 ms");
         assert_eq!(offset(16), "+16 ns");

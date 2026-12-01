@@ -98,6 +98,8 @@ impl PipelineRates {
 
 struct Sample {
     at: Instant,
+    /// The newest frame's time then, ns.
+    t_ns: Option<u64>,
     boards: Vec<(Mac, Rates)>,
     pipeline: PipelineRates,
 }
@@ -109,44 +111,57 @@ pub struct History {
 
 impl History {
     /// Samples the view's counters if it is time; starts over when they went back (a replay
-    /// sought backwards).
+    /// sought backwards). The window is in frame time, so a paused replay keeps its rates.
     pub fn update(&mut self, view: &View, now: Instant) {
         let pipeline = PipelineRates::of(view);
-        if self
-            .samples
-            .back()
-            .is_some_and(|s| s.pipeline.frames > pipeline.frames)
-        {
+        let t_ns = view.frame.as_ref().map(|f| f.t_ns);
+        if self.samples.back().is_some_and(|s| {
+            s.pipeline.frames > pipeline.frames || s.t_ns.zip(t_ns).is_some_and(|(a, b)| a > b)
+        }) {
             self.samples.clear();
         }
-        if self
-            .samples
-            .back()
-            .is_some_and(|s| now.duration_since(s.at) < EVERY)
+        // Nothing to measure in frame time before the first frame.
+        if t_ns.is_none()
+            || self
+                .samples
+                .back()
+                .is_some_and(|s| now.duration_since(s.at) < EVERY || s.t_ns == t_ns)
         {
             return;
         }
         self.samples.push_back(Sample {
             at: now,
+            t_ns,
             boards: view.boards.iter().map(|b| (b.mac, Rates::of(b))).collect(),
             pipeline,
         });
+        let window = WINDOW.as_nanos() as u64;
         while self.samples.len() > 2
-            && self
-                .samples
-                .get(1)
-                .is_some_and(|s| now.duration_since(s.at) >= WINDOW)
+            && self.samples.get(1).is_some_and(|s| {
+                s.t_ns
+                    .zip(t_ns)
+                    .is_some_and(|(a, b)| b.saturating_sub(a) >= window)
+            })
         {
             self.samples.pop_front();
         }
     }
 
-    /// Seconds the rates cover (less than [`WINDOW`] at the start).
-    pub fn span_s(&self) -> f64 {
-        match (self.samples.front(), self.samples.back()) {
-            (Some(a), Some(b)) => b.at.duration_since(a.at).as_secs_f64(),
+    /// Seconds of frame time the rates cover, up to the newest frame (less than [`WINDOW`]
+    /// at the start, or after a seek).
+    pub fn span_s(&self, view: &View) -> f64 {
+        match (
+            self.samples.front().and_then(|s| s.t_ns),
+            view.frame.as_ref().map(|f| f.t_ns),
+        ) {
+            (Some(a), Some(b)) => b.saturating_sub(a) as f64 * 1e-9,
             _ => 0.0,
         }
+    }
+
+    /// The window is full: the rates cover [`WINDOW`].
+    pub fn full(&self, view: &View) -> bool {
+        self.span_s(view) >= WINDOW.as_secs_f64() - EVERY.as_secs_f64()
     }
 
     /// The board's counters' change over the window, from its current counters.

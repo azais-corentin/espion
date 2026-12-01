@@ -68,6 +68,23 @@ impl Ident {
     pub fn long_name(&self, mac: Mac) -> String {
         format!("{} ({})", self.name(mac), fmt::short_mac(mac))
     }
+
+    /// `text` with every known camera's MAC written as its name ("Cam 3 (ae:17:02)"), so
+    /// the pipeline's messages speak the window's language.
+    pub fn rename(&self, text: &str) -> String {
+        let mut out = text.to_owned();
+        for &m in &self.macs {
+            let s = m.to_string();
+            if out.contains(&s) {
+                let name = self.long_name(m);
+                for prefix in ["camera ", "Camera "] {
+                    out = out.replace(&format!("{prefix}{s}"), &name);
+                }
+                out = out.replace(&s, &name);
+            }
+        }
+        out
+    }
 }
 
 /// A camera's condition in one word, and what it means for the operator.
@@ -136,6 +153,7 @@ pub fn status(
     drift: Option<&BoardDrift>,
     calibrated: bool,
     rates: Option<&Rates>,
+    drift_limit_px: f64,
 ) -> CamStatus {
     if let Some(s) = link {
         if s.version.is_some() {
@@ -162,7 +180,9 @@ pub fn status(
         return CamStatus::new(
             Tone::Error,
             "Bumped",
-            "It was knocked and may have moved: refine the extrinsics or run a new wand session",
+            "It was knocked and may have moved. Check it, then refine the camera positions or \
+             run a new wand session; or clear the knock if it did not move. It stays flagged \
+             until then.",
         );
     }
     if let Some(d) = drift
@@ -172,8 +192,10 @@ pub fn status(
             Tone::Warn,
             "Drifting",
             format!(
-                "Its blobs are {} off the triangulated markers: refine the extrinsics",
-                fmt::px(rms_px)
+                "Its blobs are {} off the tracked markers, over the {} limit: refine the camera \
+                 positions",
+                fmt::px(rms_px),
+                fmt::px(drift_limit_px)
             ),
         );
     }
@@ -182,7 +204,7 @@ pub fn status(
             Tone::Warn,
             "Off calibration",
             format!(
-                "Reprojection error {} (over {}): refine the extrinsics",
+                "Reprojection error {}, over the {} limit: refine the camera positions",
                 fmt::px(b.reprojection_px),
                 fmt::px(REPROJECTION_FLAG_PX)
             ),

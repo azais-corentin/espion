@@ -1,44 +1,51 @@
 # espion-viewer
 
 The tracking pipeline of `espion-server`, run inside the window's process (no IPC). It talks
-to the boards live, to a simulated rig it starts itself, or replays a recording, and shows:
+to the boards live, to a simulated rig it starts itself, or replays a recording. The window is
+a dark console (IBM Plex Sans and Mono, vendored under `assets/fonts/` with their OFL licence):
+amber for markers and the main action, one cool colour and number per camera ("Cam 1", "Cam
+2", … in MAC order, with the MAC beside it), and green, amber and red only for health.
 
-- a **3D view** of the room (from the rig's cameras, else 4 × 4 × 2.5 m): the floor grid and
-  world axes, a frustum per calibrated camera (coloured per camera, red when flagged), the
-  markers with their IDs (an outline while coasting) and their trails over the last second.
-  Drag turns it, the secondary button pans, the wheel zooms, a double click (or "Reset 3D
-  view") goes back to the whole room.
-- a **panel per camera**, shaped like its window: the blobs of its frame in the newest set with
-  their board IDs, blobs masked as ambient light as grey crosses, the tracked markers
-  reprojected through its calibration (yellow crosses) with a line to the blob each was
-  triangulated from, and during a wand session the coverage heat map (the image cells the wand
-  has visited). The title says when the board is uncalibrated, out of the set, dark or
-  unlocked.
-- the **health panel** (right): per board its MAC, address, its link's set-up (answering,
-  being set up, ready, a refused change, another protocol version), whether it is calibrated
-  and the upkeep's verdict (ok, drift, bumped, against the baseline), PTP port, offset and
-  grandmaster, frames, lost and late shares, unlocked, dark and unsynced frames, the ambient
-  spots learnt and the blobs masked, its transit above the smallest, its reprojection error,
-  and the bump flag; the pipeline's frame sets (complete, incomplete, late, duplicated); the
-  capture-to-close latency (p50, p95, max and a histogram).
-- the **session panel** (left):
-  - Calibration: start, stop or resume a wand session; per camera the wands found, the
-    coverage, the stillness and (after a solve) the RMS; "Solve" once the images are covered
-    and the wand lay still on the floor ("Solve now (not ready)" before); the report (frames
-    used, RMS per camera, the world frame, warnings); "Apply calibration" (the pipeline takes
-    the rig, the upkeep starts and the session ends); "Save rig" to the path in the field;
-    "Refine extrinsics" (the upkeep's refinement, with a calibration).
-  - Simulation (with `--sim`): "Bump camera N" per board and "Grandmaster failover" with
-    its outage.
-  - Ground truth (with `--sim`, or `--replay` with `--truth`): the true markers as grey
-    crosses with their true IDs (`t` + the scorer's ID: free marker `i` is `i`, the wand's
-    10 000 + its label) and the true cameras as thin outlines, drawn in the rig's world frame
-    (the room's, or the floor wand's for a rig solved from a wand session: whichever the rig's
-    cameras fit); the live scores since the rig was last set (RMS error, misses, ghosts, ID
+- **Top bar**: the source (live, simulation, or the recording with its transport: to the
+  start, step back, play or pause, step, the position bar with the time and frame set, speed
+  0.25× to 4×, loop), the rig's health in one line (click it for the health panel), markers,
+  frame sets per second and latency, the activity log (with its unread count) and the two
+  panel switches. In a narrow window one side panel shows at a time.
+- **3D view** of the room (from the rig's cameras, else 4 × 4 × 2.5 m): the floor grid and
+  axes, a frustum and numbered badge per calibrated camera (dashed and ringed in its status
+  colour when it needs attention), the markers with their IDs (an outline while not seen for
+  a moment) and their trails over the last second; hovering a marker shows its position,
+  its trail and, in a simulation, the distance to the nearest true marker. Drag turns it, the
+  secondary button pans, the wheel zooms, a double click (or the frame button) shows the
+  whole room; the layers button switches IDs, trails, truth and the legend (which folds to
+  its title, and starts folded in a small view).
+- **A panel per camera** under it, shaped like its sensor: its blobs with their IDs, ambient
+  spots as crosses, the tracked markers reprojected with a line to their blob, and during a
+  wand session the coverage heat map. Hovering a blob or marker names it; the expand button
+  or a double click shows one camera alone. The split between 3D and cameras is draggable.
+- **Health panel** (right): one row per camera with its status (healthy, uncalibrated,
+  knocked, drifting, off calibration, clock not locked, dark, silent…) and in its details
+  the link, clock, frames, ambient spots, latency and calibration figures, with what to do
+  ("Clear the knock" once a knocked camera is put back); the frame sets of the last 10 s;
+  the capture-to-ready latency.
+- **Session panel** (left):
+  - Calibration, in four steps: capture the wand (each camera's coverage against what is
+    enough, the wand lying still on the floor), solve (or "Solve anyway…" before the
+    session is ready), apply to tracking, save the rig (to the field's path; an existing
+    file is only overwritten after a confirmation). With a calibration: "Refine camera
+    positions" once the markers have been at enough places.
+  - Simulation (with `--sim`): bump a camera, put the cameras back, wave the wand again,
+    fail the reference clock for a set outage.
+  - Ground truth (with `--sim`, or `--replay` with `--truth`): the true markers and cameras
+    in 3D, and the live scores since the rig was last set (error, misses, ghosts, ID
     switches, `espion_server::score`).
+- **Activity log**: every event of the session (solves, applies, saves, clock changes,
+  knocks), the newest also as a short notice under the 3D view's buttons.
 
-Every control, camera, marker, blob, reprojection, panel and health figure has its own
-accessible label, so the egui MCP tools find them by text.
+Keys: Space plays or pauses a replay, ← and → step it, Home goes to its start, R frames the
+3D view, Escape closes a popover or leaves a focused control; Tab moves through the controls
+with a visible focus ring. Every control, camera, marker, blob, panel and health figure has
+its own accessible label, so the egui MCP tools find them by text.
 
 ## Run
 
@@ -60,9 +67,9 @@ cargo run -p espion-viewer --release -- --replay s.esrec --truth s.estruth --rig
 | `--boards ADDR,…` | The boards; default: discovery on the link-local networks (`espion_server::link::find::discover`) |
 | `--sim [SCENARIO]` | Starts the simulated rig (`espion_sim::sim::live::LiveSim`) on `[::1]` (free ports) and tracks its boards |
 | `--record FILE` | Records every datagram of the live (or simulated) session |
-| `--replay FILE` | Replays a recording in real time; "Play replay", "Pause replay" and "Step one frame" in the status bar |
+| `--replay FILE` | Replays a recording in real time, with the transport in the top bar (above the 3D view in a narrow window) |
 | `--truth FILE` | The replay's truth sidecar (`.estruth`), for the overlay and the scores |
-| `--paused` | Starts the replay paused |
+| `--paused` | Starts the replay paused, on its first frame set with every camera in it |
 
 `--sim` without a scenario runs the default rig (5 cameras, 640 × 400) with a dark frame every
 30 and two static ambient spots per camera. Without `--rig` the scenario is the wand session
@@ -77,14 +84,18 @@ poc-viewer).
 ## Code
 
 - `worker.rs`: the pipeline's thread (a `Session`, or a replay at the window's pace) feeding
-  the calibration and the truth, and the view it hands the window under a mutex.
+  the calibration and the truth, the events, and the view it hands the window under a mutex.
 - `stepper.rs`: a recording fed to the pipeline up to a time or one frame at a time, exactly
   as `espion_server::replay::replay` feeds it.
 - `calib.rs`: the wand session (`espion_server::calibrate::Calibrator`, solved on its own
-  thread), the solution, `Upkeep`.
+  thread), the solution, saving, `Upkeep`.
 - `truth.rs`: the truth (from `LiveSim` or a truth file), its frame, the scores.
-- `orbit.rs`: the 3D view's orbit camera and CPU projection; `scene3d.rs`, `cameras2d.rs`,
-  `health.rs`, `session.rs`: the views; `app.rs`: the window.
+- `orbit.rs`: the 3D view's orbit camera and CPU projection.
+- `theme.rs` (colours, fonts, egui style), `widgets.rs` (the painted controls: buttons,
+  toggles, segmented choices, pills, badges, meters, the position bar, cards, the focus
+  ring), `fmt.rs` (numbers, times and percentages as the window writes them), `ident.rs`
+  (camera numbers, names and statuses), `history.rs` (rates over the last seconds).
+- `scene3d.rs`, `cameras2d.rs`, `health.rs`, `session.rs`: the views; `app.rs`: the window.
 
 Tests (`cargo test -p espion-viewer`): the projection and orbit (the target centred, axes and
 scale, nothing behind the eye, segments cut at the near plane, pan, rotate, zoom limits, the
@@ -93,26 +104,21 @@ whole room in the default view); stepping a recording frame by frame and in time
 
 ## Verified by driving it
 
-2026-12-01, `egui-headless -s 1600x1000 -p 5721 target/debug/espion-viewer --sim --rig-out
-/tmp/espion-viewer-shots/rig.toml` (debug build with `--features inspection`), driven with
-the egui MCP tools; screenshots in `/tmp/espion-viewer-shots/`:
+2026-12-01, release build with `--features inspection`, run with `egui-headless` and driven
+with the egui MCP tools:
 
-| Screenshot | What it shows |
-|---|---|
-| `01-wand-session.png` | "Start wand session" clicked at the start: per camera the wands found and the coverage growing, heat maps filling the panels, ambient spots as grey crosses, the true wand and true cameras in grey in 3D (nothing calibrated yet) |
-| `02-ready.png` | After 43 s: every camera's coverage 98–100 %, the wand still on the floor: "Solve" |
-| `03-solved.png` | The solution: 5010 frames, 2500 used, 3 views dropped, RMS 0.063 px (0.060–0.065 per camera), world from the floor wand, gravity 0.17° off |
-| `04-applied.png` | "Apply calibration": the frustums coloured, the 4 wand markers tracked on the floor beside their true crosses, the truth drawn in the floor wand's frame; score 0.45 mm RMS, 0.16 % misses, no ghosts or ID switches; upkeep baselines learnt |
-| `05-bumped.png` | "Bump camera 3": its frustum, panel and health entry turn red (bump counter and upkeep: bumped); its blobs no longer carry the markers (a dark frame, LEDs off, is on screen) |
-| `06-failover.png`, `07-after-failover.png` | "Grandmaster failover" (3 s): the grandmaster board goes Listening, the others count unlocked frames and the markers drop out; 8 s later every board is locked to the new grandmaster (`…1701` instead of `…1700`) |
-| `11-refine-refused.png` | Another run (port 5723), wand session, Solve, Apply, "Bump camera 3", then "Refine extrinsics": refused with "the markers were at 4 distinct places, 30 needed: move them through the volume"; the rig and the score (0.56 mm RMS, no ghosts) unchanged |
-| `09-replay-stepped.png`, `10-replay-truth.png` | `--replay free.esrec --truth free.estruth --rig true-rig.toml --paused` (written by `espion-sim record --seconds 8`): three "Step one frame", then 5 s played: 10 markers with trails over their true crosses, score 0.29 mm RMS, 0.66 % misses, no ghosts or ID switches |
-
-"Save rig" wrote the applied rig to `/tmp/espion-viewer-shots/rig.toml`. In the first run,
-"Refine extrinsics" after the bump, with only the wand lying still on the floor to refine
-against (4 places in one plane), moved cameras by up to 53 mm and 0.9° and the score went to
-11.4 mm RMS with 75 % misses. Refinement now refuses points that do not constrain the
-cameras (`host/espion-calib/README.md`) and keeps the rig, as the second run shows.
+- `-s 1280x720 … --sim --rig-out rig.toml`: Tab moves a visible focus ring through the top
+  bar and the session panel; "Start wand session", left to run for 100 s (11,729 wand
+  frames), every camera covered (97.5–100 %) and the wand still on the floor; "Solve" in
+  0.9 s, reprojection error 0.064 px, 2,500 frames used, floor and axes from the floor wand,
+  the session panel keeping its width; "Apply calibration" (the
+  health summary turns to "All cameras healthy", 4 markers tracked on the floor); "Save
+  rig" wrote the file and the step shows "Saved just now"; "Bump" on Cam 3 (red frustum,
+  panel and health row, "1 camera needs attention"), then "Clear the knock" (healthy again).
+- `-s 1000x650 … --replay free.esrec --truth free.estruth --rig true-rig.toml --paused`
+  (written by `espion-sim record`): the transport in its own strip above the 3D view, the
+  legend folded, the first frame set with all 10 markers; → steps one frame set, Space plays
+  and pauses, trails stay while paused.
 
 Rendering there is software: frame rates and frame times measured headless say nothing about
 the real display.

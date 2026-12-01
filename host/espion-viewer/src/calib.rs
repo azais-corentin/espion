@@ -5,14 +5,15 @@
 //! the extrinsics' refinement). Every outcome the operator should hear of is an event.
 
 use std::{
-    path::PathBuf,
+    io,
+    path::{Path, PathBuf},
     sync::mpsc::{self, Receiver, TryRecvError},
     thread,
-    time::Instant,
+    time::{Instant, SystemTime},
 };
 
 use espion_calib::{
-    Mac, Rig,
+    Mac, Rig, file as calib_file,
     session::{Solution, SolveError, SolveWarning},
     world::UpSource,
 };
@@ -21,7 +22,7 @@ use espion_server::{
     pipeline::{Pipeline, TrackedFrame},
 };
 
-use crate::worker::Tone;
+use crate::{fmt, worker::Tone};
 
 /// What the window asks of the calibration.
 #[derive(Debug, Clone, PartialEq)]
@@ -63,6 +64,7 @@ pub struct SolutionView {
     /// Each camera's RMS, px.
     pub cameras: Vec<(Mac, f64)>,
     pub outliers: usize,
+    /// The solve's warnings, each a sentence (the missing floor is told by `world` only).
     pub warnings: Vec<String>,
     /// The world frame: how it was set, or why there is none.
     pub world: String,
@@ -77,6 +79,16 @@ pub struct RefineProgress {
     pub places: usize,
     /// ... and how many a refinement needs.
     pub needed: usize,
+}
+
+/// The file the pipeline's rig was last saved to (or loaded from).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SavedRig {
+    pub path: PathBuf,
+    /// When it was saved; `None`: the rig given with `--rig` at the start.
+    pub at: Option<SystemTime>,
+    /// The pipeline's rig is still exactly the one in that file.
+    pub current: bool,
 }
 
 /// The calibration as the window shows it.
@@ -96,6 +108,15 @@ pub struct CalibView {
     pub drift: Vec<BoardDrift>,
     /// The upkeep's data for a refinement: `Some` with a calibration.
     pub refine: Option<RefineProgress>,
+    /// The upkeep's absolute drift limit, px: a camera is flagged as drifting when its
+    /// [`BoardDrift::rms_px`] (the smoothed RMS of its reprojection errors against the
+    /// markers triangulated by the other cameras) exceeds it, whatever its baseline (it is
+    /// also flagged at twice its [`BoardDrift::baseline_px`]).
+    pub drift_limit_px: f64,
+    /// Where the pipeline's rig was last saved to or loaded from.
+    pub saved: Option<SavedRig>,
+    /// The last save's failure in plain words; cleared by a successful save.
+    pub save_error: Option<String>,
 }
 
 impl CalibView {
@@ -127,6 +148,13 @@ struct Solving {
     generation: u64,
 }
 
+/// A file holding a rig: where, since when, and the rig it holds.
+struct Saved {
+    path: PathBuf,
+    at: Option<SystemTime>,
+    rig: Rig,
+}
+
 pub struct Calibration {
     session: Session,
     /// Counts the wand sessions started: a solve's result feeds the live RMS of its own
@@ -135,18 +163,29 @@ pub struct Calibration {
     solving: Option<Solving>,
     solution: Option<(Solution, bool)>,
     upkeep: Option<Upkeep>,
+    opts: UpkeepOptions,
+    saved: Option<Saved>,
+    save_error: Option<String>,
 }
 
 impl Calibration {
-    /// The calibration of a pipeline on `rig`: the upkeep runs from the start if it has
-    /// cameras.
-    pub fn new(rig: &Rig) -> Self {
+    /// The calibration of a pipeline on `rig`, loaded from `file` if given: the upkeep runs
+    /// from the start if it has cameras.
+    pub fn new(rig: &Rig, file: Option<PathBuf>) -> Self {
+        let opts = UpkeepOptions::default();
         Self {
             session: Session::None,
             generation: 0,
             solving: None,
             solution: None,
-            upkeep: upkeep(rig),
+            upkeep: upkeep(rig, &opts),
+            opts,
+            saved: file.map(|path| Saved {
+                path,
+                at: None,
+                rig: rig.clone(),
+            }),
+            save_error: None,
         }
     }
 
@@ -196,16 +235,16 @@ impl Calibration {
                 events.push((
                     Tone::Success,
                     format!(
-                        "Solved in {secs:.1} s: reprojection RMS {:.3} px, {} of {} wand frames \
-                         used",
-                        r.ba.rms_px, r.selected, r.frames
+                        "Solved in {secs:.1} s: reprojection error {}, {} of {} wand frames used",
+                        fmt::px(r.ba.rms_px),
+                        fmt::count(r.selected as u64),
+                        fmt::count(r.frames as u64)
                     ),
                 ));
-                events.extend(
-                    r.warnings
-                        .iter()
-                        .map(|w| (Tone::Warning, format!("Solve warning: {w}"))),
-                );
+                if solution.world.is_err() {
+                    events.push((Tone::Warning, world(&solution)));
+                }
+                events.extend(warnings(&solution).map(|w| (Tone::Warning, w)));
                 self.solution = Some((solution, false));
             }
             Err(e) => events.push((Tone::Error, format!("The solve failed: {e}"))),
@@ -224,6 +263,8 @@ impl Calibration {
                 match std::mem::replace(&mut self.session, Session::None) {
                     Session::None => {
                         self.generation += 1;
+                        // The previous session's solution goes (its rig stays applied).
+                        self.solution = None;
                         self.session = Session::Running(Box::new(Calibrator::new(
                             CalibrateOptions::default(),
                         )));
@@ -270,27 +311,36 @@ impl Calibration {
                 };
                 *applied = true;
                 p.set_rig(s.rig.clone());
-                self.upkeep = upkeep(&s.rig);
+                self.upkeep = upkeep(&s.rig, &self.opts);
                 // The wand session is over: a new one starts from nothing.
                 self.session = Session::None;
                 events.push((
                     Tone::Success,
                     format!(
-                        "Calibration applied: {} cameras, reprojection RMS {:.3} px",
-                        s.rig.cameras.len(),
-                        s.report.ba.rms_px
+                        "Calibration applied: {} cameras, reprojection error {}",
+                        fmt::count(s.rig.cameras.len() as u64),
+                        fmt::px(s.report.ba.rms_px)
                     ),
                 ));
                 true
             }
             CalibCommand::Save(path) => {
-                events.push(match p.rig().save(&path) {
-                    Ok(()) => (Tone::Success, format!("Rig saved to {}", path.display())),
-                    Err(e) => (
-                        Tone::Error,
-                        format!("Saving the rig to {} failed: {e}", path.display()),
-                    ),
-                });
+                match p.rig().save(&path) {
+                    Ok(()) => {
+                        events.push((Tone::Success, format!("Rig saved to {}", path.display())));
+                        self.save_error = None;
+                        self.saved = Some(Saved {
+                            path,
+                            at: Some(SystemTime::now()),
+                            rig: p.rig().clone(),
+                        });
+                    }
+                    Err(e) => {
+                        let why = save_error(&path, &e);
+                        events.push((Tone::Error, format!("Rig not saved: {why}")));
+                        self.save_error = Some(capitalise(&why));
+                    }
+                }
                 false
             }
             CalibCommand::Refine => {
@@ -308,13 +358,13 @@ impl Calibration {
                         events.push((
                             Tone::Success,
                             format!(
-                                "Refined on {} points at {} places: held-out error {:.3} px \
-                                 before, {:.3} px after; cameras moved up to {:.1} mm and \
-                                 {:.3}°",
-                                r.points,
-                                r.positions,
-                                r.held_out_before_px,
-                                r.held_out_after_px,
+                                "Refined on {} points at {} places: reprojection error of the \
+                                 held-back markers {} before, {} after; cameras moved up to \
+                                 {:.1} mm and {:.3}°",
+                                fmt::count(r.points as u64),
+                                fmt::count(r.positions as u64),
+                                fmt::px(r.held_out_before_px),
+                                fmt::px(r.held_out_after_px),
                                 moved * 1e3,
                                 turned
                             ),
@@ -344,7 +394,7 @@ impl Calibration {
             ));
             return;
         };
-        let frames = cal.session().frame_count();
+        let frames = fmt::count(cal.session().frame_count() as u64);
         let mut snapshot = cal.clone();
         let (tx, rx) = mpsc::channel();
         let spawned = thread::Builder::new().name("solve".into()).spawn(move || {
@@ -367,8 +417,24 @@ impl Calibration {
         }
     }
 
-    /// The calibration's figures into `v`.
-    pub fn view(&self, v: &mut CalibView) {
+    /// The operator checked the camera with this MAC after a knock: the pipeline takes its
+    /// bump counter as the new baseline, and the upkeep's verdict leaves "bumped" (its
+    /// baseline learnt afresh).
+    pub fn clear_bump(&mut self, mac: Mac, p: &mut Pipeline, events: &mut Vec<(Tone, String)>) {
+        let board = p.clear_bump(mac);
+        let camera = self.upkeep.as_mut().is_some_and(|u| u.clear_bump(mac));
+        events.push(if board || camera {
+            (Tone::Success, format!("camera {mac}: knock cleared"))
+        } else {
+            (
+                Tone::Warning,
+                format!("camera {mac} is not in the rig: nothing to clear"),
+            )
+        });
+    }
+
+    /// The calibration's figures into `v`; `rig` is the pipeline's.
+    pub fn view(&self, rig: &Rig, v: &mut CalibView) {
         let cal = match &self.session {
             Session::Running(c) | Session::Stopped(c) => Some(c),
             Session::None => None,
@@ -412,29 +478,8 @@ impl Calibration {
                     .map(|(c, rms)| (c.mac, *rms))
                     .collect(),
                 outliers: r.outliers,
-                warnings: r.warnings.iter().map(ToString::to_string).collect(),
-                world: match &s.world {
-                    Ok(w) => format!(
-                        "From the wand on the floor, up {}{}",
-                        match w.up {
-                            UpSource::Floor => "square to the floor".to_owned(),
-                            UpSource::Gravity(n) => format!("from {n} cameras' accelerometers"),
-                        },
-                        w.disagreement_deg.map_or(String::new(), |d| format!(
-                            "; gravity agrees within {d:.2}°"
-                        ))
-                    ),
-                    Err(e) => {
-                        let reference = r.warnings.iter().find_map(|w| match w {
-                            SolveWarning::NoFloor { reference } => Some(*reference),
-                            SolveWarning::GravityDisagrees { .. } => None,
-                        });
-                        match reference {
-                            Some(m) => format!("Camera {m}'s own axes: {e}"),
-                            None => format!("The first camera's own axes: {e}"),
-                        }
-                    }
-                },
+                warnings: warnings(s).collect(),
+                world: world(s),
                 applied: *applied,
             }
         });
@@ -443,9 +488,107 @@ impl Calibration {
             let (places, needed) = u.positions();
             RefineProgress { places, needed }
         });
+        v.drift_limit_px = self.opts.drift.limit_px;
+        v.saved = self.saved.as_ref().map(|s| SavedRig {
+            path: s.path.clone(),
+            at: s.at,
+            current: s.rig == *rig,
+        });
+        v.save_error.clone_from(&self.save_error);
     }
 }
 
-fn upkeep(rig: &Rig) -> Option<Upkeep> {
-    (!rig.cameras.is_empty()).then(|| Upkeep::new(rig.clone(), UpkeepOptions::default()))
+fn upkeep(rig: &Rig, opts: &UpkeepOptions) -> Option<Upkeep> {
+    (!rig.cameras.is_empty()).then(|| Upkeep::new(rig.clone(), opts.clone()))
+}
+
+/// How the solution's world frame was set, or that there is none, for the operator.
+fn world(s: &Solution) -> String {
+    match &s.world {
+        Ok(w) => match w.up {
+            UpSource::Floor => format!(
+                "Set from the wand on the floor{}",
+                w.disagreement_deg.map_or(String::new(), |d| format!(
+                    " (level with gravity within {d:.2}°)"
+                ))
+            ),
+            UpSource::Gravity(n) => format!(
+                "Set from the wand on the floor, up from {} cameras' accelerometers",
+                fmt::count(n as u64)
+            ),
+        },
+        Err(_) => {
+            let reference = s.report.warnings.iter().find_map(|w| match w {
+                SolveWarning::NoFloor { reference } => Some(*reference),
+                SolveWarning::GravityDisagrees { .. } => None,
+            });
+            match reference {
+                Some(m) => format!("No floor found: the rig keeps camera {m}'s own axes"),
+                None => "No floor found: the rig keeps the first camera's own axes".to_owned(),
+            }
+        }
+    }
+}
+
+/// The solve's warnings as sentences, but the missing floor ([`world`] tells it).
+fn warnings(s: &Solution) -> impl Iterator<Item = String> + '_ {
+    s.report
+        .warnings
+        .iter()
+        .filter(|w| !matches!(w, SolveWarning::NoFloor { .. }))
+        .map(|w| capitalise(&w.to_string()))
+}
+
+/// `text` with its first letter upper-case.
+fn capitalise(text: &str) -> String {
+    let mut chars = text.chars();
+    chars
+        .next()
+        .map_or_else(String::new, |c| c.to_uppercase().chain(chars).collect())
+}
+
+/// Why saving the rig to `path` failed, in plain words (no system error code).
+fn save_error(path: &Path, e: &calib_file::Error) -> String {
+    let calib_file::Error::Io(e) = e else {
+        return format!("the rig cannot be written: {e}");
+    };
+    let p = path.display();
+    match e.kind() {
+        io::ErrorKind::IsADirectory => format!("{p} is a folder: give a file name"),
+        io::ErrorKind::NotFound => match path.parent().filter(|d| !d.as_os_str().is_empty()) {
+            Some(d) => format!("the folder {} does not exist", d.display()),
+            None => format!("{p} cannot be created"),
+        },
+        io::ErrorKind::NotADirectory => format!("a part of {p} is a file, not a folder"),
+        io::ErrorKind::PermissionDenied => format!("no permission to write {p}"),
+        io::ErrorKind::ReadOnlyFilesystem => format!("{p} is on a read-only disk"),
+        io::ErrorKind::StorageFull => format!("the disk is full: {p} not written"),
+        _ => {
+            let cause = e.to_string();
+            let cause = cause
+                .rsplit_once(" (os error ")
+                .map_or(cause.as_str(), |(message, _)| message);
+            format!("cannot write {p}: {}", cause.to_lowercase())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_save_says_why_in_plain_words() {
+        let dir = std::env::temp_dir();
+        let why = |path: &Path| save_error(path, &Rig::default().save(path).expect_err("fails"));
+        assert_eq!(
+            why(&dir),
+            format!("{} is a folder: give a file name", dir.display())
+        );
+        let missing = dir.join("espion-viewer-no-such-folder");
+        assert_eq!(
+            why(&missing.join("rig.toml")),
+            format!("the folder {} does not exist", missing.display())
+        );
+    }
 }

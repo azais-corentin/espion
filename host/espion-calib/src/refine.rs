@@ -134,7 +134,7 @@ impl std::fmt::Display for RefineError {
                 after_px,
             } => write!(
                 f,
-                "no better on held-out markers ({before_px:.3} px before, {after_px:.3} px \
+                "no better on held-back markers ({before_px:.3} px before, {after_px:.3} px \
                  after): the rig is kept"
             ),
             Self::TooFar {

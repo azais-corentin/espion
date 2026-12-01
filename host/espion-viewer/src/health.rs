@@ -1,28 +1,40 @@
 //! The health panel: each camera as one row (its badge, name and status) that opens on its
 //! figures (network, clock, frames over the last 10 s, ambient light, calibration), the
-//! pipeline's frame sets, and the capture-to-close latency.
+//! pipeline's frame sets, and the capture-to-close latency. [`summary`] rolls it all up into
+//! one line for the top bar.
 
 use eframe::egui::{
     self, Align2, Id, RichText, Role, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, pos2, vec2,
 };
-use espion_calib::Mac;
+use espion_calib::{Mac, drift::Status};
+use espion_proto::cam::PtpPort;
 use espion_server::{pipeline::BoardHealth, session::LinkStatus};
 
 use crate::{
     fmt,
     history::{History, Rates, WINDOW},
-    ident::{self, Ident},
+    ident::{self, CamStatus, Ident},
     theme::{self, AMBER, BODY, CAPTION, INK, LINE, TEXT, TEXT_DIM, TEXT_FAINT, Tone},
-    widgets,
-    worker::View,
+    widgets::{self, Kind},
+    worker::{Command, View},
 };
 
 /// Bars of the latency histogram.
 const BINS: usize = 28;
+/// Share of incomplete frame sets that is worth a word, over the window.
+const INCOMPLETE_FLAG: f64 = 0.01;
 
-pub fn show(ui: &mut Ui, view: &View, ident: &Ident, history: &History, scratch: &mut Vec<i64>) {
+pub fn show(
+    ui: &mut Ui,
+    view: &View,
+    ident: &Ident,
+    history: &History,
+    scratch: &mut Vec<i64>,
+    send: &mut dyn FnMut(Command),
+) {
     ui.spacing_mut().item_spacing.y = 10.0;
-    cameras(ui, view, ident, history);
+    let statuses = statuses(view, ident, history);
+    cameras(ui, view, ident, history, &statuses, send);
     pipeline(ui, view, history);
     latency(ui, view, scratch);
 }
@@ -37,8 +49,9 @@ fn board(view: &View, mac: Mac) -> (Option<&BoardHealth>, Option<&LinkStatus>) {
     (b, link)
 }
 
-fn cameras(ui: &mut Ui, view: &View, ident: &Ident, history: &History) {
-    let statuses: Vec<(Mac, ident::CamStatus)> = ident
+/// Every camera's status, in order.
+pub fn statuses(view: &View, ident: &Ident, history: &History) -> Vec<(Mac, CamStatus)> {
+    ident
         .macs()
         .iter()
         .map(|&mac| {
@@ -47,45 +60,110 @@ fn cameras(ui: &mut Ui, view: &View, ident: &Ident, history: &History) {
             let calibrated = view.rig.cameras.iter().any(|c| c.mac == mac);
             (
                 mac,
-                ident::status(b, link, view.calib.drift(mac), calibrated, rates.as_ref()),
+                ident::status(
+                    b,
+                    link,
+                    view.calib.drift(mac),
+                    calibrated,
+                    rates.as_ref(),
+                    view.calib.drift_limit_px,
+                ),
             )
         })
+        .collect()
+}
+
+/// The cameras' state in a few words and its tone.
+fn cameras_summary(statuses: &[(Mac, CamStatus)]) -> (Tone, String) {
+    let n = statuses.len();
+    let flagged: Vec<&CamStatus> = statuses
+        .iter()
+        .map(|(_, s)| s)
+        .filter(|s| s.flagged())
         .collect();
-    let flagged = statuses.iter().filter(|(_, s)| s.flagged()).count();
+    if n == 0 {
+        return (Tone::Neutral, "No camera yet".to_owned());
+    }
+    if !flagged.is_empty() {
+        let tone = if flagged.iter().any(|s| s.tone == Tone::Error) {
+            Tone::Error
+        } else {
+            Tone::Warn
+        };
+        return (
+            tone,
+            format!(
+                "{} camera{} need{} attention",
+                flagged.len(),
+                if flagged.len() == 1 { "" } else { "s" },
+                if flagged.len() == 1 { "s" } else { "" }
+            ),
+        );
+    }
+    let uncalibrated = statuses
+        .iter()
+        .filter(|(_, s)| s.label == "Uncalibrated")
+        .count();
+    if uncalibrated == n {
+        return (Tone::Neutral, format!("{n} cameras, not calibrated yet"));
+    }
+    let healthy = statuses.iter().filter(|(_, s)| s.tone == Tone::Ok).count();
+    if healthy == n {
+        (Tone::Ok, "All cameras healthy".to_owned())
+    } else {
+        (Tone::Neutral, format!("{healthy} of {n} cameras healthy"))
+    }
+}
+
+/// Everything in one line: the cameras, then the frame sets.
+pub fn summary(view: &View, ident: &Ident, history: &History) -> (Tone, String) {
+    let statuses = statuses(view, ident, history);
+    let (tone, text) = cameras_summary(&statuses);
+    if matches!(tone, Tone::Warn | Tone::Error) {
+        return (tone, text);
+    }
+    if let Some(p) = history.pipeline(view) {
+        let sets = p.complete + p.incomplete;
+        let share = p.incomplete as f64 / sets.max(1) as f64;
+        if sets > 0 && share >= INCOMPLETE_FLAG {
+            return (
+                Tone::Warn,
+                format!("{text}; {} of frame sets incomplete", fmt::percent(share)),
+            );
+        }
+    }
+    (tone, text)
+}
+
+fn cameras(
+    ui: &mut Ui,
+    view: &View,
+    ident: &Ident,
+    history: &History,
+    statuses: &[(Mac, CamStatus)],
+    send: &mut dyn FnMut(Command),
+) {
+    let (tone, text) = cameras_summary(statuses);
     widgets::card(
         ui,
         "Cameras",
         |ui| {
-            if statuses.is_empty() {
-                return;
-            }
-            let healthy = statuses.iter().filter(|(_, s)| s.tone == Tone::Ok).count();
-            if flagged > 0 {
-                widgets::pill(
-                    ui,
-                    &format!(
-                        "{flagged} need{} attention",
-                        if flagged == 1 { "s" } else { "" }
-                    ),
-                    Tone::Warn,
-                );
-            } else if healthy == statuses.len() {
-                widgets::pill(ui, "All healthy", Tone::Ok);
-            } else {
-                widgets::pill(
-                    ui,
-                    &format!("{healthy} of {} healthy", statuses.len()),
-                    Tone::Neutral,
-                );
+            if !statuses.is_empty() {
+                widgets::pill(ui, &text, tone);
             }
         },
         |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
-            if statuses.is_empty() {
+            if statuses.is_empty() && view.links.is_empty() {
                 widgets::text(ui, "No camera has answered yet.", TEXT_DIM);
             }
-            for (mac, status) in &statuses {
-                camera(ui, view, ident, history, *mac, status);
+            let bumped: Vec<Mac> = statuses
+                .iter()
+                .filter(|(_, s)| s.label == "Bumped")
+                .map(|(m, _)| *m)
+                .collect();
+            for (mac, status) in statuses {
+                camera(ui, view, ident, history, *mac, status, &bumped, send);
             }
             // Addresses asked for that have not said who they are.
             let unknown: Vec<_> = view
@@ -94,31 +172,61 @@ fn cameras(ui: &mut Ui, view: &View, ident: &Ident, history: &History) {
                 .filter(|(a, _)| !view.boards.iter().any(|b| b.addr == Some(*a)))
                 .collect();
             if !unknown.is_empty() {
-                widgets::hairline(ui);
+                if !statuses.is_empty() {
+                    widgets::hairline(ui);
+                }
                 widgets::caption(
                     ui,
                     format!(
-                        "{} address{} without a camera yet",
+                        "Asking {} network address{} for a camera",
                         unknown.len(),
                         if unknown.len() == 1 { "" } else { "es" }
                     ),
                 );
+                ui.add_space(4.0);
                 for (addr, s) in unknown {
-                    let (tone, text) = ident::link_text(s);
-                    widgets::kv(ui, "Address", &addr.to_string(), &text, Some(tone), "");
+                    let (tone, text) = if s.answered {
+                        ident::link_text(s)
+                    } else {
+                        (Tone::Neutral, "no reply yet".to_owned())
+                    };
+                    let addr = addr.to_string();
+                    ui.horizontal(|ui| {
+                        let r = ui.add(
+                            egui::Label::new(
+                                RichText::new(&addr).font(theme::mono(11.0)).color(TEXT_DIM),
+                            )
+                            .truncate(),
+                        );
+                        r.widget_info(|| {
+                            WidgetInfo::labeled(Role::Label, true, format!("{addr}: {text}"))
+                        });
+                        r.on_hover_text(format!("{addr}: {text}"));
+                    });
+                    ui.label(RichText::new(&text).font(theme::body(CAPTION)).color(
+                        if tone == Tone::Neutral {
+                            TEXT_FAINT
+                        } else {
+                            tone.colour()
+                        },
+                    ));
+                    ui.add_space(2.0);
                 }
             }
         },
     );
 }
 
+#[expect(clippy::too_many_arguments, reason = "the row's whole context")]
 fn camera(
     ui: &mut Ui,
     view: &View,
     ident: &Ident,
     history: &History,
     mac: Mac,
-    status: &ident::CamStatus,
+    status: &CamStatus,
+    bumped: &[Mac],
+    send: &mut dyn FnMut(Command),
 ) {
     let name = ident.name(mac);
     let id = Id::unique(("camera health", mac));
@@ -146,26 +254,38 @@ fn camera(
                 });
             });
         },
-        |ui| details(ui, view, ident, history, mac, status),
+        |ui| details(ui, view, ident, history, mac, status, bumped, send),
     );
 }
 
 fn group(ui: &mut Ui, title: &str) {
-    ui.add_space(4.0);
+    ui.add_space(8.0);
     ui.label(
         RichText::new(title)
-            .font(theme::medium(CAPTION))
-            .color(TEXT_FAINT),
+            .font(theme::semibold(12.0))
+            .color(TEXT_DIM),
     );
+    ui.add_space(2.0);
 }
 
+/// Sentence case: the first letter up.
+fn capital(s: &str) -> String {
+    let mut c = s.chars();
+    c.next()
+        .map_or_else(String::new, |f| f.to_uppercase().chain(c).collect())
+}
+
+#[expect(clippy::too_many_arguments, reason = "the details' whole context")]
+#[expect(clippy::too_many_lines, reason = "one group after the other")]
 fn details(
     ui: &mut Ui,
     view: &View,
     ident: &Ident,
     history: &History,
     mac: Mac,
-    status: &ident::CamStatus,
+    status: &CamStatus,
+    bumped: &[Mac],
+    send: &mut dyn FnMut(Command),
 ) {
     let name = ident.name(mac);
     let (b, link) = board(view, mac);
@@ -176,12 +296,43 @@ fn details(
             widgets::text(
                 ui,
                 status.detail.clone(),
-                if status.tone == Tone::Ok || status.tone == Tone::Neutral {
+                if matches!(status.tone, Tone::Ok | Tone::Neutral) {
                     TEXT_DIM
                 } else {
                     status.tone.colour()
                 },
             );
+            if status.label == "Drifting" && bumped.iter().any(|m| *m != mac) {
+                ui.add_space(4.0);
+                let others: Vec<String> = bumped
+                    .iter()
+                    .filter(|m| **m != mac)
+                    .map(|m| ident.name(*m))
+                    .collect();
+                widgets::text(
+                    ui,
+                    format!(
+                        "Probably not this camera: {} was bumped, which shifts every tracked \
+                         marker. Deal with {} first.",
+                        others.join(" and "),
+                        if others.len() == 1 { "it" } else { "them" }
+                    ),
+                    TEXT_DIM,
+                );
+            }
+            if let Some(b) = b
+                && b.bumped
+            {
+                ui.add_space(6.0);
+                if widgets::button(ui, "Clear the knock", None, Kind::Secondary, true)
+                    .on_hover_text(
+                        "You checked the camera and it did not move: stop flagging this knock",
+                    )
+                    .clicked()
+                {
+                    send(Command::ClearBump(mac));
+                }
+            }
             let kv = |ui: &mut Ui, key: &str, value: String, tone: Option<Tone>, tip: &str| {
                 widgets::kv(ui, &name, key, &value, tone, tip);
             };
@@ -214,7 +365,7 @@ fn details(
                 kv(
                     ui,
                     "Link",
-                    text,
+                    capital(&text),
                     Some(tone),
                     "Whether it answers and runs as tracking needs",
                 );
@@ -225,28 +376,29 @@ fn details(
             group(ui, "Clock");
             match b.ptp() {
                 Some(p) => {
-                    let locked = matches!(
-                        p.port,
-                        espion_proto::cam::PtpPort::Slave | espion_proto::cam::PtpPort::Master
-                    );
+                    let locked = matches!(p.port, PtpPort::Slave | PtpPort::Master);
                     kv(
                         ui,
                         "State",
-                        ident::clock_text(p.port).to_owned(),
+                        capital(ident::clock_text(p.port)),
                         Some(if locked { Tone::Ok } else { Tone::Warn }),
                         "Its clock follows the reference camera's so frames can be matched",
                     );
-                    kv(
-                        ui,
-                        "Offset",
-                        p.offset_ns.map_or("—".to_owned(), fmt::offset),
-                        None,
-                        "Its clock's last measured offset from the reference",
-                    );
+                    if p.port != PtpPort::Master {
+                        kv(
+                            ui,
+                            "Offset",
+                            p.offset_ns.map_or("—".to_owned(), fmt::offset),
+                            None,
+                            "Its clock's last measured offset from the reference",
+                        );
+                    }
                     let g = p.grandmaster;
                     // A clock identity is its MAC with ff:fe in the middle.
                     let gm = Mac([g[0], g[1], g[2], g[5], g[6], g[7]]);
-                    let reference = if ident.number(gm) > 0 {
+                    let reference = if gm == mac {
+                        "This camera".to_owned()
+                    } else if ident.number(gm) > 0 {
                         ident.long_name(gm)
                     } else {
                         g.iter().map(|x| format!("{x:02x}")).collect::<String>()
@@ -259,16 +411,17 @@ fn details(
                         "The camera whose clock every camera follows",
                     );
                 }
-                None => kv(ui, "State", "no clock".to_owned(), Some(Tone::Warn), ""),
+                None => kv(ui, "State", "No clock".to_owned(), Some(Tone::Warn), ""),
             }
             let rates = history.board(b).unwrap_or_default();
-            let span = history.span_s();
+            let span = history.span_s(view);
             group(
                 ui,
-                &format!(
-                    "Frames, last {} s",
-                    span.round().clamp(1.0, WINDOW.as_secs_f64())
-                ),
+                &if history.full(view) {
+                    format!("Frames, last {} s", WINDOW.as_secs())
+                } else {
+                    format!("Frames, last {:.0} s (filling up)", span.max(0.0))
+                },
             );
             frames(ui, &name, b, &rates, span);
             group(ui, "Ambient light");
@@ -291,13 +444,13 @@ fn details(
             kv(
                 ui,
                 "In the rig",
-                if calibrated { "yes" } else { "no" }.to_owned(),
+                if calibrated { "Yes" } else { "No" }.to_owned(),
                 Some(if calibrated { Tone::Ok } else { Tone::Neutral }),
                 "The rig's calibration has this camera",
             );
             kv(
                 ui,
-                "Reprojection",
+                "Reprojection error",
                 if calibrated && view.frame.is_some() {
                     fmt::px(b.reprojection_px)
                 } else {
@@ -305,40 +458,47 @@ fn details(
                 },
                 (calibrated && b.reprojection_px > ident::REPROJECTION_FLAG_PX)
                     .then_some(Tone::Warn),
-                "How far its blobs are from the triangulated markers, smoothed over about 1 s",
+                "How far its blobs are from the triangulated markers in the newest frames, \
+                 smoothed over about 1 s",
             );
             if let Some(d) = view.calib.drift(mac) {
+                let limit = fmt::px(view.calib.drift_limit_px);
                 let (text, tone) = match d.status {
-                    espion_calib::drift::Status::Ok => match d.baseline_px {
-                        Some(base) => (
-                            format!("steady ({} vs {})", fmt::px(d.rms_px), fmt::px(base)),
+                    Status::Ok => match d.baseline_px {
+                        Some(_) => (
+                            format!("Steady, {} (limit {limit})", fmt::px(d.rms_px)),
                             Tone::Ok,
                         ),
-                        None => ("learning its baseline".to_owned(), Tone::Neutral),
+                        None => ("Learning its baseline".to_owned(), Tone::Neutral),
                     },
-                    espion_calib::drift::Status::Drift { rms_px } => {
-                        (format!("drifted to {}", fmt::px(rms_px)), Tone::Warn)
-                    }
-                    espion_calib::drift::Status::Bumped => ("bumped".to_owned(), Tone::Error),
+                    Status::Drift { rms_px } => (
+                        format!("Drifted, {} (limit {limit})", fmt::px(rms_px)),
+                        Tone::Warn,
+                    ),
+                    Status::Bumped => ("Bumped".to_owned(), Tone::Error),
                 };
                 kv(
                     ui,
-                    "Watch",
+                    "Drift check",
                     text,
                     Some(tone),
-                    "Its error against the baseline learnt after the calibration",
+                    &format!(
+                        "Its error over a longer stretch, against the baseline learnt after \
+                         the calibration ({}): drift is flagged over {limit}",
+                        d.baseline_px.map_or("being learnt".to_owned(), fmt::px)
+                    ),
                 );
             }
             kv(
                 ui,
                 "Knock sensor",
-                if b.bumped { "felt a knock" } else { "quiet" }.to_owned(),
+                if b.bumped { "Felt a knock" } else { "Quiet" }.to_owned(),
                 Some(if b.bumped { Tone::Error } else { Tone::Ok }),
-                "Its accelerometer felt a knock since tracking started",
+                "Its accelerometer felt a knock since tracking started or the knock was cleared",
             );
         });
     });
-    ui.add_space(4.0);
+    ui.add_space(6.0);
 }
 
 fn frames(ui: &mut Ui, name: &str, b: &BoardHealth, r: &Rates, span: f64) {
@@ -350,12 +510,15 @@ fn frames(ui: &mut Ui, name: &str, b: &BoardHealth, r: &Rates, span: f64) {
         ui,
         "Received",
         if span > 0.5 {
-            format!("{:.0}/s", r.frames as f64 / span)
+            format!("{:.0} fps", r.frames as f64 / span)
         } else {
             "—".to_owned()
         },
         None,
-        &format!("{} frames since the start", fmt::count(b.frames)),
+        &format!(
+            "Frames per second; {} frames since the start",
+            fmt::count(b.frames)
+        ),
     );
     kv(
         ui,
@@ -413,25 +576,39 @@ fn frames(ui: &mut Ui, name: &str, b: &BoardHealth, r: &Rates, span: f64) {
 }
 
 fn pipeline(ui: &mut Ui, view: &View, history: &History) {
+    let full = history.full(view);
+    let span = history.span_s(view);
     widgets::card(
         ui,
         "Frame sets",
-        |_| {},
+        |ui| {
+            widgets::caption(
+                ui,
+                if full {
+                    format!("last {} s", WINDOW.as_secs())
+                } else if span > 0.0 {
+                    format!("last {span:.0} s, filling up")
+                } else {
+                    "no frame yet".to_owned()
+                },
+            );
+        },
         |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             let p = history.pipeline(view).unwrap_or_default();
-            let span = history.span_s();
             let sets = p.complete + p.incomplete;
             let kv = |ui: &mut Ui, key: &str, value: String, tone: Option<Tone>, tip: &str| {
                 widgets::kv(ui, "Frame sets", key, &value, tone, tip);
             };
-            widgets::caption(
-                ui,
-                format!(
-                    "One frame set per instant: every camera's frame of it. Last {:.0} s.",
-                    span.clamp(1.0, WINDOW.as_secs_f64())
-                ),
-            );
+            widgets::caption(ui, "A frame set is every camera's frame of one instant.");
+            if view.calib.solving {
+                widgets::text(
+                    ui,
+                    "A solve is running: it competes with tracking for the computer, so some \
+                     frame sets may close late or incomplete meanwhile.",
+                    TEXT_DIM,
+                );
+            }
             ui.add_space(4.0);
             kv(
                 ui,
@@ -444,7 +621,8 @@ fn pipeline(ui: &mut Ui, view: &View, history: &History) {
                 ui,
                 "Incomplete",
                 fmt::share(p.incomplete, sets),
-                (p.incomplete > 0).then_some(Tone::Warn),
+                (sets > 0 && p.incomplete as f64 / sets as f64 >= INCOMPLETE_FLAG)
+                    .then_some(Tone::Warn),
                 "Frame sets closed with a camera's frame missing",
             );
             kv(
@@ -466,7 +644,8 @@ fn pipeline(ui: &mut Ui, view: &View, history: &History) {
                 "From unknown boards",
                 fmt::count(p.unknown),
                 None,
-                "Frames from a board that has not said who it is yet: normal for a moment at the start",
+                "Frames from a board that has not said who it is yet: normal for a moment at \
+                 the start",
             );
             kv(
                 ui,
@@ -530,7 +709,7 @@ fn latency(ui: &mut Ui, view: &View, scratch: &mut Vec<i64>) {
                 widgets::stat(
                     ui,
                     w,
-                    "95th percentile",
+                    "95 %",
                     &fmt::ms(p95),
                     "",
                     None,
@@ -539,7 +718,7 @@ fn latency(ui: &mut Ui, view: &View, scratch: &mut Vec<i64>) {
                 widgets::stat(
                     ui,
                     w,
-                    "Slowest",
+                    "Max",
                     &fmt::ms(max),
                     "",
                     None,
@@ -614,7 +793,8 @@ fn latency(ui: &mut Ui, view: &View, scratch: &mut Vec<i64>) {
                 ..WidgetInfo::new(Role::Image)
             });
             let _ = response.on_hover_text(format!(
-                "How many frame sets took each latency, from {} to {}; the tallest bar holds {top}; dashed lines at the median and the 95th percentile",
+                "How many frame sets took each latency, from {} to {}; the tallest bar holds \
+                 {top}; dashed lines at the median and the 95th percentile",
                 fmt::ms(lo),
                 fmt::ms(max)
             ));

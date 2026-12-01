@@ -193,12 +193,12 @@ impl std::fmt::Display for SolveError {
             Self::TooFewFrames(n) => write!(f, "only {n} frames show the wand in two cameras"),
             Self::Unconnected(macs) => {
                 let one = macs.len() == 1;
-                f.write_str(if one { "camera " } else { "cameras " })?;
+                // Each camera named alone ("camera {mac}"), so a window can name it its own way.
                 for (i, m) in macs.iter().enumerate() {
                     if i > 0 {
                         f.write_str(", ")?;
                     }
-                    write!(f, "{m}")?;
+                    write!(f, "camera {m}")?;
                 }
                 write!(
                     f,

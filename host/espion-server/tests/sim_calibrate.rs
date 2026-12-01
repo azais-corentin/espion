@@ -307,6 +307,51 @@ fn the_wand_lying_on_the_floor_is_refused_as_refinement_data() {
 }
 
 #[test]
+fn the_wand_waved_again_after_the_calibration_gives_the_upkeep_its_places() {
+    // The viewer's simulation after a calibration: the wand lies on the floor, the only
+    // markers; at 1 s it is picked up and waved again (the viewer's "restart wand").
+    let mut cfg = sim::Config {
+        seed: SEED,
+        duration_s: 7.0,
+        ..sim::Config::default()
+    };
+    cfg.scene.markers.count = 0;
+    // Its session (40 s of waving, 2 s laying it down) ended before the run.
+    cfg.scene.wand = Some(WandConfig {
+        start_s: -50.0,
+        ..WandConfig::default()
+    });
+    let restart_k = 120;
+    let rig = Simulation::new(cfg.clone())
+        .expect("a valid scenario")
+        .truth(Vec::new())
+        .rig_at(0.0);
+    let mut events = Simulation::new(cfg)
+        .expect("a valid scenario")
+        .into_events();
+    let mut pipeline = Pipeline::new(Config::default(), rig.clone());
+    let mut upkeep = Upkeep::new(rig, UpkeepOptions::default());
+    let mut restarted = false;
+    let mut out = Vec::new();
+    let mut on_floor = None;
+    while let Some(e) = events.next() {
+        if !restarted && events.sim().next_k() >= restart_k {
+            on_floor = Some(upkeep.positions().0);
+            assert!(events.sim_mut().restart_wand(1.0));
+            restarted = true;
+        }
+        pipeline.receive(e.arrival_ns, e.source, &e.bytes, &mut out);
+        for f in out.drain(..) {
+            upkeep.frame(&pipeline, &f);
+        }
+    }
+    let (places, needed) = upkeep.positions();
+    eprintln!("places: {on_floor:?} on the floor, {places} of {needed} after 6 s of waving");
+    assert!(on_floor.is_some_and(|n| n < 10), "{on_floor:?}");
+    assert!(places >= needed, "{places} of {needed}");
+}
+
+#[test]
 fn the_floor_found_stays_found_when_the_wand_is_waved_again() {
     // The wand waved for 40 s, laid down and left still; at 46 s picked up and waved again.
     let mut cfg = sim::Config {

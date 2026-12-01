@@ -59,7 +59,12 @@ use crate::worker::{Mode, Source, View};
 
 /// The tracked markers of the espion rig: live from the boards, or from a recording.
 #[derive(Debug, Parser)]
-#[command(version, about)]
+#[command(
+    version,
+    about = "Live viewer of the espion rig: tracked markers in 3D, each camera's blobs, \
+             calibration and health",
+    long_about = None
+)]
 struct Args {
     /// The rig's calibration (TOML). Without it every board is uncalibrated: shown, but
     /// nothing is triangulated.
@@ -72,9 +77,9 @@ struct Args {
     /// board that answers on the link-local networks.
     #[arg(long, value_delimiter = ',', conflicts_with_all = ["replay", "sim"])]
     boards: Vec<SocketAddr>,
-    /// Run the simulated rig in this process and track its boards: the scenario's TOML
-    /// (`espion_sim::sim::Config`), or without one the default rig with a wand session
-    /// (without `--rig`) or free markers (with it).
+    /// Run the simulated rig in this process and track its boards: the scenario file (TOML,
+    /// as `espion-sim` takes it), or without one the default rig with a wand session
+    /// (without `--rig`) or moving markers (with it).
     #[arg(long, value_name = "SCENARIO", num_args = 0..=1, conflicts_with = "replay")]
     sim: Option<Option<PathBuf>>,
     /// Replay this recording instead of talking to the boards.
@@ -106,16 +111,21 @@ fn default_scenario(wand: bool) -> sim::Config {
     c
 }
 
+/// The log's filter without `RUST_LOG`: the viewer's own news, the graphics stack's errors only.
+const LOG_FILTER: &str =
+    "info,wgpu_core=error,wgpu_hal=error,naga=error,egui_system_font_provider=error,eframe=warn";
+
 fn main() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| LOG_FILTER.into()),
         )
         .init();
     let args = Args::parse();
     let rig = match &args.rig {
         Some(p) => Rig::load(p).map_err(|e| match e {
-            calib_file::Error::Io(e) => file_error("--rig", p, "cannot read", e),
+            calib_file::Error::Io(e) => file_error("--rig", p, "cannot open", e),
             e => file_error("--rig", p, "invalid", e),
         })?,
         None => Rig::default(),
@@ -126,7 +136,11 @@ fn main() -> Result<()> {
         .or_else(|| args.rig.clone())
         .unwrap_or_else(|| PathBuf::from("rig.toml"));
     let calibrated = !rig.cameras.is_empty();
-    let loaded = args.rig.clone();
+    // The file the pipeline's rig came from, as the window names it.
+    let rig_file = args
+        .rig
+        .as_ref()
+        .map(|p| std::path::absolute(p).unwrap_or_else(|_| p.clone()));
     let (source, mode) = source(args, calibrated)?;
     let shared = Arc::new(Mutex::new(View::new(mode, rig.clone())));
     let pipeline = Pipeline::new(Config::default(), rig);
@@ -142,17 +156,23 @@ fn main() -> Result<()> {
         options,
         Box::new(move |cc| {
             let (tx, rx) = mpsc::channel();
-            let worker = worker::spawn(source, pipeline, shared.clone(), rx, cc.egui_ctx.clone())?;
-            Ok(Box::new(app::App::new(
-                shared, tx, worker, rig_path, loaded,
-            )))
+            let worker = worker::spawn(
+                source,
+                pipeline,
+                rig_file,
+                shared.clone(),
+                rx,
+                cc.egui_ctx.clone(),
+            )?;
+            Ok(Box::new(app::App::new(shared, tx, worker, rig_path)))
         }),
     )
     .map_err(|e| anyhow!("{e}"))
 }
 
 /// A file option's error, naming the option and its file the same way for every option:
-/// `--replay x.esrec: cannot open (No such file or directory)`.
+/// `--replay x.esrec: cannot open (No such file or directory)`, `--rig x.toml: invalid (line
+/// 3, column 5: invalid string)`.
 fn file_error(
     option: &str,
     path: &Path,
@@ -162,10 +182,39 @@ fn file_error(
     let cause = cause.to_string();
     // The system's message without its code.
     let cause = match cause.rsplit_once(" (os error ") {
-        Some((message, code)) if code.ends_with(')') => message,
-        _ => &cause,
+        Some((message, code)) if code.ends_with(')') => message.to_owned(),
+        _ => brief_toml(&cause).unwrap_or(cause),
     };
     anyhow!("{option} {}: {what} ({cause})", path.display())
+}
+
+/// A TOML error's position and the first line of its message, without the excerpt of the
+/// file it shows below (`None` when `cause` is not one).
+fn brief_toml(cause: &str) -> Option<String> {
+    let mut lines = cause.lines();
+    let (_, at) = lines.next()?.split_once("TOML parse error at ")?;
+    // The excerpt ends with the line of the caret under the place; the message follows.
+    let message = lines
+        .skip_while(|l| !(l.trim_start().starts_with('|') && l.contains('^')))
+        .nth(1)
+        .map(str::trim)
+        .filter(|m| !m.is_empty());
+    Some(match message {
+        Some(m) => format!("{at}: {m}"),
+        None => at.to_owned(),
+    })
+}
+
+/// How reading a file failed, as [`file_error`] says it: "invalid" when its content is not
+/// what the option takes, "cannot open" when it is not there to read.
+fn read_failure(e: &io::Error) -> &'static str {
+    match e.kind() {
+        io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof => "invalid",
+        io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied | io::ErrorKind::IsADirectory => {
+            "cannot open"
+        }
+        _ => "cannot read",
+    }
 }
 
 /// The source the arguments ask for, and how the window names it.
@@ -173,27 +222,23 @@ fn source(args: Args, calibrated: bool) -> Result<(Source, Mode)> {
     if let Some(path) = args.replay {
         let file =
             File::open(&path).map_err(|e| file_error("--replay", &path, "cannot open", e))?;
-        let reader = Reader::new(file).map_err(|e| {
-            let what = match e.kind() {
-                io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof => "invalid",
-                _ => "cannot read",
-            };
-            file_error("--replay", &path, what, e)
-        })?;
+        let reader =
+            Reader::new(file).map_err(|e| file_error("--replay", &path, read_failure(&e), e))?;
         let duration_ns = stepper::duration_ns(&path)
-            .map_err(|e| file_error("--replay", &path, "cannot read", e))?;
+            .map_err(|e| file_error("--replay", &path, read_failure(&e), e))?;
         let truth = args
             .truth
             .map(|p| {
                 let f = File::open(&p).map_err(|e| file_error("--truth", &p, "cannot open", e))?;
                 read_truth(io::BufReader::new(f))
                     .map(Box::new)
-                    .map_err(|e| file_error("--truth", &p, "cannot read", e))
+                    .map_err(|e| file_error("--truth", &p, read_failure(&e), e))
             })
             .transpose()?;
         let mode = Mode::Replay {
             file: path.clone(),
             at_ns: 0,
+            frame_sets: 0,
             duration_ns,
             paused: args.paused,
             finished: false,
@@ -232,7 +277,7 @@ fn source(args: Args, calibrated: bool) -> Result<(Source, Mode)> {
         let cfg = match scenario {
             Some(p) => {
                 let text = fs::read_to_string(&p)
-                    .map_err(|e| file_error("--sim", &p, "cannot read", e))?;
+                    .map_err(|e| file_error("--sim", &p, read_failure(&e), e))?;
                 let cfg = sim::Config::from_toml(&text)
                     .map_err(|e| file_error("--sim", &p, "invalid", e))?;
                 cfg.check()
@@ -273,4 +318,19 @@ fn source(args: Args, calibrated: bool) -> Result<(Source, Mode)> {
         simulated: false,
     };
     Ok((Source::Live { boards, record }, mode))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_toml_error_is_told_in_one_line() {
+        let e = Rig::from_toml("version = 1\nb = [\n").expect_err("unclosed");
+        let e = file_error("--rig", Path::new("rig.toml"), "invalid", e);
+        assert_eq!(
+            e.to_string(),
+            "--rig rig.toml: invalid (line 2, column 6: unclosed array, expected `]`)"
+        );
+    }
 }

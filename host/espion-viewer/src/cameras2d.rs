@@ -1,9 +1,11 @@
 //! The cameras' panels, laid out to fill the space under the 3D view: each one a header (its
-//! badge, name, status, size) over its image: the blobs of its frame in the newest set with
-//! their board IDs (those masked as ambient light as grey crosses), the tracked markers
-//! reprojected through its calibration with a line to the blob each was triangulated from,
-//! and during a wand session the cells of the image the wand has covered. A double click (or
-//! its expand button) shows one camera alone; Escape goes back. A legend runs underneath.
+//! badge, name, status, MAC and size, the less important dropped first when narrow) over its
+//! image: the sensor's outline, the blobs of its frame in the newest set with their board IDs
+//! (those masked as ambient light as grey crosses), the tracked markers reprojected through
+//! its calibration with a line to the blob each was triangulated from, and during a wand
+//! session the cells of the image the wand has covered. Hovering a blob names it. A double
+//! click (or its expand button) shows one camera alone; Escape goes back. A legend runs
+//! underneath.
 
 use eframe::egui::{
     self, Align2, Pos2, Rect, Role, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, pos2, vec2,
@@ -18,7 +20,8 @@ use crate::{
     fmt,
     ident::{self, Ident},
     theme::{
-        self, AMBER, AMBIENT, CAPTION, COVERAGE, INK, SURFACE, TEXT, TEXT_DIM, TEXT_FAINT, Tone,
+        self, AMBER, AMBIENT, CAPTION, COVERAGE, INK, LINE, SURFACE, TEXT, TEXT_DIM, TEXT_FAINT,
+        Tone,
     },
     widgets::{self, Icon},
     worker::{Mode, View},
@@ -28,10 +31,80 @@ use crate::{
 const GAP: f32 = 8.0;
 /// A panel's header, points.
 const HEADER: f32 = 28.0;
-/// The legend's strip, points.
-const LEGEND: f32 = 26.0;
+/// One line of the legend, points.
+const LEGEND_ROW: f32 = 22.0;
+/// The margin around a camera's sensor inside its panel, points.
+const MARGIN: f32 = 8.0;
 /// Window size of a board without a calibration or a state yet.
 const DEFAULT_SIZE: (u16, u16) = (640, 400);
+/// How near the pointer must be to a blob to name it, points.
+const PICK: f32 = 9.0;
+
+/// The legend's items: each one's text (its glyph is drawn by [`glyph`]).
+const LEGEND_ITEMS: [&str; 3] = [
+    "Blob and its ID",
+    "Ambient light, ignored",
+    "Tracked marker seen from here, line to its blob",
+];
+
+/// The widest image aspect (width over height) among the cameras.
+fn aspect(view: &View, macs: &[Mac]) -> f32 {
+    macs.iter()
+        .map(|&m| {
+            let (w, h) = window(view, m);
+            f32::from(w) / f32::from(h.max(1))
+        })
+        .fold(0.0_f32, f32::max)
+        .max(0.5)
+}
+
+/// The legend's height in `width`, points.
+fn legend_height(ui: &Ui, view: &View, width: f32) -> f32 {
+    let mut rows = 1;
+    let mut x = 0.0;
+    let mut items: Vec<f32> = LEGEND_ITEMS
+        .iter()
+        .map(|t| {
+            ui.painter()
+                .layout_no_wrap((*t).to_owned(), theme::body(CAPTION), TEXT_DIM)
+                .size()
+                .x
+                + 34.0
+        })
+        .collect();
+    if view.calib.session {
+        items.push(170.0);
+    }
+    for w in items {
+        if x > 0.0 && x + w > width {
+            rows += 1;
+            x = 0.0;
+        }
+        x += w;
+    }
+    rows as f32 * LEGEND_ROW + 4.0
+}
+
+/// The height the cameras fill in `width` when they may take up to `max_h`.
+pub fn wanted_height(
+    ui: &Ui,
+    view: &View,
+    ident: &Ident,
+    s: &UiState,
+    width: f32,
+    max_h: f32,
+) -> f32 {
+    let macs = ident.macs();
+    if macs.is_empty() || s.focus.is_some_and(|m| macs.contains(&m)) {
+        return max_h;
+    }
+    let legend = legend_height(ui, view, width);
+    let a = aspect(view, macs);
+    let (cols, w) = layout(vec2(width, max_h - legend), macs.len(), a);
+    let rows = macs.len().div_ceil(cols);
+    let h = (w - 2.0 * MARGIN) / a + 2.0 * MARGIN + HEADER;
+    (rows as f32 * h + (rows - 1) as f32 * GAP + legend + 4.0).min(max_h)
+}
 
 pub fn show(ui: &mut Ui, view: &View, ident: &Ident, s: &mut UiState) {
     let area = ui.max_rect();
@@ -40,21 +113,15 @@ pub fn show(ui: &mut Ui, view: &View, ident: &Ident, s: &mut UiState) {
         no_camera(ui, view, area);
         return;
     }
-    let grid = Rect::from_min_max(area.min, pos2(area.right(), area.bottom() - LEGEND));
+    let legend_h = legend_height(ui, view, area.width());
+    let grid = Rect::from_min_max(area.min, pos2(area.right(), area.bottom() - legend_h));
     if let Some(m) = s.focus.filter(|m| macs.contains(m)) {
         tile(ui, view, ident, s, m, grid, true);
     } else {
         s.focus = None;
-        let aspect = macs
-            .iter()
-            .map(|&m| {
-                let (w, h) = window(view, m);
-                f32::from(w) / f32::from(h.max(1))
-            })
-            .fold(0.0_f32, f32::max)
-            .max(0.5);
-        let (cols, w) = layout(grid.size(), macs.len(), aspect);
-        let h = w / aspect + HEADER;
+        let a = aspect(view, &macs);
+        let (cols, w) = layout(grid.size(), macs.len(), a);
+        let h = (w - 2.0 * MARGIN) / a + 2.0 * MARGIN + HEADER;
         let rows = macs.len().div_ceil(cols);
         let used = vec2(
             cols as f32 * w + (cols - 1) as f32 * GAP,
@@ -74,24 +141,26 @@ pub fn show(ui: &mut Ui, view: &View, ident: &Ident, s: &mut UiState) {
         ui,
         view,
         s,
-        Rect::from_min_max(pos2(area.left(), area.bottom() - LEGEND), area.max),
+        Rect::from_min_max(pos2(area.left(), area.bottom() - legend_h), area.max),
     );
 }
 
 /// The columns and panel width that make `n` panels of `aspect` (image width over height,
-/// under a header) largest in `size`.
+/// in a margin, under a header) largest in `size`.
 fn layout(size: Vec2, n: usize, aspect: f32) -> (usize, f32) {
     let mut best = (1, 0.0_f32);
     for cols in 1..=n {
         let rows = n.div_ceil(cols);
         let by_w = (size.x - (cols - 1) as f32 * GAP) / cols as f32;
-        let by_h = ((size.y - (rows - 1) as f32 * GAP) / rows as f32 - HEADER) * aspect;
+        let by_h = ((size.y - (rows - 1) as f32 * GAP) / rows as f32 - HEADER - 2.0 * MARGIN)
+            * aspect
+            + 2.0 * MARGIN;
         let w = by_w.min(by_h);
         if w > best.1 {
             best = (cols, w);
         }
     }
-    (best.0, best.1.max(60.0))
+    (best.0, best.1.max(80.0))
 }
 
 /// The window's size of the camera: its calibration's, else its state's.
@@ -109,7 +178,7 @@ fn window(view: &View, mac: Mac) -> (u16, u16) {
 fn no_camera(ui: &mut Ui, view: &View, area: Rect) {
     let p = ui.painter();
     p.rect_filled(area, 10.0, SURFACE);
-    let c = area.center() - vec2(0.0, 30.0);
+    let c = area.center() - vec2(0.0, 40.0);
     let (title, lines): (&str, &[&str]) = match view.mode {
         Mode::Replay { .. } => (
             "Waiting for the recording's cameras",
@@ -123,24 +192,144 @@ fn no_camera(ui: &mut Ui, view: &View, area: Rect) {
             &[
                 "Check that each camera is powered and its network cable is in.",
                 "This computer must be on the cameras' network.",
-                "To name them yourself, start with --boards and their addresses.",
+                "If they still do not show, start the viewer with their addresses:",
             ],
         ),
     };
     p.text(c, Align2::CENTER_BOTTOM, title, theme::semibold(15.0), TEXT);
-    for (i, l) in lines.iter().enumerate() {
+    let mut y = c.y + 10.0;
+    for l in lines {
         p.text(
-            c + vec2(0.0, 10.0 + i as f32 * 20.0),
+            pos2(c.x, y),
             Align2::CENTER_TOP,
             *l,
             theme::body(13.0),
             TEXT_DIM,
         );
+        y += 20.0;
+    }
+    if matches!(
+        view.mode,
+        Mode::Live {
+            simulated: false,
+            ..
+        }
+    ) {
+        let cmd = "espion-viewer --boards '[fe80::…%eth0]:5009,[fe80::…%eth0]:5009'";
+        let r = Rect::from_center_size(pos2(c.x, y + 16.0), vec2(area.width().min(520.0), 24.0));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(r), |ui| {
+            ui.vertical_centered(|ui| {
+                ui.add(
+                    egui::Label::new(egui::RichText::new(cmd).font(theme::mono(12.0)).color(TEXT))
+                        .selectable(true),
+                )
+                .on_hover_text("Select and copy it, with your cameras' addresses");
+            });
+        });
     }
     let r = ui.interact(area, ui.scope_id().with("no camera"), Sense::hover());
     r.widget_info(|| {
         WidgetInfo::labeled(Role::Label, true, format!("{title}. {}", lines.join(" ")))
     });
+}
+
+/// The header's pieces, dropped right to left when the panel is narrow.
+fn header(
+    ui: &Ui,
+    head: Rect,
+    ident: &Ident,
+    mac: Mac,
+    status: &ident::CamStatus,
+    size_text: &str,
+) {
+    let p = ui.painter();
+    let name = ident.name(mac);
+    let colour = ident.colour(mac);
+    p.rect_filled(
+        head,
+        egui::CornerRadius {
+            nw: 8,
+            ne: 8,
+            sw: 0,
+            se: 0,
+        },
+        SURFACE,
+    );
+    widgets::paint_badge(
+        p,
+        Rect::from_min_size(head.left_center() + vec2(8.0, -9.0), vec2(20.0, 18.0)),
+        ident.number(mac),
+        colour,
+    );
+    // Room between the badge and the expand button.
+    let left = head.left() + 34.0;
+    let right = head.right() - 32.0;
+    let room = right - left;
+    let font = theme::medium(13.0);
+    let name_g = p.layout_no_wrap(name, font, TEXT);
+    let pill_g = p.layout_no_wrap(
+        status.label.to_owned(),
+        theme::medium(CAPTION),
+        status.tone.colour(),
+    );
+    let mac_g = p.layout_no_wrap(fmt::short_mac(mac), theme::mono(11.0), TEXT_FAINT);
+    let size_g = p.layout_no_wrap(size_text.to_owned(), theme::body(CAPTION), TEXT_FAINT);
+    let show_status = status.tone != Tone::Ok;
+    // A bare dot says only "look here": kept for warnings and errors.
+    let dot_ok = matches!(status.tone, Tone::Warn | Tone::Error);
+    let pill_w = pill_g.size().x + 22.0;
+    let dot_w = 12.0;
+    let mut used = name_g.size().x;
+    let fits = |used: f32, more: f32| used + 8.0 + more <= room;
+    let mut with_pill = false;
+    let mut with_dot = false;
+    if show_status {
+        if fits(used, pill_w) {
+            with_pill = true;
+            used += 8.0 + pill_w;
+        } else if dot_ok && fits(used, dot_w) {
+            with_dot = true;
+            used += 8.0 + dot_w;
+        }
+    }
+    let with_size = fits(used, size_g.size().x);
+    if with_size {
+        used += 8.0 + size_g.size().x;
+    }
+    let with_mac = fits(used, mac_g.size().x);
+    let cy = head.center().y;
+    if name_g.size().x <= room {
+        let nw = name_g.size().x;
+        p.galley(pos2(left, cy - name_g.size().y / 2.0), name_g, TEXT);
+        if with_mac {
+            p.galley(
+                pos2(left + nw + 8.0, cy - mac_g.size().y / 2.0 + 0.5),
+                mac_g,
+                TEXT_FAINT,
+            );
+        }
+    } else if dot_ok {
+        with_dot = true;
+    }
+    let mut x = right;
+    if with_size {
+        x -= size_g.size().x;
+        p.galley(pos2(x, cy - size_g.size().y / 2.0), size_g, TEXT_FAINT);
+        x -= 8.0;
+    }
+    let c = status.tone.colour();
+    if with_pill {
+        let pill = Rect::from_min_size(pos2(x - pill_w, cy - 10.0), vec2(pill_w, 20.0));
+        p.rect_filled(pill, 10.0, theme::alpha(c, 0.14));
+        p.circle_filled(pos2(pill.left() + 9.0, pill.center().y), 3.0, c);
+        p.galley(
+            pos2(pill.left() + 16.0, pill.center().y - pill_g.size().y / 2.0),
+            pill_g,
+            c,
+        );
+    } else if with_dot {
+        p.circle_filled(pos2(x - 5.0, cy), 4.5, c);
+    }
 }
 
 #[expect(clippy::too_many_lines, reason = "one panel, drawn top to bottom")]
@@ -162,86 +351,39 @@ fn tile(
         .and_then(|a| view.links.iter().find(|(l, _)| *l == a))
         .map(|(_, s)| s);
     let camera = i.and_then(|i| view.cameras.get(i)).and_then(Option::as_ref);
-    let status = ident::status(b, link, view.calib.drift(mac), camera.is_some(), None);
+    let status = ident::status(
+        b,
+        link,
+        view.calib.drift(mac),
+        camera.is_some(),
+        None,
+        view.calib.drift_limit_px,
+    );
     let (w, h) = window(view, mac);
 
-    // The header.
     let head = Rect::from_min_size(rect.min, vec2(rect.width(), HEADER));
     let image = Rect::from_min_max(pos2(rect.left(), head.bottom()), rect.max);
-    let p = ui.painter();
-    p.rect_filled(
-        head,
-        egui::CornerRadius {
-            nw: 8,
-            ne: 8,
-            sw: 0,
-            se: 0,
-        },
-        SURFACE,
-    );
-    widgets::paint_badge(
-        p,
-        Rect::from_min_size(head.left_center() + vec2(8.0, -9.0), vec2(20.0, 18.0)),
-        ident.number(mac),
-        colour,
-    );
-    let title = p.text(
-        head.left_center() + vec2(34.0, 0.0),
-        Align2::LEFT_CENTER,
-        &name,
-        theme::medium(13.0),
-        TEXT,
-    );
-    let mut right = head.right() - 4.0;
+    header(ui, head, ident, mac, &status, &format!("{w}×{h}"));
+
     // Expand or collapse.
-    let button = Rect::from_min_size(pos2(right - 24.0, head.top() + 2.0), vec2(24.0, 24.0));
-    right -= 28.0;
-    let size_text = format!("{w}×{h}");
-    let size_r = p.text(
-        pos2(right, head.center().y),
-        Align2::RIGHT_CENTER,
-        &size_text,
-        theme::body(CAPTION),
-        TEXT_FAINT,
+    let button = Rect::from_min_size(
+        pos2(head.right() - 28.0, head.top() + 2.0),
+        vec2(24.0, 24.0),
     );
-    right = size_r.left() - 8.0;
-    let room_for_mac = right - title.right() > 150.0;
-    if status.tone != Tone::Ok {
-        let colour = status.tone.colour();
-        let g = p.layout_no_wrap(status.label.to_owned(), theme::medium(CAPTION), colour);
-        let pill = Rect::from_min_size(
-            pos2(right - g.size().x - 20.0, head.center().y - 10.0),
-            vec2(g.size().x + 20.0, 20.0),
-        );
-        if pill.left() > title.right() + 6.0 {
-            p.rect_filled(pill, 10.0, theme::alpha(colour, 0.14));
-            p.circle_filled(pos2(pill.left() + 8.0, pill.center().y), 3.0, colour);
-            p.galley(
-                pos2(pill.left() + 14.0, pill.center().y - g.size().y / 2.0),
-                g,
-                colour,
-            );
-            right = pill.left() - 8.0;
-        }
-    }
-    if room_for_mac && right - title.right() > 70.0 {
-        p.text(
-            title.right_center() + vec2(8.0, 0.5),
-            Align2::LEFT_CENTER,
-            fmt::short_mac(mac),
-            theme::mono(11.0),
-            TEXT_FAINT,
-        );
-    }
     let toggle = ui.interact(button, ui.scope_id().with(("expand", mac)), Sense::click());
     let label_text = if focused {
         "Back to all cameras (Escape)".to_owned()
     } else {
-        format!("Show {name} alone")
+        format!("Show {name} alone (or double-click its image)")
     };
     toggle.widget_info(|| WidgetInfo::labeled(Role::Button, true, &label_text));
-    if toggle.hovered() {
+    widgets::settle(ui, &toggle);
+    let p = ui.painter();
+    if toggle.hovered() || widgets::focused(ui, &toggle) {
         p.rect_filled(button, 6.0, theme::RAISED);
+    }
+    if widgets::focused(ui, &toggle) {
+        p.rect_stroke(button, 6.0, Stroke::new(2.0, AMBER), StrokeKind::Outside);
     }
     widgets::paint_icon(
         p,
@@ -258,9 +400,10 @@ fn tile(
         .on_hover_text(label_text)
         .on_hover_cursor(egui::CursorIcon::PointingHand);
 
-    // The image.
-    let scale = (image.width() / f32::from(w.max(1))).min(image.height() / f32::from(h.max(1)));
-    let pic = Rect::from_center_size(image.center(), vec2(f32::from(w), f32::from(h)) * scale);
+    // The image: the sensor in a margin.
+    let inside = image.shrink(MARGIN);
+    let scale = (inside.width() / f32::from(w.max(1))).min(inside.height() / f32::from(h.max(1)));
+    let pic = Rect::from_center_size(inside.center(), vec2(f32::from(w), f32::from(h)) * scale);
     let p = ui.painter_at(image);
     p.rect_filled(
         image,
@@ -272,6 +415,7 @@ fn tile(
         },
         INK,
     );
+    p.rect_stroke(pic, 0.0, Stroke::new(1.0, LINE), StrokeKind::Outside);
     let response = ui.interact(image, ui.scope_id().with(("camera", mac)), Sense::click());
     let coverage = view
         .calib
@@ -307,6 +451,16 @@ fn tile(
     let mut ambient = 0;
     let mut reprojected = 0;
     let mut placed: Vec<Pos2> = Vec::new();
+    let pointer = response.hover_pos();
+    let mut near: Option<(f32, String)> = None;
+    let mut consider = |c: Pos2, text: String| {
+        if let Some(ptr) = pointer {
+            let d = c.distance(ptr);
+            if d < PICK && near.as_ref().is_none_or(|(best, _)| d < *best) {
+                near = Some((d, text));
+            }
+        }
+    };
     match frame {
         None => {
             p.text(
@@ -331,23 +485,20 @@ fn tile(
                     let cross = Stroke::new(1.0, AMBIENT);
                     p.line_segment([c - Vec2::splat(arm), c + Vec2::splat(arm)], cross);
                     p.line_segment([c + vec2(-arm, arm), c + vec2(arm, -arm)], cross);
-                    label(
-                        ui,
-                        c,
-                        ("blob", mac, j),
-                        format!(
-                            "{name} blob {} (ID {}): ambient, x {x:.2} y {y:.2} px",
-                            j + 1,
-                            blob.id
-                        ),
+                    let text = format!(
+                        "{name} blob {} (ID {}): ambient light, ignored; x {x:.1}, y {y:.1} px",
+                        j + 1,
+                        blob.id
                     );
+                    consider(c, text.clone());
+                    label(ui, c, ("blob", mac, j), text);
                     ambient += 1;
                     continue;
                 }
                 let r = ((2.0 * f64::from(blob.width) / sub) as f32 * scale).max(3.0);
                 p.circle_stroke(c, r, Stroke::new(1.2, colour));
                 let text_at = c + vec2(r + 2.0, -2.0);
-                if image.shrink(4.0).contains(text_at) && free(&mut placed, text_at) {
+                if image.shrink(2.0).contains(text_at) && free(&mut placed, text_at) {
                     p.text(
                         text_at,
                         Align2::LEFT_BOTTOM,
@@ -356,16 +507,14 @@ fn tile(
                         theme::alpha(colour, 0.85),
                     );
                 }
-                label(
-                    ui,
-                    c,
-                    ("blob", mac, j),
-                    format!(
-                        "{name} blob {} (ID {}): x {x:.2} y {y:.2} px",
-                        j + 1,
-                        blob.id
-                    ),
+                let text = format!(
+                    "{name} blob {} (ID {}): x {x:.1}, y {y:.1} px, {:.1} px wide",
+                    j + 1,
+                    blob.id,
+                    f64::from(blob.width) / sub
                 );
+                consider(c, text.clone());
+                label(ui, c, ("blob", mac, j), text);
                 blobs += 1;
             }
             if let (Some(cam), Some(i)) = (camera, i) {
@@ -395,28 +544,32 @@ fn tile(
                         p.line_segment([c, at(x, y)], Stroke::new(1.0, AMBER));
                         (x - q.x).hypot(y - q.y)
                     });
-                    label(
-                        ui,
-                        c,
-                        ("reprojection", mac, m.id),
-                        format!(
-                            "{name} marker {}: reprojected x {:.2} y {:.2} px, {}",
-                            m.id,
-                            q.x,
-                            q.y,
-                            residual
-                                .map_or("no blob".to_owned(), |r| format!("residual {r:.3} px"))
-                        ),
+                    let text = format!(
+                        "{name}: marker #{} seen here at x {:.1}, y {:.1} px, {}",
+                        m.id,
+                        q.x,
+                        q.y,
+                        residual.map_or("no blob".to_owned(), |r| format!(
+                            "{} from its blob",
+                            fmt::px(r)
+                        ))
                     );
+                    consider(c, text.clone());
+                    label(ui, c, ("reprojection", mac, m.id), text);
                     reprojected += 1;
                 }
             }
         }
     }
+    let plural =
+        |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
     let summary = format!(
-        "{}, {w}×{h}, {}: {blobs} blobs, {ambient} ambient, {reprojected} markers reprojected{}",
+        "{}, {w}×{h}, {}: {}, {} ambient, {} reprojected{}",
         ident.long_name(mac),
         status.label,
+        plural(blobs, "blob", "blobs"),
+        ambient,
+        plural(reprojected, "marker", "markers"),
         coverage.map_or(String::new(), |c| format!(
             ", wand coverage {} of {} cells",
             c.cells.iter().filter(|&&n| n > 0).count(),
@@ -429,16 +582,9 @@ fn tile(
         ..WidgetInfo::new(Role::Image)
     });
     let double = response.double_clicked();
-    let _ = response.on_hover_text(format!(
-        "{}\n{}\nDouble-click to {}",
-        ident.long_name(mac),
-        status.detail,
-        if focused {
-            "go back to all cameras"
-        } else {
-            "show it alone"
-        }
-    ));
+    if let Some((_, text)) = near {
+        let _ = response.on_hover_text_at_pointer(text);
+    }
     if toggled || double {
         s.focus = if focused { None } else { Some(mac) };
     }
@@ -455,19 +601,28 @@ fn free(placed: &mut Vec<Pos2>, at: Pos2) -> bool {
     clear
 }
 
-/// The wand's coverage over the image: each cell the wand visited tinted, more for more
-/// markers seen there (saturating at 20).
+/// The wand's coverage over the image: the grid's cells faintly outlined, each cell the wand
+/// visited filled, more for more markers seen there (saturating at 20).
 fn heat_map(painter: &egui::Painter, rect: Rect, c: &CoverageView) {
     let (cw, ch) = (
         rect.width() / c.cols.max(1) as f32,
         rect.height() / c.rows.max(1) as f32,
     );
+    let grid = Stroke::new(1.0, theme::alpha(COVERAGE, 0.12));
+    for col in 1..c.cols {
+        let x = rect.left() + col as f32 * cw;
+        painter.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], grid);
+    }
+    for row in 1..c.rows {
+        let y = rect.top() + row as f32 * ch;
+        painter.line_segment([pos2(rect.left(), y), pos2(rect.right(), y)], grid);
+    }
     for (i, &n) in c.cells.iter().enumerate() {
         if n == 0 {
             continue;
         }
         let (col, row) = (i % c.cols, i / c.cols);
-        let a = 0.06 + 0.16 * (n.min(20) as f32 / 20.0);
+        let a = 0.16 + 0.30 * (n.min(20) as f32 / 20.0);
         painter.rect_filled(
             Rect::from_min_size(
                 pos2(rect.left() + col as f32 * cw, rect.top() + row as f32 * ch),
@@ -479,66 +634,68 @@ fn heat_map(painter: &egui::Painter, rect: Rect, c: &CoverageView) {
     }
 }
 
-/// What the marks in the panels mean, with the coverage's switch during a wand session.
-fn legend(ui: &mut Ui, view: &View, s: &mut UiState, strip: Rect) {
-    let mut x = strip.left() + 4.0;
-    let y = strip.center().y + 2.0;
-    let item = |ui: &mut Ui, x: &mut f32, glyph: &dyn Fn(&egui::Painter, Pos2), text: &str| {
-        let p = ui.painter();
-        glyph(p, pos2(*x + 6.0, y));
-        let r = p.text(
-            pos2(*x + 16.0, y),
-            Align2::LEFT_CENTER,
-            text,
-            theme::body(CAPTION),
-            TEXT_DIM,
-        );
-        *x = r.right() + 18.0;
-    };
-    item(
-        ui,
-        &mut x,
-        &|p, c| {
+/// An item's mark in the legend.
+fn glyph(p: &egui::Painter, i: usize, c: Pos2) {
+    match i {
+        0 => {
             p.circle_stroke(c, 4.0, Stroke::new(1.2, theme::CAMERA_COLOURS[0]));
-        },
-        "Blob and its ID",
-    );
-    item(
-        ui,
-        &mut x,
-        &|p, c| {
+        }
+        1 => {
             let s = Stroke::new(1.0, AMBIENT);
             p.line_segment([c - Vec2::splat(3.5), c + Vec2::splat(3.5)], s);
             p.line_segment([c + vec2(-3.5, 3.5), c + vec2(3.5, -3.5)], s);
-        },
-        "Ambient light, ignored",
-    );
-    item(
-        ui,
-        &mut x,
-        &|p, c| {
+        }
+        _ => {
             let s = Stroke::new(1.5, AMBER);
             p.line_segment([c - Vec2::X * 4.5, c + Vec2::X * 4.5], s);
             p.line_segment([c - Vec2::Y * 4.5, c + Vec2::Y * 4.5], s);
-        },
-        "Tracked marker seen from here, line to its blob",
-    );
+        }
+    }
+}
+
+/// What the marks in the panels mean, wrapping onto more lines when narrow, with the
+/// coverage's switch during a wand session.
+fn legend(ui: &mut Ui, view: &View, s: &mut UiState, strip: Rect) {
+    let mut x = strip.left() + 4.0;
+    let mut y = strip.top() + 4.0 + LEGEND_ROW / 2.0;
+    for (i, text) in LEGEND_ITEMS.iter().enumerate() {
+        let g = ui
+            .painter()
+            .layout_no_wrap((*text).to_owned(), theme::body(CAPTION), TEXT_DIM);
+        let w = g.size().x + 34.0;
+        if x > strip.left() + 4.0 && x + w > strip.right() {
+            x = strip.left() + 4.0;
+            y += LEGEND_ROW;
+        }
+        let p = ui.painter();
+        glyph(p, i, pos2(x + 6.0, y));
+        p.galley(pos2(x + 16.0, y - g.size().y / 2.0), g, TEXT_DIM);
+        x += w;
+    }
     let r = ui.interact(strip, ui.scope_id().with("cam legend"), Sense::hover());
     r.widget_info(|| {
         WidgetInfo::labeled(
             Role::Label,
             true,
-            "Camera legend: circle, a blob and its ID; grey cross, ambient light, ignored; amber cross, a tracked marker seen from the camera, with a line to its blob",
+            "Camera legend: circle, a blob and its ID; grey cross, ambient light, ignored; \
+             amber cross, a tracked marker seen from the camera, with a line to its blob",
         )
     });
     if view.calib.session {
-        let rest = Rect::from_min_max(pos2(x, strip.top()), strip.max);
+        if x + 170.0 > strip.right() {
+            x = strip.left() + 4.0;
+            y += LEGEND_ROW;
+        }
+        let rest = Rect::from_min_size(pos2(x, y - LEGEND_ROW / 2.0), vec2(170.0, LEGEND_ROW));
         ui.scope_builder(egui::UiBuilder::new().max_rect(rest), |ui| {
             ui.horizontal_centered(|ui| {
                 let (g, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
                 ui.painter()
-                    .rect_filled(g, 2.0, theme::alpha(COVERAGE, 0.5));
-                widgets::toggle(ui, &mut s.layers.coverage, "Wand coverage");
+                    .rect_filled(g, 2.0, theme::alpha(COVERAGE, 0.6));
+                widgets::toggle(ui, &mut s.layers.coverage, "Wand coverage").on_hover_text(
+                    "Where each camera has seen the wand: filled cells, brighter for more \
+                     sightings. Each camera needs enough of its image covered.",
+                );
             });
         });
     }

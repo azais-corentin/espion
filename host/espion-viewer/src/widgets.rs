@@ -23,7 +23,11 @@ pub enum Icon {
     StepForward,
     StepBack,
     Restart,
+    /// Back to the start: a bar and a triangle pointing at it.
+    ToStart,
     Loop,
+    /// A list: the activity log.
+    List,
     Recenter,
     PanelLeft,
     PanelRight,
@@ -74,6 +78,21 @@ pub fn paint_icon(p: &egui::Painter, rect: Rect, icon: Icon, colour: Color32) {
                 1.0,
                 colour,
             );
+        }
+        Icon::ToStart => {
+            p.rect_filled(
+                Rect::from_min_max(at(-0.72, -0.55), at(-0.54, 0.55)),
+                1.0,
+                colour,
+            );
+            poly(vec![at(0.05, -0.55), at(-0.5, 0.0), at(0.05, 0.55)]);
+            poly(vec![at(0.65, -0.55), at(0.1, 0.0), at(0.65, 0.55)]);
+        }
+        Icon::List => {
+            for y in [-0.45, 0.0, 0.45] {
+                p.circle_filled(at(-0.6, y), s * 0.09, colour);
+                line(vec![at(-0.35, y), at(0.65, y)]);
+            }
         }
         Icon::Restart | Icon::Loop => {
             let (start, end) = if icon == Icon::Restart {
@@ -169,14 +188,34 @@ pub fn paint_icon(p: &egui::Painter, rect: Rect, icon: Icon, colour: Color32) {
     }
 }
 
+/// Whether `r` holds the keyboard focus. Unlike `Response::has_focus`, this does not also
+/// need the window to have the system's focus, so the ring stays visible while another
+/// window (a terminal, a screenshot tool) is in front.
+pub fn focused(ui: &Ui, r: &Response) -> bool {
+    ui.memory(|m| m.has_focus(r.id))
+}
+
+/// Keyboard focus is scrolled into view and ringed; a pointer click does not leave the ring
+/// behind (the focus goes back).
 fn focus_ring(ui: &Ui, r: &Response, radius: f32) {
-    if r.has_focus() {
+    settle(ui, r);
+    if focused(ui, r) {
         ui.painter().rect_stroke(
             r.rect.expand(2.0),
             radius + 2.0,
-            Stroke::new(1.5, AMBER),
+            Stroke::new(2.0, AMBER),
             StrokeKind::Outside,
         );
+    }
+}
+
+/// See [`focus_ring`].
+pub fn settle(ui: &Ui, r: &Response) {
+    if r.gained_focus() {
+        r.scroll_to_me(None);
+    }
+    if r.clicked() && ui.input(|i| i.pointer.any_released()) {
+        r.surrender_focus();
     }
 }
 
@@ -198,7 +237,7 @@ pub fn icon_button(ui: &mut Ui, icon: Icon, label: &str, enabled: bool, on: bool
     });
     if ui.is_rect_visible(rect) {
         let p = ui.painter();
-        let hot = enabled && (r.hovered() || r.has_focus());
+        let hot = enabled && (r.hovered() || focused(ui, &r));
         let fill = if on {
             alpha(AMBER, 0.16)
         } else if r.is_pointer_button_down_on() && enabled {
@@ -258,7 +297,7 @@ pub fn button(ui: &mut Ui, text: &str, icon: Option<Icon>, kind: Kind, enabled: 
     r.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, text));
     if ui.is_rect_visible(rect) {
         let p = ui.painter();
-        let hot = enabled && (r.hovered() || r.has_focus());
+        let hot = enabled && (r.hovered() || focused(ui, &r));
         let down = enabled && r.is_pointer_button_down_on();
         let (fill, stroke, fg) = match kind {
             Kind::Primary => (
@@ -324,21 +363,41 @@ pub fn button(ui: &mut Ui, text: &str, icon: Option<Icon>, kind: Kind, enabled: 
 
 /// A rounded tag in a tone: a status.
 pub fn pill(ui: &mut Ui, text: &str, tone: Tone) -> Response {
+    pill_with(ui, text, tone, false)
+}
+
+/// A pill that is also a button (`clickable`): focusable, ringed when focused.
+pub fn pill_with(ui: &mut Ui, text: &str, tone: Tone, clickable: bool) -> Response {
     let font = theme::medium(CAPTION);
     let colour = tone.colour();
     let galley = ui.painter().layout_no_wrap(text.to_owned(), font, colour);
     let size = vec2(galley.size().x + 22.0, 20.0);
-    let (rect, r) = ui.allocate_exact_size(size, Sense::hover());
-    r.widget_info(|| WidgetInfo::labeled(Role::Label, true, text));
+    let sense = if clickable {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, r) = ui.allocate_exact_size(size, sense);
+    r.widget_info(|| {
+        WidgetInfo::labeled(
+            if clickable { Role::Button } else { Role::Label },
+            true,
+            text,
+        )
+    });
     if ui.is_rect_visible(rect) {
         let p = ui.painter();
-        p.rect_filled(rect, 10.0, alpha(colour, 0.14));
+        let hot = clickable && r.hovered();
+        p.rect_filled(rect, 10.0, alpha(colour, if hot { 0.24 } else { 0.14 }));
         p.circle_filled(pos2(rect.left() + 9.0, rect.center().y), 3.0, colour);
         p.galley(
             pos2(rect.left() + 16.0, rect.center().y - galley.size().y / 2.0),
             galley,
             colour,
         );
+        if clickable {
+            focus_ring(ui, &r, 10.0);
+        }
     }
     r
 }
@@ -347,7 +406,7 @@ pub fn pill(ui: &mut Ui, text: &str, tone: Tone) -> Response {
 pub fn paint_badge(p: &egui::Painter, rect: Rect, number: usize, colour: Color32) {
     p.rect_filled(rect, 4.0, colour);
     p.text(
-        rect.center() + vec2(0.0, 0.5),
+        rect.center() - vec2(0.0, rect.height() * 0.06),
         Align2::CENTER_CENTER,
         number.to_string(),
         theme::semibold(rect.height() * 0.68),
@@ -449,6 +508,7 @@ pub fn disclosure(
         open = !open;
         ui.data_mut(|d| d.insert_persisted(id, open));
     }
+    focus_ring(ui, &r, 6.0);
     let _ = r.on_hover_cursor(CursorIcon::PointingHand);
     if open {
         body(ui);
@@ -544,7 +604,11 @@ pub fn stat(
             rect.left_bottom() + vec2(10.0, -6.0),
             Align2::LEFT_BOTTOM,
             value,
-            theme::semibold(METRIC - 2.0),
+            theme::semibold(if width < 100.0 {
+                METRIC - 5.0
+            } else {
+                METRIC - 2.0
+            }),
             colour,
         );
         if !unit.is_empty() {
@@ -592,14 +656,15 @@ pub fn toggle(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
             galley,
             TEXT,
         );
-        if r.has_focus() {
+        if focused(ui, &r) {
             p.rect_stroke(
                 track.expand(2.0),
                 10.0,
-                Stroke::new(1.5, AMBER),
+                Stroke::new(2.0, AMBER),
                 StrokeKind::Outside,
             );
         }
+        settle(ui, &r);
     }
     r.on_hover_cursor(CursorIcon::PointingHand)
 }
@@ -650,6 +715,10 @@ pub fn segmented<T: Copy + PartialEq>(
         if r.clicked() {
             picked = Some(*value);
         }
+        if focused(ui, &r) {
+            p.rect_stroke(rect, 4.0, Stroke::new(2.0, AMBER), StrokeKind::Outside);
+        }
+        settle(ui, &r);
         let _ = r.on_hover_cursor(CursorIcon::PointingHand);
     }
     picked
@@ -705,7 +774,16 @@ pub fn scrubber(
     } else {
         None
     };
-    let _ = r.on_hover_cursor(CursorIcon::PointingHand);
+    if focused(ui, &r) {
+        p.rect_stroke(rect, 6.0, Stroke::new(2.0, AMBER), StrokeKind::Outside);
+    }
+    settle(ui, &r);
+    let r = r.on_hover_cursor(CursorIcon::PointingHand);
+    if preview.is_none()
+        && let Some(h) = r.hover_pos()
+    {
+        let _ = r.on_hover_text_at_pointer(format!("Go to {}", crate::fmt::clock(to_ns(h.x))));
+    }
     (seek, preview)
 }
 

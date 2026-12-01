@@ -16,6 +16,7 @@ use nalgebra::{Point2, Point3, Vector3};
 use crate::{
     a11y::label,
     app::Layers,
+    fmt,
     ident::{self, Ident},
     orbit::Orbit,
     theme::{
@@ -115,6 +116,8 @@ pub fn show(
         }
     };
     let pointer = response.hover_pos();
+    // Where marks and texts went, so marker IDs keep clear of them.
+    let mut taken: Vec<Pos2> = Vec::new();
     let mut hit: Option<(f32, Hit)> = None;
     let mut consider = |at: Pos2, h: Hit| {
         if let Some(ptr) = pointer {
@@ -167,22 +170,36 @@ pub fn show(
                 theme::semibold(11.0),
                 colour,
             );
+            taken.push(at);
         }
     }
 
-    // The calibrated cameras.
+    // The calibrated cameras; one that needs attention dashed in its status colour.
     for cam in &view.rig.cameras {
         let board = view.boards.iter().find(|b| b.mac == cam.mac);
         let colour = ident.colour(cam.mac);
-        frustum(cam, Stroke::new(1.5, colour), &line);
+        let status = board.map(|b| {
+            ident::status(
+                Some(b),
+                None,
+                view.calib.drift(cam.mac),
+                true,
+                None,
+                view.calib.drift_limit_px,
+            )
+        });
+        let flagged = status.as_ref().is_some_and(ident::CamStatus::flagged);
+        if let Some(s) = status.as_ref().filter(|s| s.flagged()) {
+            dashed_frustum(cam, Stroke::new(1.8, s.tone.colour()), &p, &painter);
+        } else {
+            frustum(cam, Stroke::new(1.5, colour), &line);
+        }
         let c = cam.centre();
         let Some(at) = p.project(&c) else {
             continue;
         };
-        let flagged = board.is_some_and(|b| {
-            ident::status(Some(b), None, view.calib.drift(cam.mac), true, None).flagged()
-        });
         camera_badge(&painter, at, ident.number(cam.mac), colour, flagged, false);
+        taken.push(at + vec2(0.0, -16.0));
         consider(
             at,
             Hit::Camera {
@@ -211,7 +228,6 @@ pub fn show(
     }
 
     // The truth.
-    let mut placed: Vec<Pos2> = Vec::new();
     if layers.truth
         && let Some(t) = &view.truth
     {
@@ -266,7 +282,6 @@ pub fn show(
                 [at + Vec2::new(-arm, arm), at + Vec2::new(arm, -arm)],
                 cross,
             );
-            placed.push(at);
             consider(
                 at,
                 Hit::True {
@@ -287,23 +302,38 @@ pub fn show(
         }
     }
 
-    // Trails: each marker's points of the last second, fading with age.
+    // Trails: each marker's points of the last second, fading with age; the hovered marker's
+    // stands out.
     if let Some(frame) = &view.frame {
+        let hovered = pointer.and_then(|ptr| {
+            frame
+                .markers
+                .iter()
+                .filter_map(|m| p.project(&m.pos).map(|a| (a.distance(ptr), m.id)))
+                .filter(|(d, _)| *d < PICK)
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+                .map(|(_, id)| id)
+        });
         if layers.trails {
             for m in &frame.markers {
+                let (width, dim) = match hovered {
+                    Some(h) if h == m.id => (2.5, 1.0),
+                    Some(_) => (1.2, 0.35),
+                    None => (1.5, 0.8),
+                };
                 let mut prev: Option<Pos2> = None;
                 for t in view.trails.iter().filter(|t| t.id == m.id) {
                     let at = p.project(&t.pos);
                     if let (Some(a), Some(b)) = (prev, at) {
                         let age = frame.t_ns.saturating_sub(t.t_ns) as f32 / TRAIL_NS as f32;
-                        let alpha = (1.0 - age).clamp(0.0, 1.0) * 0.8;
-                        painter.line_segment([a, b], Stroke::new(1.5, theme::alpha(AMBER, alpha)));
+                        let alpha = (1.0 - age).clamp(0.0, 1.0) * dim;
+                        painter
+                            .line_segment([a, b], Stroke::new(width, theme::alpha(AMBER, alpha)));
                     }
                     prev = at;
                 }
             }
         }
-        let mut ids: Vec<Pos2> = Vec::new();
         for m in &frame.markers {
             let Some(at) = p.project(&m.pos) else {
                 continue;
@@ -316,11 +346,12 @@ pub fn show(
             } else {
                 painter.circle_stroke(at, r, Stroke::new(1.5, AMBER));
             }
-            if layers.labels && free(&mut ids, at) {
+            let text_at = at + Vec2::new(r + 4.0, -1.0);
+            if layers.labels && free(&mut taken, text_at) {
                 painter.text(
-                    at + Vec2::new(r + 4.0, -1.0),
+                    text_at,
                     Align2::LEFT_CENTER,
-                    m.id.to_string(),
+                    format!("#{}", m.id),
                     theme::medium(12.0),
                     theme::mix(AMBER, TEXT, 0.35),
                 );
@@ -354,18 +385,33 @@ pub fn show(
         && !response.dragged()
     {
         let (title, body) = match h {
-            Hit::Marker { id, pos, seen } => (
-                format!("Marker {id}"),
-                format!(
+            Hit::Marker { id, pos, seen } => {
+                let mut body = format!(
                     "{}\n{}",
                     xyz(&pos),
                     if seen {
-                        "Seen in this frame set"
+                        "Seen now"
                     } else {
-                        "Coasting: not seen for a moment, its position predicted"
+                        "Not seen for a moment: its position is predicted"
                     }
-                ),
-            ),
+                );
+                if let Some(t) = view.truth.as_ref().filter(|_| layers.truth) {
+                    let nearest = t
+                        .markers
+                        .iter()
+                        .map(|m| ((m.pos - pos).norm(), m))
+                        .min_by(|a, b| a.0.total_cmp(&b.0));
+                    if let Some((d, m)) = nearest {
+                        body.push_str(&format!(
+                            "\n{:.1} mm from the true {} (its ID {})",
+                            d * 1e3,
+                            m.label,
+                            m.id
+                        ));
+                    }
+                }
+                (format!("Marker #{id}"), body)
+            }
             Hit::True { id, label, pos } => (
                 format!("True position: {label}"),
                 format!(
@@ -383,12 +429,16 @@ pub fn show(
             ),
         };
         response.clone().on_hover_ui_at_pointer(|ui| {
+            ui.set_min_width(260.0);
             ui.label(
                 egui::RichText::new(title)
                     .font(theme::semibold(13.0))
                     .color(TEXT),
             );
-            ui.label(egui::RichText::new(body).color(TEXT_DIM));
+            ui.add(
+                egui::Label::new(egui::RichText::new(body).color(TEXT_DIM))
+                    .wrap_mode(egui::TextWrapMode::Extend),
+            );
         });
     }
 
@@ -446,31 +496,55 @@ pub fn show(
     );
     if layers.panel {
         let panel = Rect::from_min_size(rect.right_top() + vec2(-230.0, 52.0), vec2(220.0, 160.0));
-        ui.scope_builder(UiBuilder::new().max_rect(panel), |ui| {
-            overlay_frame().show(ui, |ui| {
-                ui.set_width(196.0);
-                ui.spacing_mut().item_spacing.y = 6.0;
-                widgets::toggle(ui, &mut layers.labels, "Marker IDs");
-                widgets::toggle(ui, &mut layers.trails, "Trails");
-                if view.truth.is_some() {
-                    widgets::toggle(ui, &mut layers.truth, "True positions");
-                }
-                widgets::toggle(ui, &mut layers.legend, "Legend");
-            });
+        let inner = ui
+            .scope_builder(UiBuilder::new().max_rect(panel), |ui| {
+                overlay_frame()
+                    .show(ui, |ui| {
+                        ui.set_width(196.0);
+                        ui.spacing_mut().item_spacing.y = 6.0;
+                        widgets::toggle(ui, &mut layers.labels, "Marker IDs");
+                        widgets::toggle(ui, &mut layers.trails, "Trails");
+                        if view.truth.is_some() {
+                            widgets::toggle(ui, &mut layers.truth, "True positions");
+                        }
+                        widgets::toggle(ui, &mut layers.legend, "Legend");
+                    })
+                    .response
+                    .rect
+            })
+            .inner;
+        // A click anywhere else closes it (the Layers button toggles it itself).
+        let clicked_elsewhere = ui.input(|i| {
+            i.pointer.any_click()
+                && i.pointer
+                    .interact_pos()
+                    .is_some_and(|p| !inner.contains(p) && !tools.contains(p))
         });
+        if clicked_elsewhere {
+            layers.panel = false;
+        }
     }
 
-    if layers.legend {
-        legend(ui, rect, view.truth.is_some() && layers.truth);
-    }
-    // The navigation keys.
-    painter.text(
-        rect.right_bottom() + vec2(-12.0, -10.0),
-        Align2::RIGHT_BOTTOM,
-        "Drag to turn   Right-drag to pan   Scroll to zoom   Double-click to frame",
+    let legend_w = if layers.legend {
+        legend(
+            ui,
+            rect,
+            view.truth.is_some() && layers.truth,
+            &mut layers.legend_folded,
+        )
+    } else {
+        0.0
+    };
+    // The navigation keys, when they fit beside the legend.
+    let hint = painter.layout_no_wrap(
+        "Drag to turn   Right-drag to pan   Scroll to zoom   Double-click to frame".to_owned(),
         theme::body(CAPTION),
         TEXT_FAINT,
     );
+    if hint.size().x + legend_w + 40.0 < rect.width() {
+        let at = rect.right_bottom() + vec2(-12.0 - hint.size().x, -10.0 - hint.size().y);
+        painter.galley(at, hint, TEXT_FAINT);
+    }
     reset
 }
 
@@ -482,9 +556,14 @@ fn overlay_frame() -> Frame {
         .inner_margin(Margin::same(2))
 }
 
-/// "x 1.234  y −0.500  z 0.120 m".
+/// "x 1.234   y −0.500   z 0.120 m".
 fn xyz(p: &Point3<f64>) -> String {
-    format!("x {:.3}   y {:.3}   z {:.3} m", p.x, p.y, p.z)
+    format!(
+        "x {}   y {}   z {} m",
+        fmt::signed(p.x, 3),
+        fmt::signed(p.y, 3),
+        fmt::signed(p.z, 3)
+    )
 }
 
 /// A camera's number on its colour where it is in the view; ringed when it needs attention,
@@ -561,8 +640,9 @@ fn empty(p: &egui::Painter, rect: Rect, title: &str, body: &str) {
 /// A legend row's mark, drawn centred on a point.
 type Glyph = fn(&egui::Painter, Pos2);
 
-/// What the marks mean, in the bottom left corner.
-fn legend(ui: &mut Ui, rect: Rect, truth: bool) {
+/// What the marks mean, in the bottom left corner; it folds to its title (by a click on it,
+/// or by itself in a small view until unfolded). Returns its width.
+fn legend(ui: &mut Ui, rect: Rect, truth: bool, folded: &mut Option<bool>) -> f32 {
     let mut rows: Vec<(&str, Glyph)> = vec![
         ("Tracked marker", |p, c| {
             p.circle_filled(c, 7.0, theme::alpha(AMBER, 0.15));
@@ -585,6 +665,16 @@ fn legend(ui: &mut Ui, rect: Rect, truth: bool) {
                 theme::CAMERA_COLOURS[0],
             );
         }),
+        ("Camera needing attention", |p, c| {
+            let r = Rect::from_center_size(c, vec2(14.0, 12.0));
+            widgets::paint_badge(p, r, 1, theme::CAMERA_COLOURS[0]);
+            p.rect_stroke(
+                r.expand(2.0),
+                4.0,
+                Stroke::new(1.5, Tone::Error.colour()),
+                egui::StrokeKind::Outside,
+            );
+        }),
     ];
     if truth {
         rows.push(("True position (simulation)", |p, c| {
@@ -601,19 +691,71 @@ fn legend(ui: &mut Ui, rect: Rect, truth: bool) {
             ));
         }));
     }
+    let small = rect.width() < 640.0 || rect.height() < 400.0;
+    let is_folded = folded.unwrap_or(small);
     let row_h = 18.0;
-    let size = vec2(214.0, rows.len() as f32 * row_h + 30.0);
+    let head_h = 26.0;
+    let size = if is_folded {
+        vec2(96.0, head_h)
+    } else {
+        vec2(220.0, head_h + rows.len() as f32 * row_h + 26.0)
+    };
     let r = Rect::from_min_size(rect.left_bottom() + vec2(10.0, -10.0 - size.y), size);
     let p = ui.painter_at(rect);
     p.rect(
         r,
         8.0,
-        theme::alpha(SURFACE, 0.88),
+        theme::alpha(SURFACE, 0.9),
         Stroke::new(1.0, LINE),
         egui::StrokeKind::Inside,
     );
+    let head = Rect::from_min_size(r.min, vec2(r.width(), head_h));
+    widgets::paint_icon(
+        &p,
+        Rect::from_center_size(pos2(head.left() + 14.0, head.center().y), Vec2::splat(9.0)),
+        if is_folded {
+            Icon::ChevronRight
+        } else {
+            Icon::ChevronDown
+        },
+        TEXT_DIM,
+    );
+    p.text(
+        pos2(head.left() + 26.0, head.center().y),
+        Align2::LEFT_CENTER,
+        "Legend",
+        theme::medium(CAPTION),
+        TEXT,
+    );
+    let toggle = ui.interact(head, ui.scope_id().with("legend fold"), Sense::click());
+    toggle.widget_info(|| {
+        WidgetInfo::selected(
+            Role::DisclosureTriangle,
+            true,
+            !is_folded,
+            if is_folded {
+                "Legend (folded)"
+            } else {
+                "Legend (open)"
+            },
+        )
+    });
+    widgets::settle(ui, &toggle);
+    if toggle.clicked() {
+        *folded = Some(!is_folded);
+    }
+    let _ = toggle
+        .on_hover_text(if is_folded {
+            "Show what the marks mean"
+        } else {
+            "Fold the legend"
+        })
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    if is_folded {
+        return r.width();
+    }
     for (i, (text, glyph)) in rows.iter().enumerate() {
-        let y = r.top() + 12.0 + i as f32 * row_h + row_h / 2.0;
+        let y = head.bottom() + i as f32 * row_h + row_h / 2.0;
         glyph(&p, pos2(r.left() + 18.0, y));
         p.text(
             pos2(r.left() + 34.0, y),
@@ -624,24 +766,25 @@ fn legend(ui: &mut Ui, rect: Rect, truth: bool) {
         );
     }
     p.text(
-        pos2(r.left() + 12.0, r.bottom() - 9.0),
+        pos2(r.left() + 12.0, r.bottom() - 11.0),
         Align2::LEFT_CENTER,
-        format!("Floor grid: {} m squares", GRID_M),
+        format!("Floor grid: {GRID_M} m squares"),
         theme::body(CAPTION),
         TEXT_FAINT,
     );
-    let resp = ui.interact(r, ui.scope_id().with("legend"), Sense::hover());
+    let body = Rect::from_min_max(pos2(r.left(), head.bottom()), r.max);
+    let resp = ui.interact(body, ui.scope_id().with("legend"), Sense::hover());
     resp.widget_info(|| {
         WidgetInfo::labeled(
             Role::Label,
             true,
             format!(
-                "Legend: {}; floor grid {} m squares",
+                "Legend: {}; floor grid {GRID_M} m squares",
                 rows.iter().map(|(t, _)| *t).collect::<Vec<_>>().join(", "),
-                GRID_M
             ),
         )
     });
+    r.width()
 }
 
 /// Whether a text at `at` stays clear of the texts in `placed` (then it is added there).
