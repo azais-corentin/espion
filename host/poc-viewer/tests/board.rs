@@ -82,9 +82,9 @@ use espion_proto::cam::{
     State, StreamSettings, TestPattern, auto_exposure_cap, chunk_count,
 };
 use espion_server::link::addr;
+use espion_sim::board::camera;
 use poc_viewer::{
     blobs::Markers,
-    camera,
     decode::Decoder,
     jpeg,
     net::{BlobFrame, Client, Command, Frame, Stats},
@@ -101,7 +101,7 @@ const DIAG_PORT: u16 = 5010;
 const ANSWER_WAIT: Duration = Duration::from_secs(5);
 /// Line rate of the link, bytes per second.
 const LINE_BYTES_PER_S: f64 = 100e6 / 8.0;
-/// Ethernet bytes per datagram besides its UDP payload (`poc_viewer::fake::WIRE_OVERHEAD`).
+/// Ethernet bytes per datagram besides its UDP payload (`espion_sim::board::WIRE_OVERHEAD`).
 const WIRE_OVERHEAD: f64 = 86.0;
 
 /// The board's address with its interface: where it answers a client of `POC_CAMERA`.
@@ -693,7 +693,7 @@ fn settings() {
 
     b.set_stream(stream(Encoding::Raw8, 0)).expect("RAW8");
     b.set_camera(fake_default()).expect("default mode");
-    b.set_stream(poc_viewer::fake::default_stream())
+    b.set_stream(espion_sim::board::default_stream())
         .expect("default stream");
     let mut summary = String::new();
     for f in &b.failures {
@@ -2369,7 +2369,7 @@ fn agreement(b: &mut Board) {
 }
 
 fn fake_default() -> CameraSettings {
-    poc_viewer::fake::default_camera()
+    espion_sim::board::default_camera()
 }
 
 /// `n` malformed datagrams to the camera port: wrong magic, wrong version, truncated, noise.

@@ -33,7 +33,9 @@ publish      = false
 # Shared, no_std
 espion-proto = { path = "crates/espion-proto" }
 # Host libraries of the product.
+espion-calib = { path = "host/espion-calib" }
 espion-server = { path = "host/espion-server" }
+espion-sim   = { path = "host/espion-sim" }
 # OV9281 mode solver, host-buildable; outside the workspace (firmware crate, own lockfile).
 ov9281       = { path = "firmware/ov9281" }
 # Marker blob detector (no_std), for the fake camera; outside the workspace as ov9281.
@@ -52,6 +54,7 @@ png                = "0.18.1"
 serde_json         = "1.0.154"
 socket2            = "0.6.5"
 tokio              = { version = "1.54.1", features = ["macros", "net", "rt-multi-thread", "time"] }
+toml               = "1.2.2"
 tracing            = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 zune-jpeg          = { version = "0.5.15", default-features = false, features = ["std", "x86"] }
@@ -74,4 +77,19 @@ opt-level = 3
 
 # The fake camera detects every frame in the tests too.
 [profile.dev.package.espion-vision]
+opt-level = 3
+
+# Calibration's bundle adjustment and its linear algebra run optimised in the tests too.
+[profile.dev.package.espion-calib]
+opt-level = 3
+
+[profile.dev.package.nalgebra]
+opt-level = 3
+
+# The simulation generates tens of thousands of frames in the tests.
+[profile.dev.package.espion-sim]
+opt-level = 3
+
+# The server's pipeline runs whole simulated sessions in the tests.
+[profile.dev.package.espion-server]
 opt-level = 3

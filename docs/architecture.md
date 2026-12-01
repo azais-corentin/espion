@@ -160,12 +160,13 @@ RMT technique from the private
 
 ## Host
 
-| App | Role |
+| App or library | Role |
 |---|---|
-| `espion-server` | CLI. Receives UDP packets, groups centroids by frame number, triangulates with the current calibration |
-| `espion-viewer` | egui live view: blobs per camera, 3D markers, sync health |
-| `espion-calib` | Lens model per camera (intrinsics) and rig extrinsics |
-| `poc-viewer` | egui live view and control of the `poc-p4-stream` camera stream: every sensor, stream and detection setting, JPEG frames decoded off the UI thread (`zune-jpeg`) and shown through wgpu, the board's blobs over the picture (centroids with their IDs, each marker's trail, threshold mask) and their statistics; the screen target (a page of simulated markers on a screen in front of the camera, calibrated, then the board's blobs and their identities checked against what the page drew); a fake camera that speaks the protocol (`jpeg-encoder`, `espion-vision` on a synthetic marker scene); the board test. Proof of concept, not part of the product |
+| `espion-server` | Library and CLI: the tracking pipeline. Finds the boards (ICMPv6 discovery or addresses given), sets them up and polls them, groups their blobs by frame `k`, masks ambient IR learnt from dark frames, triangulates with the rig's calibration, tracks the markers in 3D with stable IDs, maps network time on host time for the latency; records and replays sessions (`.esrec`); calibrates the rig with the T wand and keeps it up (drift, bumps, refinement); scores against the simulation's truth ([README](../host/espion-server/README.md)) |
+| `espion-viewer` | egui live view embedding the server's pipeline: the 3D view (room, camera frustums, markers and trails), per-camera blobs and reprojections, the calibration session, sync and pipeline health; against live boards, a recording, or an embedded simulation with its controls and the truth overlay |
+| `espion-calib` | Library: the camera model the host crates share (pinhole, Brown-Conrady, pose, MAC), the rig's calibration file (TOML by MAC), the T wand, and the calibration: wand found in 2D, first estimate with no prior, bundle adjustment (own Levenberg-Marquardt with a Schur complement), world frame from the floor wand, online refinement and drift ([README](../host/espion-calib/README.md)) |
+| `espion-sim` | Library and CLI: simulated camera boards. The board engine speaks the whole camera stream (moved from `poc-viewer`'s fake camera); the simulated rig (scene, wand session, people, true lenses and poses, accelerometers, PTP clocks with failover, faults) gives each board's datagrams frame by frame, deterministically, with the ground truth; live boards on loopback, recordings, truth files ([README](../host/espion-sim/README.md)) |
+| `poc-viewer` | egui live view and control of the `poc-p4-stream` camera stream: every sensor, stream and detection setting, JPEG frames decoded off the UI thread (`zune-jpeg`) and shown through wgpu, the board's blobs over the picture (centroids with their IDs, each marker's trail, threshold mask) and their statistics; the screen target (a page of simulated markers on a screen in front of the camera, calibrated, then the board's blobs and their identities checked against what the page drew); a fake camera on `espion-sim`'s board engine with a synthetic marker scene; the board test. Proof of concept, not part of the product |
 | `espion-sync` | Watches and coordinates time sync. The network clock is PTP, and the boards elect the grandmaster among themselves. espion-sync sets the frame epoch `T0`, maps network time to host time, and reports the grandmaster and each board's sync health. It never becomes grandmaster |
 
 `crates/espion-proto` is the single source of truth for the UDP wire format
@@ -194,7 +195,9 @@ added on 2026-11-11. The firmware crates commit their `Cargo.lock`.
 | embedded-hal-async | 1.0.0 | I2C and delay traits of `firmware/ov9281`; the version esp-hal 1.2.2 implements |
 | eframe (egui, wgpu) | 0.37.0 | Host GUI (`poc-viewer`); the `egui_mcp` version in `flake.nix` must match |
 | zune-jpeg | 0.5.15 | Host JPEG decoder (`poc-viewer`): pure Rust, SIMD on x86; chosen against libjpeg-turbo by measurement (`host/poc-viewer/README.md`) |
-| jpeg-encoder | 0.7.1 | Host JPEG encoder of the fake camera (`poc-viewer`); licence `(MIT OR Apache-2.0) AND IJG` |
+| jpeg-encoder | 0.7.1 | Host JPEG encoder of the simulated boards (`espion-sim`); licence `(MIT OR Apache-2.0) AND IJG` |
+| nalgebra | 0.35.0 | Host linear algebra (`espion-calib`, `espion-server`, `espion-sim`); the bundle adjustment is our own on it, chosen against tiny-solver, apex-solver and factrs by measurement (`host/espion-calib/README.md`) |
+| toml | 1.2.2 | Rig calibration files and simulation scenarios |
 
 ## esp-hal support and gaps
 

@@ -8,7 +8,7 @@ use espion_proto::cam::{CameraSettings, Origin};
 use ov9281::limits;
 
 use super::theme::{self, FAINT, Hue, LINE, MUTED, RADIUS_SMALL, SMALL, TEXT, WELL};
-use poc_viewer::camera;
+use espion_sim::board::camera;
 
 /// Size of the corner handle, points.
 const HANDLE: f32 = 9.0;

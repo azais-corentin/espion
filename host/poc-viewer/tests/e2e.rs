@@ -13,10 +13,10 @@ use espion_proto::cam::{
     JPEG_QUALITY_MAX, JPEG_QUALITY_MIN, JpegRefusal, MAX_DATAGRAM, Message, Op, Readout, Request,
     STREAM_TIMEOUT_MS, State, StreamSettings, TestPattern, auto_exposure_cap,
 };
+use espion_sim::board::{self, camera};
 use espion_vision::auto;
 use poc_viewer::{
     blobs::px,
-    camera,
     decode::Decoder,
     fake::{self, FakeCamera, FakeConfig},
     jpeg,
@@ -37,7 +37,7 @@ fn stream_in(encoding: Encoding) -> StreamSettings {
     StreamSettings {
         encoding,
         auto_quality: false,
-        ..fake::default_stream()
+        ..board::default_stream()
     }
 }
 
@@ -46,7 +46,7 @@ fn stream_in(encoding: Encoding) -> StreamSettings {
 fn fixed() -> CameraSettings {
     CameraSettings {
         auto_exposure: false,
-        ..fake::default_camera()
+        ..board::default_camera()
     }
 }
 
@@ -130,7 +130,7 @@ fn assert_bit_exact(f: &Frame, state: &State) {
     if f.encoding == Encoding::Jpeg {
         let mut raw = Vec::new();
         fake::render(&state.camera, Encoding::Raw8, f.number, &mut raw);
-        fake::encode_jpeg(
+        board::encode_jpeg(
             &state.camera,
             &raw,
             state.stream.jpeg_quality,
@@ -177,7 +177,7 @@ fn settings_are_applied_and_read_back() {
         enabled: true,
         encoding: Encoding::Raw8,
         max_fps: 30,
-        ..fake::default_stream()
+        ..board::default_stream()
     };
     let state = apply(&client, Command::SetStream(stream), |s| {
         s.stream.max_fps == 30
@@ -308,7 +308,7 @@ fn raw10_frames_arrive_bit_exact() {
     });
     let stream = StreamSettings {
         encoding: Encoding::Raw10,
-        ..fake::default_stream()
+        ..board::default_stream()
     };
     let state = apply(&client, Command::SetStream(stream), |s| {
         s.stream.encoding == Encoding::Raw10
@@ -956,11 +956,11 @@ fn a_frame_that_does_not_decode_is_counted_and_dropped() {
     };
     fake::render(&c, Encoding::Raw8, 3, &mut raw);
     let mut good = Vec::new();
-    fake::encode_jpeg(&c, &raw, 90, &mut good).unwrap();
+    board::encode_jpeg(&c, &raw, 90, &mut good).unwrap();
     // A whole, valid JPEG file of another size than its frame says.
     let half = CameraSettings { height: 32, ..c };
     let mut bad = Vec::new();
-    fake::encode_jpeg(&half, &raw[..128 * 32], 90, &mut bad).unwrap();
+    board::encode_jpeg(&half, &raw[..128 * 32], 90, &mut bad).unwrap();
     let mut buf = [0u8; MAX_DATAGRAM];
     for (frame, file) in [(1u32, &bad), (2, &good)] {
         for (i, data) in file.chunks(CHUNK_MAX).enumerate() {

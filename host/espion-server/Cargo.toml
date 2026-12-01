@@ -1,6 +1,6 @@
 [package]
 name         = "espion-server"
-description  = "espion tracking server: receives camera centroids over UDP and triangulates markers"
+description  = "espion tracking server: finds the camera boards, groups their blobs by frame, triangulates and tracks the markers"
 version      = "0.1.0"
 edition.workspace      = true
 rust-version.workspace = true
@@ -11,10 +11,11 @@ publish.workspace      = true
 [dependencies]
 anyhow.workspace             = true
 clap.workspace               = true
+espion-calib.workspace       = true
 espion-proto                 = { workspace = true, features = ["std"] }
+espion-sim.workspace         = true
 nalgebra.workspace           = true
 socket2.workspace            = true
-tokio.workspace              = true
 tracing.workspace            = true
 tracing-subscriber.workspace = true
 

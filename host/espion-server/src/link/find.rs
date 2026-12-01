@@ -11,6 +11,8 @@ use std::{
     io::{self, ErrorKind},
     mem::MaybeUninit,
     net::{Ipv6Addr, SocketAddr, SocketAddrV6},
+    thread,
+    time::Duration,
 };
 
 use espion_proto::cam::{CAM_PORT, DISCOVERY_GROUP};
@@ -90,4 +92,17 @@ impl Finder {
         }
         out
     }
+}
+
+/// The boards' candidate endpoints on the link-local networks: one echo request to the
+/// discovery group, then the nodes that answered within `wait`, sorted, each once (each a
+/// candidate; nodes that are not boards never answer on the camera port).
+pub fn discover(wait: Duration) -> io::Result<Vec<SocketAddr>> {
+    let mut finder = Finder::new()?;
+    finder.ping();
+    thread::sleep(wait);
+    let mut found = finder.answers();
+    found.sort();
+    found.dedup();
+    Ok(found)
 }

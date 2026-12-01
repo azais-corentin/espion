@@ -1,0 +1,149 @@
+# espion-server
+
+The host's tracking pipeline, as a library (the viewer embeds it) and a command line. It finds
+the camera boards, sets them up and keeps them sending over the camera stream of
+`espion-proto` ([docs/protocol.md](../../docs/protocol.md)), groups their blobs by frame `k`
+([docs/timing.md](../../docs/timing.md)), triangulates the markers with the rig's calibration
+(`espion-calib`), tracks them in 3D, calibrates the rig with the T wand and keeps the
+calibration up. Every datagram can be recorded and replayed through the same code.
+
+```mermaid
+flowchart LR
+  udp[UDP datagrams] --> pipeline
+  rec[.esrec recording] --> pipeline
+  subgraph pipeline[Pipeline]
+    ingest[ingest: decode, MAC, loss, clock map, ambient mask] --> group[group by k]
+    group --> recon[reconstruct: claim, discover, triangulate]
+    recon --> track[track3d]
+  end
+  track --> out[TrackedFrame: points, markers, latency]
+  out --> calibrate[calibrate: wand session, upkeep]
+  out --> score[score against the simulation's truth]
+```
+
+## Command line
+
+```sh
+# Live: the boards found on the link-local networks (or --boards), markers tracked, recorded.
+espion-server run --rig rig.toml [--boards ADDR,...] [--record session.esrec] [--seconds S]
+# A recording through the same pipeline; scored when the simulation's truth is given.
+espion-server replay session.esrec --rig rig.toml [--realtime] [--truth t.estruth [--world-from wand.estruth]]
+# A wand session, live or recorded, solved into the rig's calibration.
+espion-server calibrate [--boards ADDR,...] [--replay wand.esrec] --out rig.toml [--seconds S]
+```
+
+Against the simulation (`espion-sim`, which writes the same `.esrec` files):
+
+```sh
+espion-sim record --config wand.toml --out wand.esrec --truth wand.estruth
+espion-server calibrate --replay wand.esrec --out rig.toml
+espion-sim record --config markers.toml --out markers.esrec --truth markers.estruth
+espion-server replay markers.esrec --rig rig.toml --truth markers.estruth --world-from wand.estruth
+```
+
+`--world-from` places the calibrated world (the floor wand's frame) in the simulated room, so
+the truth is scored in the rig's world; without it the rig is taken to be in the room's frame,
+as the true rig `espion-sim record --rig-out` writes.
+
+## Modules
+
+| Module | What |
+|---|---|
+| `link` | Addresses, interfaces, discovery (ICMPv6 echo to `ff02::1`, then the camera port of every node that answered) |
+| `session` | The live session: one socket for every board, one request in flight per board, repeated every 200 ms, a poll every 250 ms; each board set up from its state (frames off, the calibrated window or 640 × 400 binned at 120 Hz, detection on), a refused change or another protocol version reported |
+| `pipeline` | Datagrams in, tracked frames out: boards known by MAC, their health, the rig's camera per board |
+| `clock` | Network time placed on the host's clock: the smallest (arrival − send) over 2 s, the send time being the capture plus the frame's end plus the board's `queued_us` |
+| `ambient` | Each camera's ambient IR spots, learnt from its dark frames; lit blobs on them are not matched |
+| `group` | Frames by `k`; a set closes when every board sending frames delivered it or 6 ms after its first frame; late and duplicate frames counted |
+| `reconstruct` | Predictions claim their blobs (4 px), the blobs left are paired by rays passing within 1 cm and supported by the other cameras (3 px); each point's views checked (below) |
+| `triangulate` | Linear (DLT on undistorted rays), then Gauss-Newton on the pixel residuals through the full camera model, Huber at 1 px |
+| `track3d` | Constant velocity, nearest pairs first within an 8 cm gate growing as ½·20 m/s²·t² for a track unseen for t; confirmed after 3 points in 5 frames; coasts 0.25 s |
+| `record`, `replay` | The `.esrec` format (in `record.rs`) and its replay at the recorded arrival times |
+| `calibrate` | The wand session fed from the pipeline (progress, solve) and the online upkeep (drift, bump, refinement); the solver is `espion-calib`'s |
+| `score` | Markers against the simulation's truth: nearest pairs within 5 cm, misses (true markers seen by two cameras or more), ghosts (markers seen in the frame matching nothing), stray predictions (coasting markers matching nothing), ID switches |
+
+A point's views are checked twice: while they disagree by more than 0.5 px RMS, the view
+whose removal leaves the others most consistent goes (a blob of another marker drags the point
+and spreads its error over every view, so the worst residual does not name it); then, with four
+views or more, a view the others' point misses by more than 4 × their RMS (and 0.3 px) goes.
+The second check is what removes blobs where two markers' images merge in one camera: they
+stay within 0.5 px but pull the point by millimetres.
+
+Deviations from the plan: the tracker is an alpha-beta filter (alpha 1: a seen marker is its
+triangulated point, no lag) with nearest-first assignment instead of a Kalman filter with the
+Hungarian assignment, and the scorer pairs nearest first too. With markers centimetres apart
+in 3D, nearest-first and the optimal assignment agree; the scores below show no switch that
+either would have avoided.
+
+## Measured against the simulation's truth
+
+Default simulated rig (`espion-sim`: 4 corner cameras and one on the floor, 640 × 400 binned,
+blob noise σ 0.05 px), true calibration, 10 s runs, first second left out. `cargo test -p
+espion-server --test sim_tracking -- --nocapture`.
+
+| Run | RMS | p95 | Max | Misses | Ghosts | Stray predictions | ID switches |
+|---|---|---|---|---|---|---|---|
+| 10 markers | 0.29 mm | 0.50 mm | 1.00 mm | 0 | 0 | 0 | 0 |
+| 20 markers, 2 people walking, 2 static + 2 flickering ambient spots per camera, a dark frame every 30, 2 % lost and 2 % late datagrams | 0.40 mm | 0.59 mm | 16.8 mm | 0.20 % | 0 | 55 | 19 |
+| Live over UDP on loopback, 10 markers, 3 s (`live_session`) | 0.28 mm | 0.50 mm | 1.00 mm | 0 | 0 | 0 | 0 |
+
+- The ID switches under faults are markers hidden by a walking person for longer than a track
+  coasts (30 to 120 frames): identical markers cannot be told apart after that, so they come
+  back under a new ID. The test checks that there are no more switches than ended tracks.
+- The largest errors under faults are points seen by two or three cameras, one of which merges
+  the marker with another: with so few views the merged one cannot be singled out.
+- Ambient spots: before the dark-frame mask, two cameras' static ambient spots whose rays
+  crossed made a persistent ghost (3 ghost frames in that run); with it, none.
+- The replay of a recorded session gives the live run's tracked frames and health exactly.
+- Latency: the clock map's estimate of capture-to-triangulation time is short by 82 to 87 µs
+  against the simulation's true host clock: the smallest one-way transit (the boards' base
+  latencies are 80 to 250 µs), which a host whose clock is not the grandmaster's cannot see.
+
+### Calibration from an uncalibrated start
+
+`cargo test -p espion-server --test sim_calibrate -- --nocapture`: a 60 s wand session through
+the pipeline into `calibrate::Calibrator`, then 20 s of 10 free markers (same seed, same rig)
+tracked with the solved rig and with the true one.
+
+| Tracking with | RMS | p95 | Max | Misses | Ghosts | ID switches |
+|---|---|---|---|---|---|---|
+| True rig | 0.29 mm | 0.50 mm | 1.95 mm | 0 | 0 | 0 |
+| Solved rig, world frame | 0.30 mm (×1.015) | 0.51 mm | 1.98 mm | 0 | 0 | 0 |
+| Solved rig, after the best rigid alignment | 0.29 mm (×1.006) | 0.51 mm | 1.94 mm | 0 | 0 | 0 |
+
+Through the command lines (the commands under "Command line", seed 7: the default 46 s wand
+session, then 20 s of 10 markers with 2 static ambient spots per camera, a dark frame every
+30 and 1 % lost datagrams): coverage 98 to 100 % per camera, solve 1.5 s, reprojection RMS
+0.063 px; tracking RMS 0.34 mm with the solved rig against 0.31 mm with the true one (×1.10,
+the plan's limit), no miss or ghost with either.
+
+Solve 1.5 s, reprojection RMS 0.063 px; worst camera position 0.19 mm in the world frame.
+A camera knocked by 0.2° and 2 mm while tracking is flagged `Bumped` 22 frames later (its next
+state); refinement brings it back to 0.03° (the gauge keeps the mean camera centre, so its
+position only moves to 1.6 mm).
+
+### The board IDs (2D IDs experiment)
+
+The plan's variant where a blob carrying the board ID the track had in that camera last frame
+is claimed first. Same simulated sessions, 20 s each, with the faults above:
+
+| Session | Without: ghosts / ID switches | With: ghosts / ID switches |
+|---|---|---|
+| 20 markers, 2 people, seed 1 | 0 / 48 | 139 / 101 |
+| 20 markers, 2 people, seed 2 | 0 / 38 | 168 / 107 |
+| 40 markers, 3 people, seed 1 | 9 / 144 | 496 / 314 |
+| 40 markers, 3 people, seed 2 | 8 / 149 | 337 / 284 |
+| 40 markers at up to 6 m/s, seed 1 | 20 / 13 | 2100 / 904 |
+| 40 markers at up to 6 m/s, seed 2 | 1 / 5 | 2168 / 898 |
+
+(With the board ID allowed to claim a blob up to 3 × the gate it was worse still.) A board's
+tracker swaps the IDs of two markers that cross in its image; the 3D prediction does not. So
+the pipeline does not use the board IDs; the variant was removed.
+
+## Tests
+
+`cargo test -p espion-server`: unit tests of every module; `sim_tracking` (the runs above,
+replay equality, the recording format against `espion-sim`'s writer, the latency estimate);
+`sim_calibrate` (calibration end to end and the knocked camera); `live_session` (UDP on
+loopback against the simulation's boards). The simulation runs optimised in dev builds (root
+`Cargo.toml` profiles).

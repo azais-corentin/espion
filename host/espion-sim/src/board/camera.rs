@@ -1,8 +1,8 @@
 //! Camera settings checked with the `ov9281` driver, in the order the board checks them.
 //!
-//! The fake camera applies [`validate`] to every `SetCamera`; the viewer runs the same checks
-//! as the user edits, so it shows the driver's verdict before anything is sent. The board's
-//! answer stays authoritative.
+//! The board engine applies [`validate`] to every `SetCamera`; poc-viewer's window runs the
+//! same checks as the user edits, so it shows the driver's verdict before anything is sent.
+//! The board's answer stays authoritative.
 
 use espion_proto::cam::{CamError, CameraSettings, Encoding, Format, ModeInfo, Origin, Readout};
 use ov9281::{Mode, Rate, SensorClock, Tolerance, limits};

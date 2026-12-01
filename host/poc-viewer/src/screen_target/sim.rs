@@ -31,7 +31,9 @@ use super::{
     model::Model,
     server::{Hub, PageTap},
 };
-use crate::fake::{MARKER_BRIGHTNESS, encode_line};
+use espion_sim::board::encode_line;
+
+use crate::fake::MARKER_BRIGHTNESS;
 
 /// From the viewer receiving the page's report to the light leaving the simulated screen.
 pub const DELAY: Duration = Duration::from_millis(40);

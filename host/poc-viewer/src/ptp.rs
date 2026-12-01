@@ -133,12 +133,12 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::fake;
+    use espion_sim::board;
 
     fn ptp(offset_ns: Option<i64>) -> PtpState {
         PtpState {
             offset_ns,
-            ..fake::ptp_state(Duration::from_secs(10), &mut 0)
+            ..board::ptp_state(Duration::from_secs(10), &mut 0)
         }
     }
 

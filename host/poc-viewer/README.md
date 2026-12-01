@@ -31,9 +31,12 @@ the product.
   frame's size, SOI to EOI) and decoding to RAW8 with `zune-jpeg`.
 - `src/decode.rs`: the decoding stage between the network thread and the window, on its own
   thread: it decodes only what can be shown (below).
-- `src/fake.rs`: a fake camera speaking the whole protocol, with synthetic frames, JPEG
-  included, and marker detection; the reference behaviour of the firmware, and what the
-  end-to-end tests run against.
+- `src/fake.rs`: the fake camera: the board engine of `espion-sim` (`espion_sim::board`, see
+  its [README](../espion-sim/README.md)), which speaks the whole protocol with JPEG and marker
+  detection and is the reference behaviour of the firmware, seeing this crate's scenes (the
+  markers scene and the simulated screen); what the end-to-end tests run against. The camera
+  settings' checks with the `ov9281` driver, which the window runs too, are
+  `espion_sim::board::camera`.
 - `src/timing.rs`: where a frame's time goes from the start of its exposure to the GPU (below,
   "Pipeline timing").
 - `src/main.rs`, `src/app.rs`, `src/display.rs`, `src/ui/`: the window. `src/ui/` holds its
@@ -89,8 +92,10 @@ cargo run -p poc-viewer --release --bin poc-fake-cam              # the fake on 
 
 ## The fake camera
 
-It starts as the board does: 1280x800 RAW8 at 120 Hz, stream on, JPEG at quality 90 with
-automatic quality. It checks every request as the board does (the `ov9281` driver, the
+The engine lives in `espion-sim` (`espion_sim::board`); this crate gives it its scenes as
+`Sensor`s (`fake::MarkerScene`, and `SimScreen` with `--fake-screen`). It starts as the board
+does: 1280x800 RAW8 at 120 Hz, stream on, JPEG at quality 90 with automatic quality. It
+checks every request as the board does (the `ov9281` driver, the
 receiver's geometry, `Encoding::check` and `StreamSettings::check` of `espion-proto`) and
 answers a refusal with its values. JPEG goes capture, encoder, link: the encoder (`jpeg-encoder`
 on its own thread, a baseline greyscale file of the RAW8 rendering at the quality in use, IJG
@@ -109,8 +114,9 @@ times gain, so automatic exposure has something to settle on. The true centres a
 (`fake::marker_centres`), which is what the accuracy test checks the blobs against. The test
 patterns keep their white bar and white frame number.
 
-Its **PTP** state (`State::ptp`, `fake::ptp_state`) is a made-up lock to a master, from the
-fake's start: listening for 3 s (its own clock identity as grandmaster), uncalibrated for 2 s
+Its **PTP** state (`State::ptp`, `espion_sim::board::ptp_state`) is a made-up lock to a
+master, from the fake's start: listening for 3 s (its own clock identity as grandmaster),
+uncalibrated for 2 s
 (one clock step, the offset near 50 µs), then slave, the offset decaying from 50 µs into noise
 of ±30 ns and the frequency correction settling at −2400 ppb (time constant 1.5 s), the mean
 delay near 2 µs, Sync and Delay_Req counted at 8 Hz each. Clock `PLL_F80M`, digital rollover,
@@ -129,7 +135,8 @@ threshold (from the frame's background and the highest peak kept) and the overfl
 `docs/protocol.md`; the blob frames go to an active host only, after pending answers. A frame
 the board's core 1 would not keep up with is cut as on the board (`detect.frames_cut`, no blobs,
 its background still moving the automatic threshold): the fake models core 1's time from the
-board's measures, 1.4 ns a pixel (RAW10 1.95) and 3.7 µs a run (`fake::board_detect_ns`), and
+board's measures, 1.4 ns a pixel (RAW10 1.95) and 3.7 µs a run
+(`espion_sim::board::board_detect_ns`), and
 cuts a frame whose time is longer than the frame period, so a threshold inside the background's
 noise cuts every frame as on the board. Automatic exposure takes one step every 100 ms with the
 highest peak of the blobs sent in that period.

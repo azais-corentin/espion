@@ -1,0 +1,24 @@
+[package]
+name         = "espion-sim"
+description  = "espion simulated camera boards: the board engine speaking the camera stream, a 3D scene seen by a simulated rig, faults, PTP and ground truth"
+version      = "0.1.0"
+edition.workspace      = true
+rust-version.workspace = true
+license.workspace      = true
+repository.workspace   = true
+publish.workspace      = true
+
+[dependencies]
+espion-calib.workspace  = true
+espion-proto            = { workspace = true, features = ["std"] }
+espion-vision.workspace = true
+jpeg-encoder.workspace  = true
+nalgebra.workspace      = true
+ov9281.workspace        = true
+postcard                = { workspace = true, features = ["use-std"] }
+serde                   = { workspace = true, features = ["std"] }
+toml.workspace          = true
+clap.workspace          = true
+
+[lints]
+workspace = true

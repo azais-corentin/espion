@@ -21,8 +21,7 @@ clap.workspace    = true
 eframe.workspace  = true
 espion-proto      = { workspace = true, features = ["std"] }
 espion-server.workspace = true
-espion-vision.workspace = true
-jpeg-encoder.workspace = true
+espion-sim.workspace = true
 nalgebra.workspace = true
 ov9281.workspace  = true
 png.workspace     = true
@@ -31,6 +30,10 @@ serde_json.workspace = true
 socket2.workspace = true
 tokio             = { workspace = true, features = ["rt", "sync"] }
 zune-jpeg.workspace = true
+
+[dev-dependencies]
+espion-vision.workspace = true
+jpeg-encoder.workspace = true
 
 [lints]
 workspace = true

@@ -3,12 +3,11 @@
 //!
 //! The library holds everything but the window, so the tests run it without one:
 //!
-//! - [`camera`]: the camera settings checked with the `ov9281` driver, as the firmware checks
-//!   them, and the figures the viewer shows before anything is sent.
 //! - [`net`]: the network thread: requests with retry, polling, chunk reassembly, the newest
 //!   complete frame, statistics.
 //! - [`fake`]: a fake camera that speaks the protocol (`--fake`, the `poc-fake-cam` binary,
-//!   the tests).
+//!   the tests): the board engine of `espion_sim::board` seeing this crate's scenes. The
+//!   camera settings' checks with the `ov9281` driver are `espion_sim::board::camera`.
 //! - [`jpeg`]: JPEG frames: the header check and decoding to RAW8.
 //! - [`decode`]: the decoding stage between the network thread and the window (JPEG decoded
 //!   off the UI thread, only what can be shown).
@@ -26,7 +25,6 @@
 //!   PPS capture spacing).
 
 pub mod blobs;
-pub mod camera;
 pub mod decode;
 pub mod echo;
 pub mod fake;

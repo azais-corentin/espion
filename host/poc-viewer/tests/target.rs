@@ -9,8 +9,9 @@ use std::{
 };
 
 use espion_proto::cam::{Encoding, StreamSettings};
+use espion_sim::board;
 use poc_viewer::{
-    fake::{self, FakeCamera, FakeConfig},
+    fake::{FakeCamera, FakeConfig},
     net::{BlobFrame, Client},
     screen_target::{
         Target,
@@ -46,7 +47,7 @@ impl Rig {
             stream: StreamSettings {
                 encoding: Encoding::Raw8,
                 max_fps: 60,
-                ..fake::default_stream()
+                ..board::default_stream()
             },
             screen: Some(sim.clone()),
             ..FakeConfig::default()

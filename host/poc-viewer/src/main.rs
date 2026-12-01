@@ -16,8 +16,9 @@ use clap::{Parser, ValueEnum};
 use eframe::{egui, egui_wgpu::wgpu};
 use espion_proto::cam::{CameraSettings, Encoding, Format, Origin, Readout, TestPattern};
 use espion_server::link::addr;
+use espion_sim::board;
 use poc_viewer::{
-    fake::{self, FakeCamera, FakeConfig},
+    fake::{FakeCamera, FakeConfig},
     screen_target::sim::{self, SimScreen},
     stream::StreamEdit,
 };
@@ -192,7 +193,7 @@ impl InitArgs {
         if !given {
             return None;
         }
-        let d = fake::default_camera();
+        let d = board::default_camera();
         let (width, height) = self.size.unwrap_or((d.width, d.height));
         Some(CameraSettings {
             format: match self.format {
@@ -236,7 +237,7 @@ impl InitArgs {
         {
             return None;
         }
-        let d = StreamEdit::new(fake::default_stream());
+        let d = StreamEdit::new(board::default_stream());
         Some(StreamEdit {
             enabled: true,
             encoding: match self.encoding {
@@ -279,7 +280,7 @@ fn main() -> Result<()> {
             {
                 cfg.stream.encoding = Encoding::Raw8;
             }
-            if poc_viewer::camera::validate(&c, cfg.stream.encoding).is_ok()
+            if board::camera::validate(&c, cfg.stream.encoding).is_ok()
                 && cfg.stream.check(c.format, c.width, c.height).is_ok()
             {
                 cfg.camera = c;
@@ -290,7 +291,7 @@ fn main() -> Result<()> {
             .check(cfg.camera.format, cfg.camera.width, cfg.camera.height)
             .is_err()
         {
-            cfg.stream = fake::default_stream();
+            cfg.stream = board::default_stream();
         }
         let f = FakeCamera::spawn(cfg).context("starting the fake camera")?;
         println!("fake camera on {}", f.addr());

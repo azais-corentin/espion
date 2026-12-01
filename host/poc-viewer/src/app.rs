@@ -15,12 +15,12 @@ use espion_proto::cam::{
     TestPattern,
 };
 use espion_server::link::addr;
+use espion_sim::board::{self, camera};
 use poc_viewer::{
     blobs::{Markers, TrailPoint, px},
-    camera,
     decode::{DecodeStats, Decoder, Picture},
     echo::Echoes,
-    fake::{self, FakeCamera},
+    fake::FakeCamera,
     net::{BlobFrame, Client, Command, RETRY_INTERVAL, Stats},
     ptp::PTP_STATES,
     screen_target::{
@@ -309,7 +309,7 @@ impl App {
             client.send(Command::SetStream(s.settings()));
         }
         client.send(Command::GetState);
-        let edit = setup.init_camera.unwrap_or_else(fake::default_camera);
+        let edit = setup.init_camera.unwrap_or_else(board::default_camera);
         let now = Instant::now();
         let ctx = cc.egui_ctx.clone();
         let mut target = Target::new(move || ctx.request_repaint());
@@ -332,7 +332,7 @@ impl App {
             edit,
             stream: setup
                 .init_stream
-                .unwrap_or(StreamEdit::new(fake::default_stream())),
+                .unwrap_or(StreamEdit::new(board::default_stream())),
             adopt,
             lost: false,
             uptime_us: 0,

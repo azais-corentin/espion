@@ -3,5 +3,30 @@
 //! triangulates the markers with the rig's calibration and tracks them in 3D.
 //!
 //! - [`link`]: board addresses, interfaces and discovery.
+//! - [`record`]: recordings of every datagram with its arrival time.
+//! - [`pipeline`]: datagrams in, tracked markers out, with each board's health.
+//! - [`ambient`]: each camera's ambient IR spots, learnt from its dark frames and masked.
+//! - [`clock`]: network time placed on the host's clock, for the frames' latency.
+//! - [`group`]: the boards' frames grouped by `k`, with a bounded wait.
+//! - [`reconstruct`]: a frame set's blobs matched across cameras into 3D points.
+//! - [`triangulate`]: one marker from its blobs in two or more cameras.
+//! - [`track3d`]: the points tracked over frames into markers with stable IDs.
+//! - [`session`]: the live session with the boards: requests, polls, recording.
+//! - [`replay`]: a recording through the pipeline.
+//! - [`calibrate`]: the wand session fed from the pipeline (progress, solve) and the online
+//!   upkeep (drift, refinement).
+//! - [`score`]: the markers against a simulated session's ground truth.
 
+pub mod ambient;
+pub mod calibrate;
+pub mod clock;
+pub mod group;
 pub mod link;
+pub mod pipeline;
+pub mod reconstruct;
+pub mod record;
+pub mod replay;
+pub mod score;
+pub mod session;
+pub mod track3d;
+pub mod triangulate;

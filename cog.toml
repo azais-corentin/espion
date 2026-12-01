@@ -50,6 +50,8 @@ scopes = [
   "viewer",
   "calib",
   "sync",
+  # host/espion-sim: simulated camera boards, the simulated rig and its ground truth.
+  "sim",
   # host/poc-viewer: viewer and fake camera for the ESP32-P4-ETH camera stream.
   "poc-viewer",
   # flake.nix, flake.lock and the dev shell.
