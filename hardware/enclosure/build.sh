@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Rebuilds every enclosure output into build/ (gitignored) from the SolidCraft scripts in src/.
+# Run from the dev shell. The assembly needs the board STEP: export it first with the KiCad
+# toolkit (`kicad_export --outputs step`); this script takes the newest one under
+# hardware/espion-cam/fab/.
+set -euo pipefail
+cd "$(dirname "$0")"
+mkdir -p build
+
+board_step=$(ls -t ../espion-cam/fab/*/espion-cam.step 2>/dev/null | head -n 1 || true)
+if [[ -z "$board_step" ]]; then
+  echo "no board STEP under hardware/espion-cam/fab/: run kicad_export --outputs step first" >&2
+  exit 1
+fi
+cp "$board_step" build/espion-cam-board.step
+echo "board STEP: $board_step"
+
+# Parts: build/espion-cam-enclosure.{sc,step} and one 3MF per part, laid on its print face.
+solidcraft-cli run src/espion-cam-enclosure.json --script-relative --param-check strict \
+  --save build/espion-cam-enclosure.sc --quiet "$@"
+
+# Assembly: board, OV9281 module, enclosure, filter, fasteners and cable stand-ins.
+solidcraft-cli run src/espion-cam-assembly.json --script-relative --param-check strict \
+  --save build/espion-cam-assembly.sc --quiet
+
+ls -l build

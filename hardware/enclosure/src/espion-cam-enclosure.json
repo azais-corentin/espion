@@ -1,0 +1,2337 @@
+{
+ "commands": [
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "pcb_t",
+    "expression": "1.62 mm",
+    "comment": "board top face (KiCad STEP: top-side parts start at z 1.6; stack-up 1.6166)"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "brd_half",
+    "expression": "32 mm",
+    "comment": "half the 64 mm board"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "gap",
+    "expression": "0.5 mm",
+    "comment": "board edge (and RJ45 mouth) to wall"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "wall",
+    "expression": "2.4 mm",
+    "comment": "side walls: 6 perimeters of 0.4"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "t_front",
+    "expression": "2.0 mm",
+    "comment": "front wall"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "t_back",
+    "expression": "2.5 mm",
+    "comment": "back wall"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "top_h",
+    "expression": "10.0 mm",
+    "comment": "tallest top-side part above pcb_t: C46/C47 CP_Elec_10x10, measured in the board STEP"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "bot_h",
+    "expression": "14.1 mm",
+    "comment": "deepest bottom-side part below the board: U2 DP1435, measured 14.09"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "clr_z",
+    "expression": "1.0 mm",
+    "comment": "clearance above/below the tallest parts"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "n_in",
+    "expression": "33.0 mm",
+    "comment": "north inner wall at USB-C (mouth at 32.49)"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "bump_in",
+    "expression": "37.0 mm",
+    "comment": "north inner wall over the FFC loop and the TRIG plug"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "bump_x0",
+    "expression": "-13.0 mm",
+    "comment": "west end of the north step-out (outer)"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "bump_x1",
+    "expression": "19.5 mm",
+    "comment": "east end of the north step-out (outer)"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "r_out",
+    "expression": "2.0 mm",
+    "comment": "outer vertical edge radius"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "lip_h",
+    "expression": "1.5 mm",
+    "comment": "front tongue / rear rabbet depth"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "lip_clr",
+    "expression": "0.2 mm",
+    "comment": "tongue clearance in the rabbet"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "xi",
+    "expression": "brd_half + gap",
+    "comment": "inner half width"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "xo",
+    "expression": "xi + wall",
+    "comment": "outer half width"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "no",
+    "expression": "n_in + wall",
+    "comment": "north outer"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "bo",
+    "expression": "bump_in + wall",
+    "comment": "north step-out outer"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "z_fi",
+    "expression": "pcb_t + top_h + clr_z",
+    "comment": "front wall inner face"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "z_fo",
+    "expression": "z_fi + t_front",
+    "comment": "front face"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "z_bi",
+    "expression": "-(bot_h + clr_z)",
+    "comment": "rear floor (inner)"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "z_bo",
+    "expression": "z_bi - t_back",
+    "comment": "back face"
+   }
+  },
+  {
+   "command": "sketch.create",
+   "params": {
+    "plane": "XY",
+    "name": "SkOuter"
+   }
+  },
+  {
+   "command": "sketch.line",
+   "params": {
+    "points": [
+     [
+      "-(xi + wall)",
+      "-(xi + wall)"
+     ],
+     [
+      "(xi + wall)",
+      "-(xi + wall)"
+     ],
+     [
+      "(xi + wall)",
+      "(n_in + wall)"
+     ],
+     [
+      "(bump_x1 - wall + wall)",
+      "(n_in + wall)"
+     ],
+     [
+      "(bump_x1 - wall + wall)",
+      "(bump_in + wall)"
+     ],
+     [
+      "(bump_x0 + wall - wall)",
+      "(bump_in + wall)"
+     ],
+     [
+      "(bump_x0 + wall - wall)",
+      "(n_in + wall)"
+     ],
+     [
+      "-(xi + wall)",
+      "(n_in + wall)"
+     ]
+    ],
+    "closed": true
+   }
+  },
+  {
+   "command": "sketch.finish",
+   "params": {}
+  },
+  {
+   "command": "sketch.create",
+   "params": {
+    "plane": "XY",
+    "name": "SkInner"
+   }
+  },
+  {
+   "command": "sketch.line",
+   "params": {
+    "points": [
+     [
+      "-(xi + 0 mm)",
+      "-(xi + 0 mm)"
+     ],
+     [
+      "(xi + 0 mm)",
+      "-(xi + 0 mm)"
+     ],
+     [
+      "(xi + 0 mm)",
+      "(n_in + 0 mm)"
+     ],
+     [
+      "(bump_x1 - wall + 0 mm)",
+      "(n_in + 0 mm)"
+     ],
+     [
+      "(bump_x1 - wall + 0 mm)",
+      "(bump_in + 0 mm)"
+     ],
+     [
+      "(bump_x0 + wall - 0 mm)",
+      "(bump_in + 0 mm)"
+     ],
+     [
+      "(bump_x0 + wall - 0 mm)",
+      "(n_in + 0 mm)"
+     ],
+     [
+      "-(xi + 0 mm)",
+      "(n_in + 0 mm)"
+     ]
+    ],
+    "closed": true
+   }
+  },
+  {
+   "command": "sketch.finish",
+   "params": {}
+  },
+  {
+   "command": "sketch.create",
+   "params": {
+    "plane": "XY",
+    "name": "SkRabbet"
+   }
+  },
+  {
+   "command": "sketch.line",
+   "params": {
+    "points": [
+     [
+      "-(xi + wall/2)",
+      "-(xi + wall/2)"
+     ],
+     [
+      "(xi + wall/2)",
+      "-(xi + wall/2)"
+     ],
+     [
+      "(xi + wall/2)",
+      "(n_in + wall/2)"
+     ],
+     [
+      "(bump_x1 - wall + wall/2)",
+      "(n_in + wall/2)"
+     ],
+     [
+      "(bump_x1 - wall + wall/2)",
+      "(bump_in + wall/2)"
+     ],
+     [
+      "(bump_x0 + wall - wall/2)",
+      "(bump_in + wall/2)"
+     ],
+     [
+      "(bump_x0 + wall - wall/2)",
+      "(n_in + wall/2)"
+     ],
+     [
+      "-(xi + wall/2)",
+      "(n_in + wall/2)"
+     ]
+    ],
+    "closed": true
+   }
+  },
+  {
+   "command": "sketch.finish",
+   "params": {}
+  },
+  {
+   "command": "sketch.create",
+   "params": {
+    "plane": "XY",
+    "name": "SkTongue"
+   }
+  },
+  {
+   "command": "sketch.line",
+   "params": {
+    "points": [
+     [
+      "-(xi + (wall/2 - lip_clr))",
+      "-(xi + (wall/2 - lip_clr))"
+     ],
+     [
+      "(xi + (wall/2 - lip_clr))",
+      "-(xi + (wall/2 - lip_clr))"
+     ],
+     [
+      "(xi + (wall/2 - lip_clr))",
+      "(n_in + (wall/2 - lip_clr))"
+     ],
+     [
+      "(bump_x1 - wall + (wall/2 - lip_clr))",
+      "(n_in + (wall/2 - lip_clr))"
+     ],
+     [
+      "(bump_x1 - wall + (wall/2 - lip_clr))",
+      "(bump_in + (wall/2 - lip_clr))"
+     ],
+     [
+      "(bump_x0 + wall - (wall/2 - lip_clr))",
+      "(bump_in + (wall/2 - lip_clr))"
+     ],
+     [
+      "(bump_x0 + wall - (wall/2 - lip_clr))",
+      "(n_in + (wall/2 - lip_clr))"
+     ],
+     [
+      "-(xi + (wall/2 - lip_clr))",
+      "(n_in + (wall/2 - lip_clr))"
+     ]
+    ],
+    "closed": true
+   }
+  },
+  {
+   "command": "sketch.finish",
+   "params": {}
+  },
+  {
+   "command": "solid.extrude",
+   "params": {
+    "sketch": "SkOuter",
+    "distance": "z_fo",
+    "operation": "new",
+    "body_name": "FrontShell",
+    "name": "FrontBlock"
+   }
+  },
+  {
+   "command": "solid.extrude",
+   "params": {
+    "sketch": "SkOuter",
+    "direction": "negative",
+    "distance": "-z_bo",
+    "operation": "new",
+    "body_name": "RearShell",
+    "name": "RearBlock"
+   }
+  },
+  {
+   "command": "solid.extrude",
+   "params": {
+    "sketch": "SkTongue",
+    "direction": "negative",
+    "distance": "lip_h",
+    "operation": "join",
+    "targets": [
+     "FrontShell"
+    ],
+    "name": "Tongue"
+   }
+  },
+  {
+   "command": "solid.extrude",
+   "params": {
+    "sketch": "SkInner",
+    "distance": "z_fi",
+    "distance2": "-z_bi",
+    "operation": "cut",
+    "targets": [
+     "FrontShell",
+     "RearShell"
+    ],
+    "name": "Cavity"
+   }
+  },
+  {
+   "command": "solid.extrude",
+   "params": {
+    "sketch": "SkRabbet",
+    "distance": "1 mm",
+    "distance2": "lip_h",
+    "operation": "cut",
+    "targets": [
+     "RearShell"
+    ],
+    "name": "Rabbet"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "hole_x",
+    "expression": "28.5 mm",
+    "comment": "H1-H4 at 3.5 mm from the board edges"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "col_d",
+    "expression": "7.0 mm",
+    "comment": "clamp columns, inside the r 3.8 mm keep-out round the holes"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "ins_d",
+    "expression": "4.0 mm",
+    "comment": "hole for M3 heat-set insert 4.5 OD x 6 (PLA)"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "ins_h",
+    "expression": "7.0 mm",
+    "comment": "insert hole depth (insert 6 mm)"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "bed_ch",
+    "expression": "0.6 mm",
+    "comment": "chamfer on the bed edges (elephant's foot)"
+   }
+  },
+  {
+   "command": "solid.fillet",
+   "params": {
+    "edges": [
+     [
+      -34.9,
+      -34.9,
+      7.0
+     ],
+     [
+      34.9,
+      -34.9,
+      7.0
+     ],
+     [
+      34.9,
+      35.4,
+      7.0
+     ],
+     [
+      -34.9,
+      35.4,
+      7.0
+     ],
+     [
+      19.5,
+      39.4,
+      7.0
+     ],
+     [
+      -13,
+      39.4,
+      7.0
+     ],
+     [
+      19.5,
+      35.4,
+      7.0
+     ],
+     [
+      -13,
+      35.4,
+      7.0
+     ]
+    ],
+    "radius": "r_out",
+    "body": "FrontShell",
+    "name": "FrontCorners"
+   }
+  },
+  {
+   "command": "solid.fillet",
+   "params": {
+    "edges": [
+     [
+      -34.9,
+      -34.9,
+      -8.0
+     ],
+     [
+      34.9,
+      -34.9,
+      -8.0
+     ],
+     [
+      34.9,
+      35.4,
+      -8.0
+     ],
+     [
+      -34.9,
+      35.4,
+      -8.0
+     ],
+     [
+      19.5,
+      39.4,
+      -8.0
+     ],
+     [
+      -13,
+      39.4,
+      -8.0
+     ],
+     [
+      19.5,
+      35.4,
+      -8.0
+     ],
+     [
+      -13,
+      35.4,
+      -8.0
+     ]
+    ],
+    "radius": "r_out",
+    "body": "RearShell",
+    "name": "RearCorners"
+   }
+  },
+  {
+   "command": "solid.chamfer",
+   "params": {
+    "edges": [
+     [
+      0,
+      -34.9,
+      14.62
+     ]
+    ],
+    "distance": "bed_ch",
+    "body": "FrontShell",
+    "name": "FrontBedChamfer"
+   }
+  },
+  {
+   "command": "solid.chamfer",
+   "params": {
+    "edges": [
+     [
+      0,
+      -34.9,
+      -17.6
+     ]
+    ],
+    "distance": "bed_ch",
+    "body": "RearShell",
+    "name": "BackBedChamfer"
+   }
+  },
+  {
+   "command": "solid.cylinder",
+   "params": {
+    "diameter": "col_d",
+    "height": "-z_bi",
+    "base": [
+     "hole_x",
+     "hole_x",
+     "z_bi"
+    ],
+    "operation": "join",
+    "targets": [
+     "RearShell"
+    ],
+    "name": "RearCol++"
+   }
+  },
+  {
+   "command": "solid.cylinder",
+   "params": {
+    "diameter": "col_d",
+    "height": "z_fo - pcb_t - 0.5 mm",
+    "base": [
+     "hole_x",
+     "hole_x",
+     "pcb_t"
+    ],
+    "operation": "join",
+    "targets": [
+     "FrontShell"
+    ],
+    "name": "FrontCol++"
+   }
+  },
+  {
+   "command": "solid.box",
+   "params": {
+    "corner": [
+     "hole_x",
+     "hole_x",
+     "z_bi"
+    ],
+    "length": "xi + 0.1 mm - hole_x",
+    "width": "n_in + 0.1 mm - hole_x",
+    "height": "-z_bi - lip_h",
+    "operation": "join",
+    "targets": [
+     "RearShell"
+    ],
+    "name": "RearWeb++"
+   }
+  },
+  {
+   "command": "solid.box",
+   "params": {
+    "corner": [
+     "hole_x",
+     "hole_x",
+     "pcb_t"
+    ],
+    "length": "xi + 0.1 mm - hole_x",
+    "width": "n_in + 0.1 mm - hole_x",
+    "height": "z_fo - pcb_t - 0.5 mm",
+    "operation": "join",
+    "targets": [
+     "FrontShell"
+    ],
+    "name": "FrontWeb++"
+   }
+  },
+  {
+   "command": "solid.cylinder",
+   "params": {
+    "diameter": "col_d",
+    "height": "-z_bi",
+    "base": [
+     "hole_x",
+     "-hole_x",
+     "z_bi"
+    ],
+    "operation": "join",
+    "targets": [
+     "RearShell"
+    ],
+    "name": "RearCol+-"
+   }
+  },
+  {
+   "command": "solid.cylinder",
+   "params": {
+    "diameter": "col_d",
+    "height": "z_fo - pcb_t - 0.5 mm",
+    "base": [
+     "hole_x",
+     "-hole_x",
+     "pcb_t"
+    ],
+    "operation": "join",
+    "targets": [
+     "FrontShell"
+    ],
+    "name": "FrontCol+-"
+   }
+  },
+  {
+   "command": "solid.box",
+   "params": {
+    "corner": [
+     "hole_x",
+     "-(xi + 0.1 mm)",
+     "z_bi"
+    ],
+    "length": "xi + 0.1 mm - hole_x",
+    "width": "xi + 0.1 mm - hole_x",
+    "height": "-z_bi - lip_h",
+    "operation": "join",
+    "targets": [
+     "RearShell"
+    ],
+    "name": "RearWeb+-"
+   }
+  },
+  {
+   "command": "solid.box",
+   "params": {
+    "corner": [
+     "hole_x",
+     "-(xi + 0.1 mm)",
+     "pcb_t"
+    ],
+    "length": "xi + 0.1 mm - hole_x",
+    "width": "xi + 0.1 mm - hole_x",
+    "height": "z_fo - pcb_t - 0.5 mm",
+    "operation": "join",
+    "targets": [
+     "FrontShell"
+    ],
+    "name": "FrontWeb+-"
+   }
+  },
+  {
+   "command": "solid.cylinder",
+   "params": {
+    "diameter": "col_d",
+    "height": "-z_bi",
+    "base": [
+     "-hole_x",
+     "hole_x",
+     "z_bi"
+    ],
+    "operation": "join",
+    "targets": [
+     "RearShell"
+    ],
+    "name": "RearCol-+"
+   }
+  },
+  {
+   "command": "solid.cylinder",
+   "params": {
+    "diameter": "col_d",
+    "height": "z_fo - pcb_t - 0.5 mm",
+    "base": [
+     "-hole_x",
+     "hole_x",
+     "pcb_t"
+    ],
+    "operation": "join",
+    "targets": [
+     "FrontShell"
+    ],
+    "name": "FrontCol-+"
+   }
+  },
+  {
+   "command": "solid.box",
+   "params": {
+    "corner": [
+     "-(xi + 0.1 mm)",
+     "hole_x",
+     "z_bi"
+    ],
+    "length": "xi + 0.1 mm - hole_x",
+    "width": "n_in + 0.1 mm - hole_x",
+    "height": "-z_bi - lip_h",
+    "operation": "join",
+    "targets": [
+     "RearShell"
+    ],
+    "name": "RearWeb-+"
+   }
+  },
+  {
+   "command": "solid.box",
+   "params": {
+    "corner": [
+     "-(xi + 0.1 mm)",
+     "hole_x",
+     "pcb_t"
+    ],
+    "length": "xi + 0.1 mm - hole_x",
+    "width": "n_in + 0.1 mm - hole_x",
+    "height": "z_fo - pcb_t - 0.5 mm",
+    "operation": "join",
+    "targets": [
+     "FrontShell"
+    ],
+    "name": "FrontWeb-+"
+   }
+  },
+  {
+   "command": "solid.cylinder",
+   "params": {
+    "diameter": "col_d",
+    "height": "-z_bi",
+    "base": [
+     "-hole_x",
+     "-hole_x",
+     "z_bi"
+    ],
+    "operation": "join",
+    "targets": [
+     "RearShell"
+    ],
+    "name": "RearCol--"
+   }
+  },
+  {
+   "command": "solid.cylinder",
+   "params": {
+    "diameter": "col_d",
+    "height": "z_fo - pcb_t - 0.5 mm",
+    "base": [
+     "-hole_x",
+     "-hole_x",
+     "pcb_t"
+    ],
+    "operation": "join",
+    "targets": [
+     "FrontShell"
+    ],
+    "name": "FrontCol--"
+   }
+  },
+  {
+   "command": "solid.box",
+   "params": {
+    "corner": [
+     "-(xi + 0.1 mm)",
+     "-(xi + 0.1 mm)",
+     "z_bi"
+    ],
+    "length": "xi + 0.1 mm - hole_x",
+    "width": "xi + 0.1 mm - hole_x",
+    "height": "-z_bi - lip_h",
+    "operation": "join",
+    "targets": [
+     "RearShell"
+    ],
+    "name": "RearWeb--"
+   }
+  },
+  {
+   "command": "solid.box",
+   "params": {
+    "corner": [
+     "-(xi + 0.1 mm)",
+     "-(xi + 0.1 mm)",
+     "pcb_t"
+    ],
+    "length": "xi + 0.1 mm - hole_x",
+    "width": "xi + 0.1 mm - hole_x",
+    "height": "z_fo - pcb_t - 0.5 mm",
+    "operation": "join",
+    "targets": [
+     "FrontShell"
+    ],
+    "name": "FrontWeb--"
+   }
+  },
+  {
+   "command": "sketch.create",
+   "params": {
+    "plane": "XY",
+    "offset": "z_bo",
+    "name": "SkRearHoles"
+   }
+  },
+  {
+   "command": "sketch.point",
+   "params": {
+    "point": [
+     "hole_x",
+     "hole_x"
+    ]
+   }
+  },
+  {
+   "command": "sketch.point",
+   "params": {
+    "point": [
+     "hole_x",
+     "-hole_x"
+    ]
+   }
+  },
+  {
+   "command": "sketch.point",
+   "params": {
+    "point": [
+     "-hole_x",
+     "hole_x"
+    ]
+   }
+  },
+  {
+   "command": "sketch.point",
+   "params": {
+    "point": [
+     "-hole_x",
+     "-hole_x"
+    ]
+   }
+  },
+  {
+   "command": "sketch.finish",
+   "params": {}
+  },
+  {
+   "command": "solid.hole",
+   "params": {
+    "sketch": "SkRearHoles",
+    "clearance": "M3",
+    "head": "ISO 4762",
+    "bridge": "0.2 mm",
+    "targets": [
+     "RearShell"
+    ],
+    "name": "ClampHoles"
+   }
+  },
+  {
+   "command": "sketch.create",
+   "params": {
+    "plane": "XY",
+    "offset": "pcb_t",
+    "name": "SkInsertHoles"
+   }
+  },
+  {
+   "command": "sketch.point",
+   "params": {
+    "point": [
+     "hole_x",
+     "hole_x"
+    ]
+   }
+  },
+  {
+   "command": "sketch.point",
+   "params": {
+    "point": [
+     "hole_x",
+     "-hole_x"
+    ]
+   }
+  },
+  {
+   "command": "sketch.point",
+   "params": {
+    "point": [
+     "-hole_x",
+     "hole_x"
+    ]
+   }
+  },
+  {
+   "command": "sketch.point",
+   "params": {
+    "point": [
+     "-hole_x",
+     "-hole_x"
+    ]
+   }
+  },
+  {
+   "command": "sketch.finish",
+   "params": {}
+  },
+  {
+   "command": "solid.hole",
+   "params": {
+    "sketch": "SkInsertHoles",
+    "diameter": "ins_d",
+    "depth": "ins_h",
+    "targets": [
+     "FrontShell"
+    ],
+    "name": "InsertHoles"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "lens_x",
+    "expression": "-2.3 mm",
+    "comment": "lens axis: \u00d816 cutout centre (129.7, 130.3) in KiCad"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "lens_y",
+    "expression": "1.7 mm",
+    "comment": "lens axis"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "module_gap",
+    "expression": "4.0 mm",
+    "comment": "module front face behind the board's bottom face (2.1-9.3 allowed; user decision 2026-12-01)"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "mod_t",
+    "expression": "1.635 mm",
+    "comment": "module PCB with back pads (module STEP Z -1.635)"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "cam_hx",
+    "expression": "10.5 mm",
+    "comment": "module holes: 21 x 12.5 mm, centred on the lens"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "cam_hy",
+    "expression": "6.25 mm",
+    "comment": "module holes"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "rib_w",
+    "expression": "3.6 mm",
+    "comment": "cradle rib width; stays inside the module outline (U2, J1 come up to its edges)"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "boss_h",
+    "expression": "1.0 mm",
+    "comment": "boss height above the rib: only the boss touches the module back"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "m2_pilot",
+    "expression": "1.7 mm",
+    "comment": "pilot for M2 thread-forming screws in PLA"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "pilot_h",
+    "expression": "6.0 mm",
+    "comment": "pilot depth"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "z_mb",
+    "expression": "-(module_gap + mod_t)",
+    "comment": "module back face"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "tri_d",
+    "expression": "14 mm",
+    "comment": "tripod boss"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "tri_top",
+    "expression": "-8.0 mm",
+    "comment": "tripod boss top (module back at z_mb)"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "tri_depth",
+    "expression": "6.5 mm",
+    "comment": "1/4-20 hole depth from the back face"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "tri_minor",
+    "expression": "5.25 mm",
+    "comment": "minor diameter of the printed 1/4-20 (custom C6.6x1.27x60: +0.25 on the major for PLA)"
+   }
+  },
+  {
+   "command": "solid.box",
+   "params": {
+    "corner": [
+     "lens_x - cam_hx - rib_w/2",
+     "lens_y - cam_hy - 2 mm",
+     "z_bi - 0.1 mm"
+    ],
+    "length": "rib_w",
+    "width": "2*cam_hy + 4 mm",
+    "height": "z_mb - boss_h - z_bi + 0.1 mm",
+    "operation": "join",
+    "targets": [
+     "RearShell"
+    ],
+    "name": "CradleRibW"
+   }
+  },
+  {
+   "command": "solid.box",
+   "params": {
+    "corner": [
+     "lens_x + cam_hx - rib_w/2",
+     "lens_y - cam_hy - 2 mm",
+     "z_bi - 0.1 mm"
+    ],
+    "length": "rib_w",
+    "width": "2*cam_hy + 4 mm",
+    "height": "z_mb - boss_h - z_bi + 0.1 mm",
+    "operation": "join",
+    "targets": [
+     "RearShell"
+    ],
+    "name": "CradleRibE"
+   }
+  },
+  {
+   "command": "solid.box",
+   "params": {
+    "corner": [
+     "lens_x - cam_hx",
+     "lens_y - 1 mm",
+     "z_bi - 0.1 mm"
+    ],
+    "length": "2*cam_hx",
+    "width": "2 mm",
+    "height": "tri_top - z_bi + 0.1 mm",
+    "operation": "join",
+    "targets": [
+     "RearShell"
+    ],
+    "name": "CradleWeb"
+   }
+  },
+  {
+   "command": "solid.cylinder",
+   "params": {
+    "diameter": "tri_d",
+    "base": [
+     "lens_x",
+     "lens_y",
+     "z_bi - 0.1 mm"
+    ],
+    "height": "tri_top - z_bi + 0.1 mm",
+    "operation": "join",
+    "targets": [
+     "RearShell"
+    ],
+    "name": "TripodBoss"
+   }
+  },
+  {
+   "command": "solid.cylinder",
+   "params": {
+    "diameter": "rib_w",
+    "base": [
+     "lens_x - cam_hx",
+     "lens_y - cam_hy",
+     "z_mb - boss_h - 0.05 mm"
+    ],
+    "height": "boss_h + 0.05 mm",
+    "operation": "join",
+    "targets": [
+     "RearShell"
+    ],
+    "name": "CamBossmm"
+   }
+  },
+  {
+   "command": "solid.cylinder",
+   "params": {
+    "diameter": "rib_w",
+    "base": [
+     "lens_x - cam_hx",
+     "lens_y + cam_hy",
+     "z_mb - boss_h - 0.05 mm"
+    ],
+    "height": "boss_h + 0.05 mm",
+    "operation": "join",
+    "targets": [
+     "RearShell"
+    ],
+    "name": "CamBossmp"
+   }
+  },
+  {
+   "command": "solid.cylinder",
+   "params": {
+    "diameter": "rib_w",
+    "base": [
+     "lens_x + cam_hx",
+     "lens_y - cam_hy",
+     "z_mb - boss_h - 0.05 mm"
+    ],
+    "height": "boss_h + 0.05 mm",
+    "operation": "join",
+    "targets": [
+     "RearShell"
+    ],
+    "name": "CamBosspm"
+   }
+  },
+  {
+   "command": "solid.cylinder",
+   "params": {
+    "diameter": "rib_w",
+    "base": [
+     "lens_x + cam_hx",
+     "lens_y + cam_hy",
+     "z_mb - boss_h - 0.05 mm"
+    ],
+    "height": "boss_h + 0.05 mm",
+    "operation": "join",
+    "targets": [
+     "RearShell"
+    ],
+    "name": "CamBosspp"
+   }
+  },
+  {
+   "command": "sketch.create",
+   "params": {
+    "plane": "XY",
+    "offset": "z_mb",
+    "name": "SkCamHoles"
+   }
+  },
+  {
+   "command": "sketch.point",
+   "params": {
+    "point": [
+     "lens_x - cam_hx",
+     "lens_y - cam_hy"
+    ]
+   }
+  },
+  {
+   "command": "sketch.point",
+   "params": {
+    "point": [
+     "lens_x - cam_hx",
+     "lens_y + cam_hy"
+    ]
+   }
+  },
+  {
+   "command": "sketch.point",
+   "params": {
+    "point": [
+     "lens_x + cam_hx",
+     "lens_y - cam_hy"
+    ]
+   }
+  },
+  {
+   "command": "sketch.point",
+   "params": {
+    "point": [
+     "lens_x + cam_hx",
+     "lens_y + cam_hy"
+    ]
+   }
+  },
+  {
+   "command": "sketch.finish",
+   "params": {}
+  },
+  {
+   "command": "solid.hole",
+   "params": {
+    "sketch": "SkCamHoles",
+    "diameter": "m2_pilot",
+    "depth": "pilot_h",
+    "targets": [
+     "RearShell"
+    ],
+    "name": "CamPilots"
+   }
+  },
+  {
+   "command": "solid.hole",
+   "params": {
+    "position": [
+     "lens_x",
+     "lens_y",
+     "z_bo"
+    ],
+    "diameter": "tri_minor",
+    "depth": "tri_depth",
+    "type": "drilled",
+    "tip_angle": 90,
+    "targets": [
+     "RearShell"
+    ],
+    "name": "TripodHole"
+   }
+  },
+  {
+   "command": "solid.thread",
+   "params": {
+    "face": [
+     0.325,
+     1.7,
+     -14.6
+    ],
+    "designation": "C6.6x1.27x60",
+    "modeled": true,
+    "name": "TripodThread"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "fov",
+    "expression": "79.3 deg",
+    "comment": "lens view angle (module drawing)"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "tfov",
+    "expression": "tan(fov/2)",
+    "comment": "slope of the view cone",
+    "unit": ""
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "led_r",
+    "expression": "11.5 mm",
+    "comment": "LED ring radius (D4-D15 centres)"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "dome_r",
+    "expression": "1.38 mm",
+    "comment": "LED lens radius (A-SC880IR3C, 2.76 dia)"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "led_h",
+    "expression": "2.3 mm",
+    "comment": "LED height above the board"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "ap_m",
+    "expression": "0.5 mm",
+    "comment": "opening margin past the outermost LED ray"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "z_led",
+    "expression": "pcb_t + led_h",
+    "comment": "LED dome top"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "sw1_x",
+    "expression": "-7.2 mm",
+    "comment": "SW1 RESET"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "sw2_x",
+    "expression": "-19.0 mm",
+    "comment": "SW2 BOOT"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "sw_y",
+    "expression": "-28.8 mm",
+    "comment": "SW1/SW2 row"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "act_z",
+    "expression": "pcb_t + 1.5 mm",
+    "comment": "TS-1187A actuator top"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "tg_w",
+    "expression": "6 mm",
+    "comment": "flexure tongue width"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "tg_t",
+    "expression": "1.0 mm",
+    "comment": "flexure tongue thickness"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "tg_slot",
+    "expression": "0.6 mm",
+    "comment": "slot round the tongue"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "tg_free",
+    "expression": "3 mm",
+    "comment": "stem axis to the tongue's free end"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "tg1_root",
+    "expression": "2.8 mm",
+    "comment": "SW1 tongue root (X), east, clear of the opening"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "tg2_root",
+    "expression": "-17.5 mm",
+    "comment": "SW2 tongue root (Y), north, clear of the opening and the corner column"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "stem_d",
+    "expression": "3 mm",
+    "comment": "flexure stem"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "stem_gap",
+    "expression": "0.2 mm",
+    "comment": "stem to actuator gap at rest"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "txt_h",
+    "expression": "2.5 mm",
+    "comment": "label height"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "txt_d",
+    "expression": "0.4 mm",
+    "comment": "label depth"
+   }
+  },
+  {
+   "command": "solid.cone",
+   "params": {
+    "base": [
+     "lens_x",
+     "lens_y",
+     "z_fi - 0.2 mm"
+    ],
+    "radius": "led_r + dome_r + ap_m + tfov*(z_fi - 0.2 mm - z_led)",
+    "top_radius": "led_r + dome_r + ap_m + tfov*(z_fo + 0.2 mm - z_led)",
+    "height": "t_front + 0.4 mm",
+    "operation": "cut",
+    "targets": [
+     "FrontShell"
+    ],
+    "name": "FrontOpening"
+   }
+  },
+  {
+   "command": "solid.box",
+   "params": {
+    "corner": [
+     "sw1_x - tg_free - tg_slot",
+     "sw_y - tg_w/2 - tg_slot",
+     "z_fi - 0.5 mm"
+    ],
+    "length": "tg1_root - sw1_x + tg_free + tg_slot",
+    "width": "tg_w + 2*tg_slot",
+    "height": "t_front + 0.6 mm",
+    "operation": "cut",
+    "targets": [
+     "FrontShell"
+    ],
+    "name": "Sw1Slot"
+   }
+  },
+  {
+   "command": "solid.box",
+   "params": {
+    "corner": [
+     "sw1_x - tg_free",
+     "sw_y - tg_w/2",
+     "z_fo - tg_t"
+    ],
+    "length": "tg1_root - sw1_x + tg_free + 0.5 mm",
+    "width": "tg_w",
+    "height": "tg_t",
+    "operation": "join",
+    "targets": [
+     "FrontShell"
+    ],
+    "name": "Sw1Tongue"
+   }
+  },
+  {
+   "command": "solid.cylinder",
+   "params": {
+    "diameter": "stem_d",
+    "base": [
+     "sw1_x",
+     "sw_y",
+     "act_z + stem_gap"
+    ],
+    "height": "z_fo - tg_t - act_z - stem_gap + 0.05 mm",
+    "operation": "join",
+    "targets": [
+     "FrontShell"
+    ],
+    "name": "Sw1Stem"
+   }
+  },
+  {
+   "command": "solid.box",
+   "params": {
+    "corner": [
+     "sw2_x - tg_w/2 - tg_slot",
+     "sw_y - tg_free - tg_slot",
+     "z_fi - 0.5 mm"
+    ],
+    "length": "tg_w + 2*tg_slot",
+    "width": "tg2_root - sw_y + tg_free + tg_slot",
+    "height": "t_front + 0.6 mm",
+    "operation": "cut",
+    "targets": [
+     "FrontShell"
+    ],
+    "name": "Sw2Slot"
+   }
+  },
+  {
+   "command": "solid.box",
+   "params": {
+    "corner": [
+     "sw2_x - tg_w/2",
+     "sw_y - tg_free",
+     "z_fo - tg_t"
+    ],
+    "length": "tg_w",
+    "width": "tg2_root - sw_y + tg_free + 0.5 mm",
+    "height": "tg_t",
+    "operation": "join",
+    "targets": [
+     "FrontShell"
+    ],
+    "name": "Sw2Tongue"
+   }
+  },
+  {
+   "command": "solid.cylinder",
+   "params": {
+    "diameter": "stem_d",
+    "base": [
+     "sw2_x",
+     "sw_y",
+     "act_z + stem_gap"
+    ],
+    "height": "z_fo - tg_t - act_z - stem_gap + 0.05 mm",
+    "operation": "join",
+    "targets": [
+     "FrontShell"
+    ],
+    "name": "Sw2Stem"
+   }
+  },
+  {
+   "command": "sketch.create",
+   "params": {
+    "plane": "XY",
+    "offset": "z_fo",
+    "name": "SkLabels"
+   }
+  },
+  {
+   "command": "sketch.text",
+   "params": {
+    "text": "RST",
+    "at": [
+     "sw1_x",
+     "sw_y + tg_w/2 + tg_slot + 1.2 mm"
+    ],
+    "height": "txt_h",
+    "align": "center"
+   }
+  },
+  {
+   "command": "sketch.text",
+   "params": {
+    "text": "BOOT",
+    "at": [
+     "sw2_x - tg_w/2 - tg_slot - 1.2 mm",
+     "sw_y + 2.5 mm"
+    ],
+    "height": "txt_h",
+    "angle": 90,
+    "align": "center"
+   }
+  },
+  {
+   "command": "sketch.finish",
+   "params": {}
+  },
+  {
+   "command": "solid.extrude",
+   "params": {
+    "sketch": "SkLabels",
+    "direction": "negative",
+    "distance": "txt_d",
+    "operation": "cut",
+    "targets": [
+     "FrontShell"
+    ],
+    "name": "Labels"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "vent_w",
+    "expression": "1.6 mm",
+    "comment": "vent slot width"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "vent_p",
+    "expression": "3 mm",
+    "comment": "vent pitch"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "usb_x",
+    "expression": "-19.4 mm",
+    "comment": "J2 USB-C mouth centre X"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "usb_z",
+    "expression": "3.28 mm",
+    "comment": "J2 mouth centre height"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "usb_w",
+    "expression": "12.4 mm",
+    "comment": "USB-C plug overmold opening width"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "usb_h",
+    "expression": "7.5 mm",
+    "comment": "USB-C plug overmold opening height"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "rj_y0",
+    "expression": "6.73 mm",
+    "comment": "J1 RJ45 opening south edge (jack 7.23 - 0.5)"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "rj_y1",
+    "expression": "23.78 mm",
+    "comment": "J1 RJ45 opening north edge (jack 23.28 + 0.5)"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "rj_z",
+    "expression": "-13.89 mm",
+    "comment": "J1 RJ45 opening bottom (jack -13.39 - 0.5)"
+   }
+  },
+  {
+   "command": "solid.box",
+   "params": {
+    "corner": [
+     "-30 mm - vent_w/2",
+     "-12 mm",
+     "z_bo - 0.1 mm"
+    ],
+    "length": "vent_w",
+    "width": "32 mm",
+    "height": "t_back + 0.2 mm",
+    "operation": "cut",
+    "targets": [
+     "RearShell"
+    ],
+    "name": "VentU2"
+   }
+  },
+  {
+   "command": "solid.pattern.rectangular",
+   "params": {
+    "features": [
+     "VentU2"
+    ],
+    "dir1": [
+     1,
+     0,
+     0
+    ],
+    "count1": 5,
+    "spacing1": "vent_p",
+    "name": "VentsU2"
+   }
+  },
+  {
+   "command": "solid.box",
+   "params": {
+    "corner": [
+     "-5 mm - vent_w/2",
+     "-27 mm",
+     "z_bo - 0.1 mm"
+    ],
+    "length": "vent_w",
+    "width": "18 mm",
+    "height": "t_back + 0.2 mm",
+    "operation": "cut",
+    "targets": [
+     "RearShell"
+    ],
+    "name": "VentU6"
+   }
+  },
+  {
+   "command": "solid.pattern.rectangular",
+   "params": {
+    "features": [
+     "VentU6"
+    ],
+    "dir1": [
+     1,
+     0,
+     0
+    ],
+    "count1": 8,
+    "spacing1": "vent_p",
+    "name": "VentsU6"
+   }
+  },
+  {
+   "command": "solid.box",
+   "params": {
+    "corner": [
+     "xi - 0.5 mm",
+     "rj_y0",
+     "rj_z"
+    ],
+    "length": "wall + 1 mm",
+    "width": "rj_y1 - rj_y0",
+    "height": "-rj_z + 0.1 mm",
+    "operation": "cut",
+    "targets": [
+     "RearShell"
+    ],
+    "name": "Rj45Slot"
+   }
+  },
+  {
+   "command": "solid.box",
+   "params": {
+    "corner": [
+     "xi - 0.5 mm",
+     "rj_y0",
+     "-lip_h - 0.1 mm"
+    ],
+    "length": "wall + 1 mm",
+    "width": "rj_y1 - rj_y0",
+    "height": "lip_h + 0.1 mm",
+    "operation": "cut",
+    "targets": [
+     "FrontShell"
+    ],
+    "name": "Rj45TongueNotch"
+   }
+  },
+  {
+   "command": "solid.box",
+   "params": {
+    "corner": [
+     "usb_x - usb_w/2",
+     "n_in - 0.5 mm",
+     "-lip_h - 0.1 mm"
+    ],
+    "length": "usb_w",
+    "width": "wall + 1 mm",
+    "height": "usb_z + usb_h/2 + lip_h + 0.1 mm",
+    "operation": "cut",
+    "targets": [
+     "FrontShell"
+    ],
+    "name": "UsbSlot"
+   }
+  },
+  {
+   "command": "solid.box",
+   "params": {
+    "corner": [
+     "usb_x - usb_w/2",
+     "n_in - 0.5 mm",
+     "usb_z - usb_h/2"
+    ],
+    "length": "usb_w",
+    "width": "wall + 1 mm",
+    "height": "-(usb_z - usb_h/2) + 0.1 mm",
+    "operation": "cut",
+    "targets": [
+     "RearShell"
+    ],
+    "name": "UsbRearNotch"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "tip_h",
+    "expression": "5.5 mm",
+    "comment": "lens tip above the module front face (drawing)"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "lens_r",
+    "expression": "2.5 mm",
+    "comment": "lens radius (\u00d85)"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "z_tip",
+    "expression": "tip_h - module_gap",
+    "comment": "lens tip"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "blk_h",
+    "expression": "4.5 mm",
+    "comment": "lens holder block height above the module front face (estimated from the drawing)"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "z_blk",
+    "expression": "blk_h - module_gap",
+    "comment": "lens holder block top"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "filter_d",
+    "expression": "8.0 mm",
+    "comment": "850 nm band-pass filter \u00d88 x 1.0"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "filter_t",
+    "expression": "1.0 mm",
+    "comment": "filter thickness"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "filter_gap",
+    "expression": "0.3 mm",
+    "comment": "filter underside above the lens tip"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "z_seat",
+    "expression": "z_tip + filter_gap",
+    "comment": "filter seat"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "pocket_d",
+    "expression": "8.15 mm",
+    "comment": "filter pocket (crush ribs hold the filter)"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "pocket_h",
+    "expression": "1.2 mm",
+    "comment": "filter pocket depth"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "ledge_r",
+    "expression": "3.2 mm",
+    "comment": "bore under the filter: clears the lens barrel, carries the filter"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "cut_r",
+    "expression": "8.0 mm",
+    "comment": "board lens cutout radius"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "spig_r",
+    "expression": "7.9 mm",
+    "comment": "ring spigot radius"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "ring_r",
+    "expression": "9.2 mm",
+    "comment": "ring outer radius (LED bodies from r 9.58)"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "ring_bot",
+    "expression": "z_blk + 0.5 mm",
+    "comment": "ring bottom: 0.5 mm above the lens-holder top"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "ring_top",
+    "expression": "max(z_led + 0.3 mm, z_seat + pocket_h)",
+    "comment": "flare shield top, above the LED domes"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "fov_m",
+    "expression": "0.3 mm",
+    "comment": "margin outside the view cone"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "z_sh",
+    "expression": "pcb_t - (cut_r - spig_r)",
+    "comment": "45\u00b0 shoulder start: rests on the cutout's top edge"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "rib_t",
+    "expression": "0.6 mm",
+    "comment": "crush rib width"
+   }
+  },
+  {
+   "command": "solid.cylinder",
+   "params": {
+    "radius": "spig_r",
+    "base": [
+     "lens_x",
+     "lens_y",
+     "ring_bot"
+    ],
+    "height": "z_sh - ring_bot",
+    "operation": "new",
+    "body_name": "FilterRing",
+    "name": "RingSpigot"
+   }
+  },
+  {
+   "command": "solid.cone",
+   "params": {
+    "radius": "spig_r",
+    "top_radius": "ring_r",
+    "base": [
+     "lens_x",
+     "lens_y",
+     "z_sh"
+    ],
+    "height": "ring_r - spig_r",
+    "operation": "join",
+    "targets": [
+     "FilterRing"
+    ],
+    "name": "RingShoulder"
+   }
+  },
+  {
+   "command": "solid.cylinder",
+   "params": {
+    "radius": "ring_r",
+    "base": [
+     "lens_x",
+     "lens_y",
+     "z_sh + ring_r - spig_r"
+    ],
+    "height": "ring_top - z_sh - (ring_r - spig_r)",
+    "operation": "join",
+    "targets": [
+     "FilterRing"
+    ],
+    "name": "RingShield"
+   }
+  },
+  {
+   "command": "solid.cylinder",
+   "params": {
+    "radius": "ledge_r",
+    "base": [
+     "lens_x",
+     "lens_y",
+     "ring_bot - 0.1 mm"
+    ],
+    "height": "z_seat - ring_bot + 0.1 mm",
+    "operation": "cut",
+    "targets": [
+     "FilterRing"
+    ],
+    "name": "RingBore"
+   }
+  },
+  {
+   "command": "solid.cylinder",
+   "params": {
+    "diameter": "pocket_d",
+    "base": [
+     "lens_x",
+     "lens_y",
+     "z_seat"
+    ],
+    "height": "pocket_h",
+    "operation": "cut",
+    "targets": [
+     "FilterRing"
+    ],
+    "name": "FilterPocket"
+   }
+  },
+  {
+   "command": "solid.cone",
+   "params": {
+    "radius": "lens_r + tfov*filter_gap + fov_m",
+    "top_radius": "lens_r + tfov*(ring_top + 0.1 mm - z_tip) + fov_m",
+    "base": [
+     "lens_x",
+     "lens_y",
+     "z_seat"
+    ],
+    "height": "ring_top + 0.1 mm - z_seat",
+    "operation": "cut",
+    "targets": [
+     "FilterRing"
+    ],
+    "name": "RingViewCone"
+   }
+  },
+  {
+   "command": "solid.box",
+   "params": {
+    "corner": [
+     "lens_x + spig_r - 0.1 mm",
+     "lens_y - rib_t/2",
+     "ring_bot"
+    ],
+    "length": "cut_r + 0.05 mm - spig_r + 0.1 mm",
+    "width": "rib_t",
+    "height": "z_sh - ring_bot",
+    "operation": "join",
+    "targets": [
+     "FilterRing"
+    ],
+    "name": "SpigotRib"
+   }
+  },
+  {
+   "command": "solid.box",
+   "params": {
+    "corner": [
+     "lens_x + filter_d/2 - 0.03 mm",
+     "lens_y - rib_t/2",
+     "z_seat"
+    ],
+    "length": "pocket_d/2 - filter_d/2 + 0.03 mm + 0.1 mm",
+    "width": "rib_t",
+    "height": "pocket_h",
+    "operation": "join",
+    "targets": [
+     "FilterRing"
+    ],
+    "name": "PocketRib"
+   }
+  },
+  {
+   "command": "solid.pattern.circular",
+   "params": {
+    "features": [
+     "SpigotRib",
+     "PocketRib"
+    ],
+    "axis": {
+     "origin": [
+      "lens_x",
+      "lens_y",
+      "0 mm"
+     ],
+     "dir": [
+      0,
+      0,
+      1
+     ]
+    },
+    "count": 3,
+    "name": "CrushRibs"
+   }
+  },
+  {
+   "command": "body.print_face",
+   "params": {
+    "body": "FrontShell",
+    "point": [
+     27.43,
+     1.58,
+     14.62
+    ]
+   }
+  },
+  {
+   "command": "body.print_face",
+   "params": {
+    "body": "RearShell",
+    "point": [
+     3.62,
+     30.74,
+     -17.6
+    ]
+   }
+  },
+  {
+   "command": "body.print_face",
+   "params": {
+    "body": "FilterRing",
+    "point": [
+     -0.29,
+     -3.81,
+     1.0
+    ]
+   }
+  },
+  {
+   "command": "component.from_bodies",
+   "params": {
+    "bodies": [
+     "FrontShell",
+     "RearShell",
+     "FilterRing"
+    ]
+   }
+  },
+  {
+   "command": "file.export",
+   "params": {
+    "path": "../build/front-shell.3mf",
+    "bodies": [
+     "FrontShell"
+    ],
+    "lay_on_print_faces": true
+   }
+  },
+  {
+   "command": "file.export",
+   "params": {
+    "path": "../build/rear-shell.3mf",
+    "bodies": [
+     "RearShell"
+    ],
+    "lay_on_print_faces": true
+   }
+  },
+  {
+   "command": "file.export",
+   "params": {
+    "path": "../build/filter-ring.3mf",
+    "bodies": [
+     "FilterRing"
+    ],
+    "lay_on_print_faces": true
+   }
+  },
+  {
+   "command": "file.export_step",
+   "params": {
+    "path": "../build/espion-cam-enclosure.step"
+   }
+  }
+ ]
+}

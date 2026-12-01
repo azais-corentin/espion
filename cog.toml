@@ -11,6 +11,8 @@ scopes = [
   "hardware",
   # hardware/lib: symbols, footprints, 3D models.
   "hardware-lib",
+  # hardware/enclosure: the 3D-printed enclosure and the board + camera assembly.
+  "enclosure",
   # .omp/extensions/kicad.
   "kicad-toolkit",
   # .omp skills.

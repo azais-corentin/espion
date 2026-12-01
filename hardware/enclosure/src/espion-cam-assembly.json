@@ -1,0 +1,682 @@
+{
+ "commands": [
+  {
+   "command": "file.insert_step",
+   "params": {
+    "path": "../build/espion-cam-board.step"
+   }
+  },
+  {
+   "command": "file.insert_step",
+   "params": {
+    "path": "../../lib/Module_SZYTF.3dshapes/SZYTF_OV9281_WX-1M-9281-79.step"
+   }
+  },
+  {
+   "command": "occurrence.move",
+   "params": {
+    "occurrence": "espion-cam-board:1",
+    "space": "world",
+    "translate": [
+     -132,
+     132,
+     0
+    ],
+    "move_grounded": true
+   }
+  },
+  {
+   "command": "occurrence.move",
+   "params": {
+    "occurrence": "SZYTF_OV9281_WX-1M-9281-79:1",
+    "space": "world",
+    "to_matrix": [
+     [
+      -1,
+      0,
+      0,
+      -2.3
+     ],
+     [
+      0,
+      -1,
+      0,
+      1.7
+     ],
+     [
+      0,
+      0,
+      1,
+      -4.0
+     ],
+     [
+      0,
+      0,
+      0,
+      1
+     ]
+    ]
+   }
+  },
+  {
+   "command": "component.insert_design",
+   "params": {
+    "path": "../build/espion-cam-enclosure.sc",
+    "structure": true
+   }
+  },
+  {
+   "command": "solid.cylinder",
+   "params": {
+    "diameter": 8.0,
+    "height": 1.0,
+    "base": [
+     -2.3,
+     1.7,
+     1.8
+    ],
+    "operation": "new",
+    "body_name": "IRFilter_850nm_D8x1",
+    "name": "IRFilter"
+   }
+  },
+  {
+   "command": "solid.cylinder",
+   "params": {
+    "diameter": 4.5,
+    "height": 6.0,
+    "base": [
+     28.5,
+     28.5,
+     1.62
+    ],
+    "operation": "new",
+    "body_name": "HeatSetInsert_M3_1",
+    "name": "Insert1"
+   }
+  },
+  {
+   "command": "solid.cylinder",
+   "params": {
+    "diameter": 3.0,
+    "height": 6.2,
+    "base": [
+     28.5,
+     28.5,
+     1.52
+    ],
+    "operation": "cut",
+    "targets": [
+     "HeatSetInsert_M3_1"
+    ],
+    "name": "InsertBore1"
+   }
+  },
+  {
+   "command": "solid.cylinder",
+   "params": {
+    "diameter": 4.5,
+    "height": 6.0,
+    "base": [
+     -28.5,
+     28.5,
+     1.62
+    ],
+    "operation": "new",
+    "body_name": "HeatSetInsert_M3_2",
+    "name": "Insert2"
+   }
+  },
+  {
+   "command": "solid.cylinder",
+   "params": {
+    "diameter": 3.0,
+    "height": 6.2,
+    "base": [
+     -28.5,
+     28.5,
+     1.52
+    ],
+    "operation": "cut",
+    "targets": [
+     "HeatSetInsert_M3_2"
+    ],
+    "name": "InsertBore2"
+   }
+  },
+  {
+   "command": "solid.cylinder",
+   "params": {
+    "diameter": 4.5,
+    "height": 6.0,
+    "base": [
+     28.5,
+     -28.5,
+     1.62
+    ],
+    "operation": "new",
+    "body_name": "HeatSetInsert_M3_3",
+    "name": "Insert3"
+   }
+  },
+  {
+   "command": "solid.cylinder",
+   "params": {
+    "diameter": 3.0,
+    "height": 6.2,
+    "base": [
+     28.5,
+     -28.5,
+     1.52
+    ],
+    "operation": "cut",
+    "targets": [
+     "HeatSetInsert_M3_3"
+    ],
+    "name": "InsertBore3"
+   }
+  },
+  {
+   "command": "solid.cylinder",
+   "params": {
+    "diameter": 4.5,
+    "height": 6.0,
+    "base": [
+     -28.5,
+     -28.5,
+     1.62
+    ],
+    "operation": "new",
+    "body_name": "HeatSetInsert_M3_4",
+    "name": "Insert4"
+   }
+  },
+  {
+   "command": "solid.cylinder",
+   "params": {
+    "diameter": 3.0,
+    "height": 6.2,
+    "base": [
+     -28.5,
+     -28.5,
+     1.52
+    ],
+    "operation": "cut",
+    "targets": [
+     "HeatSetInsert_M3_4"
+    ],
+    "name": "InsertBore4"
+   }
+  },
+  {
+   "command": "component.create",
+   "params": {
+    "name": "IRFilter",
+    "parent": "root",
+    "activate": false
+   }
+  },
+  {
+   "command": "component.move_bodies",
+   "params": {
+    "bodies": [
+     "IRFilter_850nm_D8x1"
+    ],
+    "component": "IRFilter"
+   }
+  },
+  {
+   "command": "component.create",
+   "params": {
+    "name": "HeatSetInsertsM3",
+    "parent": "root",
+    "activate": false
+   }
+  },
+  {
+   "command": "component.move_bodies",
+   "params": {
+    "bodies": [
+     "HeatSetInsert_M3_1",
+     "HeatSetInsert_M3_2",
+     "HeatSetInsert_M3_3",
+     "HeatSetInsert_M3_4"
+    ],
+    "component": "HeatSetInsertsM3"
+   }
+  },
+  {
+   "command": "parts.insert",
+   "params": {
+    "family": "socket_head_cap_screw",
+    "size": "M3",
+    "length": 20,
+    "point": [
+     28.5,
+     28.5,
+     -14.1
+    ],
+    "direction": [
+     0,
+     0,
+     -1
+    ],
+    "name": "M3x20_SHCS_1"
+   }
+  },
+  {
+   "command": "parts.insert",
+   "params": {
+    "family": "socket_head_cap_screw",
+    "size": "M3",
+    "length": 20,
+    "point": [
+     -28.5,
+     28.5,
+     -14.1
+    ],
+    "direction": [
+     0,
+     0,
+     -1
+    ],
+    "name": "M3x20_SHCS_2"
+   }
+  },
+  {
+   "command": "parts.insert",
+   "params": {
+    "family": "socket_head_cap_screw",
+    "size": "M3",
+    "length": 20,
+    "point": [
+     28.5,
+     -28.5,
+     -14.1
+    ],
+    "direction": [
+     0,
+     0,
+     -1
+    ],
+    "name": "M3x20_SHCS_3"
+   }
+  },
+  {
+   "command": "parts.insert",
+   "params": {
+    "family": "socket_head_cap_screw",
+    "size": "M3",
+    "length": 20,
+    "point": [
+     -28.5,
+     -28.5,
+     -14.1
+    ],
+    "direction": [
+     0,
+     0,
+     -1
+    ],
+    "name": "M3x20_SHCS_4"
+   }
+  },
+  {
+   "command": "parts.insert",
+   "params": {
+    "family": "socket_head_cap_screw",
+    "size": "M2",
+    "length": 6,
+    "point": [
+     -12.8,
+     -4.55,
+     -4.0
+    ],
+    "direction": [
+     0,
+     0,
+     1
+    ],
+    "name": "M2x6_1"
+   }
+  },
+  {
+   "command": "parts.insert",
+   "params": {
+    "family": "socket_head_cap_screw",
+    "size": "M2",
+    "length": 6,
+    "point": [
+     -12.8,
+     7.95,
+     -4.0
+    ],
+    "direction": [
+     0,
+     0,
+     1
+    ],
+    "name": "M2x6_2"
+   }
+  },
+  {
+   "command": "parts.insert",
+   "params": {
+    "family": "socket_head_cap_screw",
+    "size": "M2",
+    "length": 6,
+    "point": [
+     8.2,
+     -4.55,
+     -4.0
+    ],
+    "direction": [
+     0,
+     0,
+     1
+    ],
+    "name": "M2x6_3"
+   }
+  },
+  {
+   "command": "parts.insert",
+   "params": {
+    "family": "socket_head_cap_screw",
+    "size": "M2",
+    "length": 6,
+    "point": [
+     8.2,
+     7.95,
+     -4.0
+    ],
+    "direction": [
+     0,
+     0,
+     1
+    ],
+    "name": "M2x6_4"
+   }
+  },
+  {
+   "command": "solid.box",
+   "params": {
+    "corner": [
+     -10.3,
+     14.0,
+     -2.9
+    ],
+    "length": 16.0,
+    "width": 5.5,
+    "height": 0.2999999999999998,
+    "operation": "new",
+    "body_name": "FFC_stand-in",
+    "name": "FfcA"
+   }
+  },
+  {
+   "command": "solid.box",
+   "params": {
+    "corner": [
+     -10.3,
+     19.2,
+     -2.9
+    ],
+    "length": 16.0,
+    "width": 0.3000000000000007,
+    "height": 2.41,
+    "operation": "join",
+    "targets": [
+     "FFC_stand-in"
+    ],
+    "name": "FfcB"
+   }
+  },
+  {
+   "command": "solid.box",
+   "params": {
+    "corner": [
+     -10.3,
+     19.2,
+     -0.79
+    ],
+    "length": 16.0,
+    "width": 9.8,
+    "height": 0.30000000000000004,
+    "operation": "join",
+    "targets": [
+     "FFC_stand-in"
+    ],
+    "name": "FfcC"
+   }
+  },
+  {
+   "command": "solid.cylinder",
+   "params": {
+    "radius": 1.6,
+    "height": 16,
+    "base": [
+     -10.3,
+     29.0,
+     0.81
+    ],
+    "axis": "X",
+    "operation": "new",
+    "body_name": "FfcLoop",
+    "name": "FfcLoopOuter"
+   }
+  },
+  {
+   "command": "solid.cylinder",
+   "params": {
+    "radius": 1.3,
+    "height": 17,
+    "base": [
+     -10.8,
+     29.0,
+     0.81
+    ],
+    "axis": "X",
+    "operation": "cut",
+    "targets": [
+     "FfcLoop"
+    ],
+    "name": "FfcLoopInner"
+   }
+  },
+  {
+   "command": "solid.box",
+   "params": {
+    "corner": [
+     -11.3,
+     26.0,
+     -1.0
+    ],
+    "length": 18.0,
+    "width": 3.0,
+    "height": 4.0,
+    "operation": "cut",
+    "targets": [
+     "FfcLoop"
+    ],
+    "name": "FfcLoopHalf"
+   }
+  },
+  {
+   "command": "solid.box",
+   "params": {
+    "corner": [
+     -10.3,
+     24.5,
+     2.11
+    ],
+    "length": 16.0,
+    "width": 4.5,
+    "height": 0.30000000000000027,
+    "operation": "join",
+    "targets": [
+     "FfcLoop"
+    ],
+    "name": "FfcE"
+   }
+  },
+  {
+   "command": "solid.combine",
+   "params": {
+    "target": "FFC_stand-in",
+    "tools": [
+     "FfcLoop"
+    ],
+    "operation": "join",
+    "name": "FfcJoin"
+   }
+  },
+  {
+   "command": "solid.cylinder",
+   "params": {
+    "radius": 1.0,
+    "height": 4.6,
+    "base": [
+     13.4,
+     30.9,
+     2.6
+    ],
+    "axis": "Y",
+    "operation": "new",
+    "body_name": "TRIG_pigtail_stand-in",
+    "name": "Pigtail0"
+   }
+  },
+  {
+   "command": "solid.cylinder",
+   "params": {
+    "radius": 1.0,
+    "height": 6.6,
+    "base": [
+     13.4,
+     34.5,
+     -3.0
+    ],
+    "axis": "Z",
+    "operation": "join",
+    "targets": [
+     "TRIG_pigtail_stand-in"
+    ],
+    "name": "Pigtail1"
+   }
+  },
+  {
+   "command": "solid.cylinder",
+   "params": {
+    "radius": 1.0,
+    "height": 7.2,
+    "base": [
+     7.2,
+     34.5,
+     -2.0
+    ],
+    "axis": "X",
+    "operation": "join",
+    "targets": [
+     "TRIG_pigtail_stand-in"
+    ],
+    "name": "Pigtail2"
+   }
+  },
+  {
+   "command": "solid.cylinder",
+   "params": {
+    "radius": 1.0,
+    "height": 18.0,
+    "base": [
+     8.2,
+     17.5,
+     -2.0
+    ],
+    "axis": "Y",
+    "operation": "join",
+    "targets": [
+     "TRIG_pigtail_stand-in"
+    ],
+    "name": "Pigtail3"
+   }
+  },
+  {
+   "command": "solid.cylinder",
+   "params": {
+    "radius": 1.0,
+    "height": 6.8,
+    "base": [
+     8.2,
+     18.5,
+     -7.8
+    ],
+    "axis": "Z",
+    "operation": "join",
+    "targets": [
+     "TRIG_pigtail_stand-in"
+    ],
+    "name": "Pigtail4"
+   }
+  },
+  {
+   "command": "solid.cylinder",
+   "params": {
+    "radius": 1.0,
+    "height": 13.2,
+    "base": [
+     -4.0,
+     18.5,
+     -6.8
+    ],
+    "axis": "X",
+    "operation": "join",
+    "targets": [
+     "TRIG_pigtail_stand-in"
+    ],
+    "name": "Pigtail5"
+   }
+  },
+  {
+   "command": "solid.cylinder",
+   "params": {
+    "radius": 1.0,
+    "height": 24.5,
+    "base": [
+     -3.0,
+     -6.0,
+     -6.8
+    ],
+    "axis": "Y",
+    "operation": "join",
+    "targets": [
+     "TRIG_pigtail_stand-in"
+    ],
+    "name": "Pigtail6"
+   }
+  },
+  {
+   "command": "component.create",
+   "params": {
+    "name": "CableStandIns",
+    "parent": "root",
+    "activate": false
+   }
+  },
+  {
+   "command": "component.move_bodies",
+   "params": {
+    "bodies": [
+     "FFC_stand-in",
+     "TRIG_pigtail_stand-in"
+    ],
+    "component": "CableStandIns"
+   }
+  },
+  {
+   "command": "file.export_step",
+   "params": {
+    "path": "../build/espion-cam-assembly.step"
+   }
+  }
+ ]
+}

@@ -4,7 +4,7 @@
     "solidcraft": {
       "type": "stdio",
       "command": "nix",
-      "args": ["develop", "--command", "solidcraft-cli", "mcp", "--param-check", "warn", "--allow-path", "hardware/lib"],
+      "args": ["develop", "--command", "solidcraft-cli", "mcp", "--param-check", "warn", "--allow-path", "hardware/lib", "--allow-path", "hardware/enclosure"],
       "timeout": 120000
     },
     "egui": {

@@ -45,7 +45,8 @@ Licensed under CERN-OHL-P-2.0 (`../LICENSE`).
   calibration (no gyroscope). [imu](../../docs/hardware/imu.md)
 - **Mechanical:** 4 × M3 plated mounting holes H1–H4, each pad on GND, kept clear of the PoE
   cable-side copper; 3 NPTH tooling holes TOOL1–TOOL3 (board-only) for JLCPCB Economic PCBA.
-  [layout](../../docs/hardware/layout.md#board-and-stack-up)
+  [layout](../../docs/hardware/layout.md#board-and-stack-up). The 3D-printed enclosure and the
+  board + camera assembly are in [`../enclosure/`](../enclosure/README.md).
 
 Assembly: everything on the top side is machine-placed by JLCPCB Economic PCBA except the
 hand-assembly list (`assembly.hand` in `.omp/kicad.json`; reasons in

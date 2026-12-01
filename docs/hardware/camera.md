@@ -56,7 +56,8 @@ FFC pin table (drawing), which J4 copies one to one:
 - A bottom keep-out keeps the module outline free: 25 × 23.86 mm around the lens axis. The neighbours
   on the bottom side are the PoE module U2 to the west and the RJ45 J1 to the east. Both gaps are
   small, and the module's ±0.2 mm size tolerance shrinks each of them (`kicad_query distance`).
-- The board has no fixing for the module. The enclosure holds it by its four Ø2.2 mm holes.
+- The board has no fixing for the module. The enclosure holds it by its four Ø2.2 mm holes
+  ([enclosure](../../hardware/enclosure/README.md)).
 
 ### Heights
 
@@ -70,6 +71,10 @@ Distances are measured from the board's bottom face, toward the back of the prod
   board.
 - So the enclosure must place the module's front face 2.1–9.3 mm behind the bottom face. At 2.1 mm
   the lens tip stands 1.8 mm above the top face, inside the cutout.
+- **The enclosure sets the front face 4.0 mm behind the board** (user decision, 2026-12-01), inside
+  that range: the lens tip then sits 0.1 mm below the top face. A ring pressed into the lens cutout
+  holds an 850 nm band-pass filter just in front of the tip and shields the lens from the LED ring
+  ([enclosure](../../hardware/enclosure/README.md#decisions)).
 - The lens cone for parts on the top side assumes the worst case, the tip 5.4 mm down. A part h mm
   tall must sit at least r0 + tan(79.3°/2) × h from the lens axis, where r0 = lens radius + tan(79.3°/2)
   × 5.4 mm. The numbers are held by the `layout` entry "lens view cone" in `.omp/kicad.json`, which
