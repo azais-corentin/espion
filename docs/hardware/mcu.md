@@ -199,8 +199,9 @@ ground lead to C46.2 or C47.2 (a consequence of the 2026-11-11 decision).
 
 **PPS loop-back.** GPIO32 drives the EMAC's PTP PPS output (GPIO-matrix signal
 `emac_ptp_pps_pad_out`, ESP32-P4 TRM p.1007); R34, a link, ties it to GPIO33, which a GPIO
-ETM event channel captures (TRM p.1017). It is not confirmed that a GPIO ETM event fires on a
-pad the EMAC drives as an output; with the loop-back the capture works either way, and
+ETM event channel captures (TRM p.1017). On the ESP32-P4-ETH dev board a GPIO ETM event fires
+on the pad the EMAC drives itself (`firmware/poc-p4-stream/README.md`, "Measured: ETM and
+PPS"), so the capture works without the loop-back too; it stays as a second path, and
 removing R34 frees GPIO33.
 
 **Other probe points on the top side** (part pads, none under another part; the camera module

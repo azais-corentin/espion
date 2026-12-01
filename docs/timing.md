@@ -18,16 +18,28 @@ The grandmaster also drives its own XVS through its own PPS servo, like every ot
 ## 1. Network time (PTP over Ethernet)
 
 - **Protocol**: IEEE 1588-2019 (PTPv2.1), run by [statime](https://github.com/pendulum-project/statime) as an
-  ordinary clock. End-to-end delay mechanism, UDP/IPv4 multicast (224.0.1.129, event port 319, general port 320). Domain
-  0 by default; configurable so the rig can share a LAN with other PTP gear.
+  ordinary clock. End-to-end delay mechanism, UDP multicast, event port 319, general port 320: IPv4 to
+  224.0.1.129 (IGMP) on the product's DHCP network, or IPv6 link-local to `ff02::181` (MLD), which
+  `poc-p4-stream` runs against ptp4l; the timestamp matching handles both. Domain 0 by default;
+  configurable so the rig can share a LAN with other PTP gear.
 - **Clock**: each board's PTP clock is the EMAC system time. It advances by a sub-second increment on every
-  tick of its reference clock: the 40 MHz crystal (25 ns, the ESP-IDF default) or PLL_F80M (12.5 ns), chosen
-  by `HP_SYS_CLKRST_EMAC_PTP_REF_CLK_SRC_SEL` (TRM chapter 11).
-  statime steers its rate through the addend register and steps it when the offset is large.
+  tick of its reference clock, the 40 MHz crystal or PLL_F80M (12.5 ns), chosen by
+  `HP_SYS_CLKRST_EMAC_PTP_REF_CLK_SRC_SEL` (TRM chapter 11). The firmware runs PLL_F80M with **binary
+  rollover** (sub-seconds in units of 2⁻³¹ s) and an increment of 28 units (13.04 ns), the shortest that
+  leaves 3 % of steering room: binary rollover is the one whose PPS gives regular rates above 1 Hz
+  (section 2). statime steers its rate through the addend register and steps it when the offset is large.
+  Measured on the ESP32-P4-ETH (`firmware/poc-p4-stream/README.md`, "PTP checks"): the rate within ±0.2 ppm
+  of the SYSTIMER at the nominal addend and at ±100 ppm off it; a step lands 2 to 10 increments short of
+  the asked offset, a constant per configuration.
 - **Timestamps**: the EMAC stamps Sync and Delay_Req in hardware at the MII, on send and receive, so software
-  latency never enters the offset.
+  latency never enters the offset. RX stamps only PTP messages (the MAC's message filter, `SNAPTYPSEL` 1):
+  stamping every received frame locked the RX path up after RX FIFO overflows on the dev board.
 - **Network time** is the current grandmaster's PTP time; on the wire, `u64` ns ([protocol.md](protocol.md)).
 - **Rates** (start values, tune on hardware): Announce 1 Hz, Sync 8 Hz (two-step), Delay_Req 8 Hz.
+- **CPU**: statime computes in f64, in software on the P4: with its Kalman filter its longest call measured
+  635 000 cycles (1.6 ms) alone and 1.44 million (3.6 ms) beside the camera stream, with its basic filter
+  338 000 (0.84 ms). Run it where such a stall delays nothing time-critical (not on the executor of the
+  encode and send tasks), or with the basic filter.
 
 ### Grandmaster election (BMCA, with failover)
 
@@ -48,7 +60,8 @@ No host is involved: the boards elect a grandmaster with PTP's Best Master Clock
    clock; the PPS servo sees the step and restarts (section 2).
 
 espion-sync only listens, as a slave-only clock (clockClass 255), and reports the current grandmaster and each
-board's state. To check in statime: changing clockClass and priority2 at runtime (rules 2, 3).
+board's state. statime 0.4 fixes clockClass and the priorities when the instance is created and has no way
+to change them at runtime, so rules 2 and 3 need a statime change (upstream, or a patched copy).
 
 ### Network
 
@@ -57,27 +70,39 @@ board's state. To check in statime: changing clockClass and priority2 at runtime
   so PTP frames rarely wait behind full-size frames. statime's filter drops the outliers that do.
 - If queuing shows in the offsets: send Delay_Req as unicast, use a lower-latency switch (1 Gbit/s uplinks),
   or a switch with a PTP transparent clock.
+- Not through a router: a home router forwarding multicast in software delayed host → board multicast by
+  280 µs to 17.5 ms (352 µs median) against 113 to 236 µs unicast; statime never converged there (path
+  delay about 250 µs ± 30 to 100 µs, about two steps a second). Its mechanics (BMCA, failover, every event
+  message stamped) worked.
 
 ## 2. PTP clock → P4 local time (PPS)
 
-- The EMAC drives a **PPS** output from its PTP clock onto a GPIO with a test point. Edges fall on whole
-  network-time periods. Rate still to choose: 1 Hz with digital rollover (nanosecond sub-seconds, like the
-  wire format), or a 2ⁿ Hz square wave (up to 16 384 Hz), which needs binary rollover.
+- The EMAC drives a **PPS** output from its PTP clock onto a GPIO with a test point. With binary rollover,
+  `PPSCTRL0` = n gives exactly 2ⁿ Hz, 50 % duty, its **falling edge on each period boundary** (2 Hz to
+  32 768 Hz measured); the firmware runs **16 Hz** (n = 4). With digital rollover only 1 Hz is regular (a
+  short pulse whose rising edge is on the second); faster settings follow a bit of the nanosecond counter,
+  cut short at every second. **No flexible PPS**: the DWC GMAC's pulse-train registers (`PPSEN0`,
+  `PPS0INTR`, `PPS0WIDTH`) are absent on the P4, so the PPS can't make XVS itself (section 3).
 - **The P4 captures PPS edges in hardware through ETM**: the GPIO edge event triggers a timer capture, so
-  interrupt latency doesn't matter. esp-hal 1.2.2 has no ETM driver on the P4, so `cam-p4` drives ETM at the
-  PAC level. From the TRM (chapters 14, 16, 17 and 59):
+  interrupt latency doesn't matter. esp-hal 1.2.2 has no ETM driver on the P4; `firmware/esp32p4-etm`
+  drives it at the PAC level. From the TRM (chapters 14, 16, 17 and 59) and the board:
   - SYSTIMER has no capture task; it only emits compare events.
-  - Each timer group's timer 0 has one (`TGn_TASK_CNT_CAP_TIMER0`). esp-rtos uses TG0 timer 0 for its alarm,
-    so **TG1 timer 0** is the free one: 25 ns resolution at most, and one latch, which software reads share.
-    A rising and a falling edge captured on the same timer overwrite each other unless the CPU reads between.
+  - Both timers of each timer group have a capture task (`TGn_TASK_CNT_CAP_TIMERx`). esp-rtos uses TG0
+    timer 0 for its alarm, so **TG1 timer 0** (and TG1 timer 1) are free: 25 ns at best (PLL_F80M / 2;
+    the divider is at least 2), and one latch per timer, which software reads share. A rising and a
+    falling edge captured on the same timer overwrite each other unless the CPU reads between.
   - **MCPWM capture** is the alternative: three 32-bit capture registers per unit, 6.25 ns at 160 MHz, fed
     straight from a pin or by an ETM task. esp-hal has no MCPWM driver for the P4 either.
-  - The TRM gives no ETM latency, and does not say whether a GPIO event fires on a pad the EMAC drives as
-    an output. The board loops PPS back into GPIO33 through R34, so either way works
-    ([hardware/mcu.md](hardware/mcu.md)). Both are first-board measurements.
+  - Measured on the ESP32-P4-ETH: **a GPIO ETM event fires on a pad the EMAC drives** as PPS output (every
+    edge captured through that pad's own input), and the ETM round trip TG1 alarm → GPIO toggle task →
+    pad → GPIO event → TG1 capture takes 9 to 10 ticks of 25 ns (225 to 250 ns), constant to one tick.
+    The camera board's loop-back of PPS into GPIO33 through R34 ([hardware/mcu.md](hardware/mcu.md)) is a
+    second path, not needed.
 - The P4 fits `network ↔ local time` (offset + rate) over a sliding window of edges, where local time is
   the counter that captured them (TG1 timer 0 or the MCPWM capture timer). The XVS schedule below is in
-  SYSTIMER time, so the servo also needs the fixed relation between that counter and SYSTIMER: to design.
+  SYSTIMER time, so the servo also needs the relation between that counter and SYSTIMER. It is fixed: a
+  SYSTIMER comparator's ETM event captured on TG1 measured exactly 2.5 TG1 ticks per SYSTIMER tick (0 ppb
+  over 1 s, residual 0 to 25 ns), so one such capture at start-up gives the offset.
   All these clocks derive from the 40 MHz crystal, so their ratios change only when statime steers the PTP
   clock. A PTP step shows as a PPS phase jump: the servo drops its window and re-acquires.
 
@@ -130,8 +155,8 @@ board's state. To check in statime: changing clockClass and priority2 at runtime
 
 | Source | Expected | Status |
 |---|---|---|
-| PTP offset (board ↔ grandmaster, hardware timestamps, unmanaged switch) | ≤ 0.5 µs; 25 ns timestamp step at 40 MHz | **To measure** |
-| P4 PPS capture (ETM → timer capture) | ~1 timer tick | To measure |
+| PTP offset (board ↔ grandmaster, hardware timestamps, unmanaged switch) | ≤ 0.5 µs; 13 ns timestamp step at PLL_F80M | **To measure** (not measurable through a router: section 1) |
+| P4 PPS capture (ETM → timer capture) | ~1 timer tick | 25 ns tick; ETM round trip 225 to 250 ns, constant to one tick (dev board) |
 | P4 XVS edge placement (RMT) | ~1 RMT tick | To measure |
 | OV9281 trigger latency jitter | Datasheet / scope | **To measure** |
 | Grandmaster failover (holdover) | Grows with drift until slaves re-lock | To measure |
