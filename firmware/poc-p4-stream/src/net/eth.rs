@@ -38,7 +38,7 @@
 //! thread-mode executor and take, fill and hand over a frame's descriptor in one poll, so
 //! frames are handed over in ring order.
 
-use core::cell::{Cell, UnsafeCell};
+use core::cell::{Cell, RefCell, UnsafeCell};
 use core::mem::offset_of;
 use core::sync::atomic::{AtomicU32, Ordering, fence};
 use core::task::Context;
@@ -52,8 +52,10 @@ use esp_hal::Blocking;
 use esp_hal::ethernet::Ethernet;
 use esp_hal::interrupt::{self, Priority};
 use esp_hal::peripherals::Interrupt;
+use esp32p4_emac_ptp::Timestamp;
 
 use super::ip101::Ip101;
+use super::stamp::{self, Key};
 
 /// TX descriptors, each with a [`BUF_LEN`]-byte buffer.
 pub const TX_DESCRIPTORS: usize = 16;
@@ -76,6 +78,10 @@ const TDES0_LS: u32 = 1 << 29;
 const TDES0_FS: u32 = 1 << 28;
 /// Second address chained: word 3 is the next descriptor ("must be set to 1" on TX).
 const TDES0_TCH: u32 = 1 << 20;
+/// Transmit timestamp enable: the DMA writes the frame's PTP time into `TDES6/7`.
+const TDES0_TTSE: u32 = 1 << 25;
+/// Transmit timestamp status: `TDES6/7` hold the frame's PTP time (written back).
+const TDES0_TTSS: u32 = 1 << 17;
 /// Error summary, written back with the frame's status (in its last descriptor).
 const TDES0_ES: u32 = 1 << 15;
 /// Underflow: the DMA did not deliver the frame's bytes to the TX FIFO in time.
@@ -88,6 +94,9 @@ const RDES0_FL_MASK: u32 = 0x3fff;
 const RDES0_ES: u32 = 1 << 15;
 const RDES0_FS: u32 = 1 << 9;
 const RDES0_LS: u32 = 1 << 8;
+/// Timestamp available in `RDES6/7` (32-byte descriptors; with 16-byte ones this bit is the
+/// IP checksum error).
+const RDES0_TS: u32 = 1 << 7;
 /// RDES4 holds the checksum engine's status.
 const RDES0_ESA: u32 = 1 << 0;
 const RDES1_RCH: u32 = 1 << 14;
@@ -192,6 +201,43 @@ static TX: Mutex<Cell<TxState>> = Mutex::new(Cell::new(TxState { head: 0, frames
 /// Woken by the RX interrupt and by the TX completion interrupt: the runner.
 static RUNNER: AtomicWaker = AtomicWaker::new();
 
+/// A TX descriptor's PTP event frame: its key and the clock's time when it went to the DMA.
+type TxPending = Option<(Key, Option<Timestamp>)>;
+
+/// The PTP event frame each TX descriptor carries, until its stamp is harvested. Set after the
+/// descriptor is queued: until it is reused (which harvests it first) the descriptor keeps the
+/// frame's status and stamp.
+static TX_PENDING: Mutex<RefCell<[TxPending; TX_DESCRIPTORS]>> =
+    Mutex::new(RefCell::new([None; TX_DESCRIPTORS]));
+/// Entries of [`TX_PENDING`] that are `Some`.
+static TX_PENDING_COUNT: AtomicU32 = AtomicU32::new(0);
+
+/// Files the stamps of the PTP event frames the DMA finished with ([`stamp::tx_done`]). Runs
+/// in the EMAC handler on a completion interrupt (every event frame asks for one), when a
+/// descriptor is taken again, and from the PTP task; free when none is pending.
+pub fn harvest_tx() {
+    if TX_PENDING_COUNT.load(Ordering::Relaxed) == 0 {
+        return;
+    }
+    critical_section::with(|cs| {
+        let mut pending = TX_PENDING.borrow_ref_mut(cs);
+        for (i, p) in pending.iter_mut().enumerate() {
+            let Some((key, queued)) = *p else { continue };
+            let d = Desc::tx(i);
+            let s = d.read(0);
+            if s & TDES0_OWN != 0 {
+                continue;
+            }
+            let at = (s & TDES0_TTSS != 0).then(|| {
+                Timestamp::from_descriptor(crate::ptp::CONFIG.rollover, d.read(6), d.read(7))
+            });
+            *p = None;
+            TX_PENDING_COUNT.fetch_sub(1, Ordering::Relaxed);
+            stamp::tx_done(key, at, queued);
+        }
+    });
+}
+
 /// `true` when the `n` descriptors from the head are the CPU's (the DMA finished with them).
 pub(super) fn tx_room(n: usize) -> bool {
     let head = critical_section::with(|cs| TX.borrow(cs).get().head);
@@ -202,6 +248,8 @@ pub(super) fn tx_room(n: usize) -> bool {
 /// asks for the completion interrupt. The caller checked [`tx_room`] in the same poll, and
 /// hands the frame over before its next await.
 pub(super) fn tx_take() -> (usize, bool) {
+    // A stamp still pending on the descriptor about to be reused is filed first.
+    harvest_tx();
     critical_section::with(|cs| {
         let mut s = TX.borrow(cs).get();
         let i = s.head;
@@ -235,15 +283,17 @@ pub fn tx_errors() -> (u32, u32) {
 }
 
 /// Hands a one-descriptor frame of `len` bytes at DMA address `buf` to the DMA through
-/// descriptor `i`, and wakes the TX DMA. The buffer is already written back.
-pub(super) fn tx_queue(i: usize, buf: usize, len: usize, ic: bool) {
+/// descriptor `i`, and wakes the TX DMA. The buffer is already written back. `stamp`: the DMA
+/// writes the frame's PTP time into `TDES6/7` (TTSE).
+pub(super) fn tx_queue(i: usize, buf: usize, len: usize, ic: bool, stamp: bool) {
     let d = Desc::tx(i);
     d.write(2, buf as u32);
     d.write(1, len as u32);
     // The address and length reach memory before the DMA can see the descriptor as its own.
     fence(Ordering::SeqCst);
     let ic = if ic { TDES0_IC } else { 0 };
-    d.write(0, TDES0_OWN | TDES0_TCH | TDES0_FS | TDES0_LS | ic);
+    let ttse = if stamp { TDES0_TTSE } else { 0 };
+    d.write(0, TDES0_OWN | TDES0_TCH | TDES0_FS | TDES0_LS | ic | ttse);
     fence(Ordering::SeqCst);
     demand_tx_poll();
 }
@@ -276,6 +326,7 @@ fn eth_isr() {
     }
     if status & STATUS_TI != 0 {
         super::chunk::ROOM.wake();
+        harvest_tx();
     }
 }
 
@@ -499,6 +550,13 @@ impl RxToken for Rx<'_> {
         // `rx_recycle`; no other reference to it exists.
         let buf = unsafe { core::slice::from_raw_parts_mut(addr as *mut u8, self.len) };
         super::chunk::learn(buf);
+        if let Some(key) = stamp::event_key(buf) {
+            let d = Desc::rx(*self.rx);
+            let at = (d.read(0) & RDES0_TS != 0).then(|| {
+                Timestamp::from_descriptor(crate::ptp::CONFIG.rollover, d.read(6), d.read(7))
+            });
+            stamp::rx_event(key, at);
+        }
         let r = f(buf);
         // Drop the lines the stack read (or wrote), so none is cached while the DMA owns the
         // buffer again.
@@ -521,7 +579,14 @@ impl TxToken for Tx {
         let buf = unsafe { core::slice::from_raw_parts_mut(addr as *mut u8, len) };
         let r = f(buf);
         esp32p4_cache::write_back(addr, len);
-        tx_queue(i, addr, len, ic);
+        let key = stamp::event_key(buf);
+        let queued = key.and_then(|_| crate::ptp::reader()).map(|r| r.now());
+        tx_queue(i, addr, len, ic || key.is_some(), key.is_some());
+        if let Some(key) = key {
+            critical_section::with(|cs| TX_PENDING.borrow_ref_mut(cs)[i] = Some((key, queued)));
+            TX_PENDING_COUNT.fetch_add(1, Ordering::Relaxed);
+            stamp::tx_event();
+        }
         r
     }
 }

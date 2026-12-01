@@ -625,6 +625,11 @@ impl Control {
     }
 
     /// The response: the state after the request, or the error.
+    #[allow(
+        clippy::large_stack_frames,
+        reason = "once per request: the response carries the whole state, its PTP part \
+        (protocol version 9) included"
+    )]
     #[inline(never)]
     fn answer(&self, seq: u32, to: IpEndpoint, r: Result<(), CamError>) -> Outgoing {
         Outgoing {
@@ -706,6 +711,7 @@ impl Control {
             uptime_us: Instant::now().as_micros(),
             timing,
             detect,
+            ptp: crate::ptp::state(),
         }
     }
 }

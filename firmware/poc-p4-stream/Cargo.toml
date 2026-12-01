@@ -25,9 +25,17 @@ stats = ["espion-core1/stats"]
 # datagram goes to the TX ring, core 1's strip and frame channels (`Service::BenchVision`),
 # the boot self-check that reads them back, and the sensor's STROBE output on. Off by default.
 markers = ["dep:esp32p4-perf", "espion-core1/markers"]
+# PTP board checks at boot, after the network is up and before PTP starts (README, "PTP"):
+# the clock, the ETM and the PPS rates, `ptp::CHECKS` picks which. Run them with
+# `Service::Network`. Off by default.
+ptp-checks = []
 
 [dependencies]
 esp32p4-cache = { path = "../esp32p4-cache" }
+# The EMAC's IEEE 1588 clock (src/ptp).
+esp32p4-emac-ptp = { path = "../esp32p4-emac-ptp", features = ["statime"] }
+# ETM: the PPS capture by TG1 timer 0 (src/ptp/pps.rs) and the ETM checks.
+esp32p4-etm = { path = "../esp32p4-etm" }
 esp32p4-csi   = { path = "../esp32p4-csi" }
 esp32p4-jpeg  = { path = "../esp32p4-jpeg" }
 esp32p4-pie   = { path = "../esp32p4-pie" }
@@ -58,11 +66,13 @@ critical-section = "1.2.0"
 # `trace` (feature `accounting`): the executor's poll hooks, for the CPU time per task
 # (src/cpu.rs).
 embassy-executor = { version = "0.10.0", features = ["log"] }
-# IPv6 only (no IPv4, no DHCP), UDP sockets, smoltcp's automatic ICMPv6 echo reply (ping).
+# IPv6 only (no IPv4, no DHCP), UDP sockets, smoltcp's automatic ICMPv6 echo reply (ping),
+# multicast (MLD) for PTP's link-local group.
 embassy-net = { version = "0.9.1", features = [
   "auto-icmp-echo-reply",
   "log",
   "medium-ethernet",
+  "multicast",
   "proto-ipv6",
   "udp",
 ] }
@@ -82,6 +92,8 @@ embedded-hal-async = "1.0.0"
 embassy-time       = { version = "0.5.1", features = ["log"] }
 log                = "0.4.34"
 static_cell        = "2.1.1"
+# PTP (src/ptp/port.rs): no_std, no alloc.
+statime = { version = "0.4.0", default-features = false }
 
 [profile.dev]
 opt-level = "s"

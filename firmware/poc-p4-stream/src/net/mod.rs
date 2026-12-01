@@ -31,6 +31,7 @@ pub mod chunk;
 mod device;
 mod eth;
 mod ip101;
+pub mod stamp;
 
 use core::mem::MaybeUninit;
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -60,8 +61,8 @@ pub const ADDRESS: Ipv6Address = Ipv6Address::new(0xfe80, 0, 0, 0, 0, 0, 0x4553,
 pub const PREFIX_LEN: u8 = 64;
 /// MDIO address of U10 (straps PHY_AD0 = 1, PHY_AD3 = 0).
 pub const PHY_ADDRESS: u8 = 1;
-/// Socket slots of the stack.
-pub const SOCKETS: usize = 4;
+/// Socket slots of the stack: the service's and PTP's two.
+pub const SOCKETS: usize = 6;
 /// How long the PHY reset is held low, and how long to wait after releasing it. The IP101G
 /// needs at least 10 ms of reset [INFERENCE: from the IP101G datasheet's reset timing, not
 /// measured here].

@@ -1,4 +1,4 @@
-//! Blob detection in the stream (protocol version 8, `docs/protocol.md`, "Detection"): the
+//! Blob detection in the stream (protocol version 9, `docs/protocol.md`, "Detection"): the
 //! blob detector of `espion-vision` on a bare core 1 (`espion-core1`'s stream job) over the
 //! strips of each frame, and core 0's side of it.
 //!

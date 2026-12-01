@@ -39,6 +39,7 @@ mod irq;
 mod markers;
 mod net;
 mod prefetch;
+mod ptp;
 mod stack;
 mod stream;
 mod vision;
@@ -82,6 +83,12 @@ static PIE: StaticCell<Pie> = StaticCell::new();
 /// Cases of each PIE self-test at boot.
 const PIE_TEST_CASES: u32 = 4096;
 
+#[allow(
+    clippy::large_stack_frames,
+    reason = "once at boot; its future holds `net::start`'s, through which the stack and the \
+    runner pass (grown by PTP's sockets and the multicast group table), and with the feature \
+    `ptp-checks` the PTP checks'"
+)]
 #[esp_rtos::main]
 async fn main(spawner: Spawner) -> ! {
     stack::paint();
@@ -122,6 +129,24 @@ async fn main(spawner: Spawner) -> ! {
         mdio: p.GPIO52,
     };
     let stack = net::start(spawner, pins, p.GPIO51).await;
+    #[cfg(feature = "ptp-checks")]
+    if stack.is_some() {
+        ptp::run_checks().await;
+    }
+    // The PTP port's block first in PSRAM, so it shares no cache line with the services' DMA
+    // buffers. Split after the awaits above: `main`'s future holds no more than before.
+    let psram = match (stack, psram) {
+        (Some(stack), Some(m)) => {
+            let (ptp_mem, rest) = m.split_at_mut(ptp::PSRAM_LEN);
+            ptp::start(spawner, stack, ptp_mem);
+            Some(rest)
+        }
+        (Some(_), None) => {
+            error!("ptp: needs PSRAM, not started");
+            None
+        }
+        (None, psram) => psram,
+    };
     match (SERVICE, stack, psram) {
         (Service::Bench | Service::BenchVision, Some(stack), Some(psram)) => {
             let (frames, psram) = psram.split_at_mut(camera::BUFFERS * camera::BUFFER_LEN);

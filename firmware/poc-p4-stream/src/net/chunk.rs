@@ -239,7 +239,8 @@ pub async fn send(
     let len = write_headers(pie, buf, &ends, payload, &[]);
     let c2 = cpu::mcycle();
     esp32p4_cache::write_back(addr, len);
-    eth::tx_queue(i, addr, len, ic);
+    // Stream datagrams are never PTP: no stamp.
+    eth::tx_queue(i, addr, len, ic, false);
     crate::markers::toggle(crate::markers::DATAGRAM);
     count(
         cpu::mcycle().wrapping_sub(c0),

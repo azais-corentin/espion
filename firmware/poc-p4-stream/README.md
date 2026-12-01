@@ -10,9 +10,11 @@ The `Stream` service (the default) streams the camera as greyscale JPEG from the
 encoder (`esp32p4-jpeg`), or raw, while core 1, started bare (`espion-core1`), takes each frame
 strip by strip: it copies the strips into a frame buffer for the stream and finds the IR
 markers on them, and the board sends their blobs, each with an ID it keeps from frame to frame
-(`FrameBlobs`, protocol version 8;
+(`FrameBlobs`, protocol version 9;
 [Detection on core 1](#detection-on-core-1)); the `Bench` service (the network test it was
-built on) stays selectable.
+built on) stays selectable. Every service also runs PTP: the EMAC's IEEE 1588 clock steered
+by statime over UDP/IPv6 multicast with hardware timestamps, and its PPS captured through ETM
+([PTP](#ptp)).
 
 - Addressing: IPv6 only, the fixed link-local address `fe80::4553:9281/64`, neighbour discovery
   by smoltcp; no IPv4, no DHCP, no SLAAC. The MAC is the chip's factory MAC from eFuse
@@ -262,7 +264,7 @@ and without `accounting` alike.
 ## The camera stream
 
 `src/stream/`: the protocol of `espion_proto::cam` (`docs/protocol.md`, "Camera stream",
-version 8) on UDP 5009, behaving as the viewer's fake camera (`host/poc-viewer/src/fake.rs`,
+version 9) on UDP 5009, behaving as the viewer's fake camera (`host/poc-viewer/src/fake.rs`,
 the reference) does, with the real sensor, and the blob detector on core 1
 ([Detection](#detection-on-core-1)).
 
@@ -1218,6 +1220,158 @@ change (llvm-objdump, `BenchVision` with and without default features).
 Not done: no logic analyser or scope was connected; no latency, jitter or STROBE waveform
 has been measured.
 
+## PTP
+
+`src/ptp/` and `src/net/stamp.rs`, started in `main` after the network for every service
+(`ptp::start`); the clock crate is [`esp32p4-emac-ptp`](../esp32p4-emac-ptp/README.md), the
+ETM crate [`esp32p4-etm`](../esp32p4-etm/README.md).
+
+- **Clock.** PLL_F80M (12.5 ns) with binary rollover and an increment of 28 × 2⁻³¹ s
+  (13.04 ns), the shortest that leaves 3 % of steering room (`ptp::CONFIG`). Started at time 0;
+  statime steps it to the grandmaster's time.
+- **statime 0.4** as an ordinary clock (`src/ptp/port.rs`): E2E, two-step, domain 0,
+  priority1 and priority2 128, Announce 2⁰ s, Sync and Delay_Req 2⁻³ s, its Kalman filter.
+  UDP/IPv6 multicast to `ff02::181` (joined with MLD, embassy-net `multicast`), event port
+  319, general port 320.
+- **Memory.** The port's task and its socket buffers live in a 64 KiB PSRAM block `main`
+  takes before the service (`ptp::PSRAM_LEN`): statime's port is 11 KiB, and the task's poll
+  needs a 16 KiB stack frame on top (statime moves the port by value at each BMCA round). In
+  internal RAM the stream build had 16 KiB of main stack left and used all of it but 216 B
+  (with 7 and 81 capture errors at 1280x800 in that run); with the block in PSRAM it has
+  32 704 B, of which 11 896 B were never used.
+- **Timestamps** from the descriptors' words 6 and 7 (`src/net/eth.rs`). RX: the MAC stamps
+  PTPv2 Sync, Follow_Up, Delay_Req, Delay_Resp and the Pdelay messages over UDP and Ethernet
+  (`SNAPTYPSEL` 1); `RxToken::consume` files the stamp of each UDP 319 frame under its key
+  (message type, `sequenceId`, source port identity; IPv6 or IPv4). TX: a PTP event frame sets
+  `TDES0.TTSE`; the ETH interrupt, `tx_take` and the port task harvest `TTSS` stamps and file
+  them under the frame's key. The port task matches statime's send contexts and received
+  messages to the stamps by key (`src/net/stamp.rs`, 8 slots each way).
+- **Don't stamp every frame.** With `TSENALL` (every received frame stamped) the RX path
+  locked up in 2 of 3 runs of the board test's `faults` and `garbage` sections: after a burst
+  of 1 292 RX FIFO overflows in one second (`DMAMISSEDFR` bits 27:17) the RX DMA stayed in
+  "running, waiting for a frame" on the same descriptor with every descriptor its own, and
+  the board received nothing more (no ping, no request) while it kept sending. With the
+  filter: 3 of 3 runs passed, the same burst missed 300 frames for want of a descriptor and
+  overflowed none. [INFERENCE: the RX FIFO, in threshold mode with its 64-byte threshold,
+  overflows when the timestamp of every frame passes through it; that an overflow with a
+  stamp in flight locks the path is not proven.] A PTP frame can still arrive during an
+  overflow.
+- **PPS.** PPS0 at `PPSCTRL0` = 4: a 16 Hz square wave whose falling edge lies on every 1/16 s
+  of the PTP clock, routed by the GPIO matrix (signal 243) to GPIO22 (header pin 32). A GPIO ETM
+  event on that same pad's falling edge triggers TG1 timer 0's capture (PLL_F80M / 2, 25 ns); a
+  task reads the latch every 20 ms (`src/ptp/pps.rs`). The capture's relation to the PTP time
+  is not fitted yet (that is the PPS servo of `docs/timing.md`, section 2).
+- **Reporting.** `State.ptp` (protocol version 9: port state, grandmaster, offset, mean delay,
+  frequency, steps, clock, transport, stamp counters, PPS captures and spacing), shown in
+  `poc-viewer`'s PTP section and checked by its board test (`ptp`, first in `settings`). Once
+  a second the port task logs the same with the stamp latencies (RX: stamp to driver read; TX:
+  queued to stamp) and statime's longest call.
+- **Boot checks** (feature `ptp-checks`, off by default; `ptp::CHECKS` picks which):
+  `Check::Clock` (rate, steps, rollover reads, the undocumented fields), `Check::Etm` (round
+  trip and TG1 against SYSTIMER) and `Check::Pps` (every PPS rate in both rollovers, flexible
+  PPS), run after the network is up and before PTP starts. Build them with `Service::Network`
+  so no service competes (`cargo build --release --features ptp-checks`); results below.
+
+Host side: `tools/ptp4l-gm.cfg` (ptp4l as grandmaster, priority1 127, UDPv6 link-local,
+hardware stamps) and `tools/ptp4l-slave.cfg` (ptp4l slave-only to the board):
+`sudo ptp4l -i <interface> -f tools/ptp4l-gm.cfg -m` (`linuxptp` and `ethtool` are in the dev
+shell; `ethtool -T <interface>` shows whether the NIC stamps in hardware). The host's
+firewall must accept UDP 319 and 320 on that interface. A ptp4l slave run steers the NIC's
+clock; `phc_ctl /dev/ptp0 freq 0` resets its frequency afterwards.
+
+### Measured: PTP clock checks, 2026-12-01
+
+`Check::Clock`, `Service::Network`, against the SYSTIMER over 1 s windows, every
+configuration (PLL_F80M and XTAL, digital and binary rollover):
+
+| Check | Result |
+|---|---|
+| Rate at the nominal addend | within ±0.2 ppm of the SYSTIMER |
+| Rate at ±100 ppm off nominal | within ±0.2 ppm of the asked rate |
+| Steps (`STNUR.ADDSUB` with the plain magnitude) | signs right; land 2 to 10 increments (80 to 157 ns) short, a constant per configuration |
+| First start | a step of 0 measured 51 to 59 µs off in the first configuration only (1.09 µs on the rerun) |
+| Reads across the second rollover | none backwards |
+| `PPS0INTR`, `PPS0WIDTH`, `PPSCR` bits 4 to 6 | read back 0 after any write, before and after `Clock::start` |
+| `TSCR` after start | `0x3f03` (digital rollover, every frame stamped) |
+
+### Measured: ETM and PPS, 2026-12-01
+
+`Check::Etm` and `Check::Pps`, `Service::Network`:
+
+- **ETM round trip** (TG1 alarm event → GPIO22 toggle task → the pad's own input → GPIO event
+  → TG1 capture): 9 to 10 ticks at 25 ns (225 to 250 ns), 6 to 7 ticks at 50 ns (XTAL / 2,
+  300 to 350 ns); 10 000 samples, none lost.
+- **TG1 against the SYSTIMER** (SYSTIMER comparator 2 event → TG1 capture): exactly 2.5 TG1
+  ticks per SYSTIMER tick (0 ppb over 1 s), residual 0 to 25 ns.
+- **The GPIO event fires on a pad the EMAC drives**: every PPS edge was captured through
+  GPIO22's own input, the 36 ns pulse of `PPSCTRL0` = 0 included.
+- **PPS rates** (edges against the PTP time, through a TG1/PTP pair read with about ±375 ns
+  of skew):
+
+  | `PPSCTRL0` | Binary rollover | Digital rollover |
+  |---|---|---|
+  | 0 | 1 Hz, about 36 ns high, rising edge on the second | 1 Hz pulse, rising edge on the second |
+  | n ≥ 1 | exactly 2ⁿ Hz (n = 1, 2, 3, 4, 8, 12, 15 checked: 2 Hz to 32 768 Hz), 50 % duty up to n = 8, falling edge on the period boundary | bit 31 − n of the nanoseconds, cut at every second: periods of 2³¹⁻ⁿ ns and one short one each second (n = 2: 463/537 ms; n = 4: 7 edges a second; n = 8: 119.0 Hz on average) |
+
+  Edges land 190 to 240 ns after the period boundary: the pad and ETM latency and the pair
+  read's skew together. ESP-IDF's mapping of n to 2ⁿ⁻¹ Hz matches neither rollover.
+- **Flexible PPS is absent**: after the DWC GMAC's "start train" write (`PPSEN0`,
+  `TRGTMODSEL0` = 3, command 2, interval and width set), `PPSCR` reads 0x2 and `PPS0INTR` and
+  `PPS0WIDTH` read 0; the pad shows the fixed mode's `PPSCTRL0` = 2 wave. The target time
+  registers hold their writes. So the PPS can't make XVS directly: the RMT schedules it
+  (`docs/timing.md`, section 3).
+
+Not done: the loop-back of GPIO22 into GPIO23 (pin 32 to pin 31, the path of the camera
+board's R34): no jumper was fitted. On this board the capture works on the driven pad itself.
+
+### Measured: PTP against ptp4l, 2026-12-01
+
+Host: an `igc` NIC with hardware stamps (PHC `/dev/ptp0`); the board behind the home router,
+no direct link; `Service::Network`:
+
+- **Transport works both ways**: MLD join, multicast in and out, every event message
+  stamped and matched (missing 0, unmatched 0, unclaimed 0).
+- **BMCA and failover**: the board goes Slave to ptp4l at priority1 127; ptp4l locks to the
+  board as its grandmaster (`ptp4l-slave.cfg`); when ptp4l stops, the board becomes Master
+  about 3 s later (the announce receipt timeout) and keeps its rate.
+- **Stamp latencies without load**: TX 1.7 to 1.9 µs from queued to stamped; RX 22 to 24 µs
+  from stamp to driver read, rare millisecond outliers.
+- **No convergence on this LAN**: path delay about 250 µs with ±30 to 100 µs of jitter and
+  millisecond outliers, and statime steps about twice a second. The router forwards
+  multicast in software: host → board took 113 µs at least and 146 µs on average unicast,
+  but 280 µs at least, 352 µs median, 496 µs at p90 and up to 17.5 ms to `ff02::1`. The
+  mechanics pass; the accuracy needs a direct link or a switch.
+- **statime's cost**: its longest call 635 000 cycles (about 1.6 ms at 400 MHz: f64 in
+  software), with its logs at `warn` (`.cargo/esp-config.toml`; at `info` the blocking UART
+  output distorted the timing).
+- **statime 0.4 fixes the clock quality and the priorities at instance creation**: class 248
+  (255 with `slave_only`), with no way to change them at runtime. `docs/timing.md` rules 2
+  and 3 (slave-only until locked, priority2 127 against preemption) need that change.
+
+### Measured: PTP under the camera stream, 2026-12-01
+
+`Service::Stream`, the final build (RX stamps filtered), ptp4l grandmaster, `poc-viewer`'s
+whole board test (`settings`, 349 s) beside it; 375 one-second reports:
+
+- **Stamps** all matched: 2 950 TX and 2 896 RX events, missing 0, unmatched 0, unclaimed 0;
+  Slave in 361 reports. PPS: 6 035 captures (16 Hz throughout); the board test's `ptp`
+  section read the state over the wire.
+- **Latencies grow with the stream**: TX queued → stamped up to 0.66 ms in a median second,
+  1.32 ms at most (PTP frames wait behind stream datagrams in the TX ring); RX stamp → read up
+  to 0.51 ms in a median second, 44 ms at most. The hardware stamps don't move with them;
+  statime logged 11 late Delay_Req stamps and 31 unexpected Delay_Resp.
+- **statime's longest call: 1.44 million cycles** (3.6 ms), and core 0's cooperative executor
+  runs nothing else meanwhile. With statime's `BasicFilter` (gain 0.25) instead of the Kalman
+  filter, slaved beside an idle stream: 337 521 cycles (0.84 ms). The firmware keeps the
+  Kalman filter; its accuracy against the basic one is not measurable on this LAN.
+- **Board test**: no capture error besides the injected stall, RX alive to the end. Three
+  checks failed: one frame of 200 not compared in the JPEG check at 1280x800 at the sensor's
+  maximum (the encoder is 92 % busy there and loses a frame when its wake-up comes late, see
+  [Not done](#not-done-and-what-remains)), binned 640x400 RAW8 at 250 Hz at 39.00 fps against
+  41.68 to 45.23, and `markers`. The first two passed on a rerun of those sections beside
+  ptp4l; `markers` failed in the same way without PTP (no single IR source in view).
+- **Memory**: main stack 32 704 B, 11 896 B never used.
+
 ## Measured results
 
 All on 2026-11-10, this board, link to the host's USB adapter (ASIX AX88179) at 100 Mbit/s
@@ -1910,8 +2064,8 @@ registers are reachable through the PAC.
    metadata slots than it can hold datagrams, plus one (`bench::meta_slots`). Fixed in smoltcp
    0.14.
 
-Not verified: 10 Mbit/s or half duplex, link loss and re-negotiation, the PHY reset timing,
-multicast, the EMAC's PTP clock and timestamps.
+Not verified: 10 Mbit/s or half duplex, link loss and re-negotiation, the PHY reset timing.
+Multicast and the EMAC's PTP clock and timestamps work ([PTP](#ptp)).
 
 ## Not done, and what remains
 
@@ -1939,6 +2093,11 @@ multicast, the EMAC's PTP clock and timestamps.
 - Not verified: an encoder timeout (never seen; the path is the same as the driver's errors),
   the encoder's codec and DMA errors on this firmware (only `OutputTooSmall` was provoked),
   quality below 20 on the camera, a scene in daylight (the room was dark for every run).
+- **PTP**: no accuracy figure (only through the home router, whose software multicast path
+  keeps statime from converging); no PPS servo (the captures are counted and spaced, not
+  fitted to the PTP time); the GPIO22 → GPIO23 loop-back not measured; statime's clockClass
+  and priorities fixed at creation (statime 0.4); its longest calls (up to 3.6 ms with the
+  Kalman filter) block core 0's executor ([PTP](#ptp)).
 - Keep the threshold mode and the checksum capabilities of `net/eth.rs` while the P4's EMAC
   breaks frames in store-and-forward mode; size TX socket metadata rings as in item 7 of
   [The Ethernet driver](#the-ethernet-driver-esp-hal-122-ethernet-for-the-bring-up-this-crates-dma-rings)
