@@ -6,11 +6,11 @@
         "rust-overlay": "rust-overlay"
       },
       "locked": {
-        "lastModified": 1794350063,
-        "narHash": "sha256-BO26z5S8WSUAWLXp2iCSdJ8sI1h70UMVzSMIgiuGcgk=",
+        "lastModified": 1796082177,
+        "narHash": "sha256-8ekx1NliJ+q2nnVuLNGlArkvX7mPiWiP3KWiMNWqlBo=",
         "owner": "azais-corentin",
         "repo": "ferrite",
-        "rev": "a7b0b9479ede59bd1f34e24ab9947604d07a5f89",
+        "rev": "171eaec7502227b27a1ebfd8572c0c09e940ad9f",
         "type": "github"
       },
       "original": {
@@ -22,11 +22,11 @@
     "kicad-library-tools": {
       "flake": false,
       "locked": {
-        "lastModified": 1792762858,
-        "narHash": "sha256-M5fuRStdgDuGhG6p/pV/Oap7nJd/V1EKISuJeR6C1pA=",
+        "lastModified": 1795542320,
+        "narHash": "sha256-HCM5eylnJuwFEnMxQB73fs159p0meWxd8TW9jEGDcW0=",
         "ref": "refs/heads/main",
-        "rev": "36d1ed208379d7c4127661ac384118cc6837392b",
-        "revCount": 7114,
+        "rev": "5d921087f483d1523fe1995bcd16a40d4e426a62",
+        "revCount": 7118,
         "type": "git",
         "url": "https://gitlab.com/kicad/libraries/kicad-library-tools.git"
       },
@@ -53,11 +53,11 @@
     },
     "nixpkgs_2": {
       "locked": {
-        "lastModified": 1793726008,
-        "narHash": "sha256-jQp1wKvbwWdLBASTXkSi/VYmDJ5AbBi1WvcMt9HWJC8=",
+        "lastModified": 1795911899,
+        "narHash": "sha256-OKvZpNQnLc24N/vuklyiHDYmFT4ZQRb5b3Rovh1/Hkg=",
         "owner": "NixOS",
         "repo": "nixpkgs",
-        "rev": "1d060086d60cb76a40cf37109f979d88a5bd6396",
+        "rev": "e713fda5ec9fad59317d86214b1ee646a11896ea",
         "type": "github"
       },
       "original": {
@@ -104,11 +104,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1793086596,
-        "narHash": "sha256-ObKS44vw4IIVpQ69YJzUGjZ0IwnpWoUlwjJSY7gefdo=",
+        "lastModified": 1796037704,
+        "narHash": "sha256-RPXxaeH+QYru3gHcECgrhECLiFpFBjnzrg+/bXbpNQQ=",
         "owner": "oxalica",
         "repo": "rust-overlay",
-        "rev": "c7e9d512653a35ef4d5879c3df4d44d7b78d0e6d",
+        "rev": "b444040d9bdb292abbd223922d24d57f7ee8b7cd",
         "type": "github"
       },
       "original": {
@@ -124,16 +124,16 @@
         ]
       },
       "locked": {
-        "lastModified": 1794796628,
-        "narHash": "sha256-oHNOu1upjn8ns/plnPgCPR8Br0oP48Rhq44Z6Sf+zlo=",
+        "lastModified": 1796061677,
+        "narHash": "sha256-5uUpaMihS1wlCAIWdbhGIY78goZiNpG+nu8NXkSkmpM=",
         "owner": "tangency-labs",
         "repo": "solidcraft",
-        "rev": "8ba46e9e2181396a9b5903b98031399aef61cf26",
+        "rev": "3e72c48cab23928618506027d7832d0477d56b56",
         "type": "github"
       },
       "original": {
         "owner": "tangency-labs",
-        "ref": "v0.43.0",
+        "ref": "v0.53.0",
         "repo": "solidcraft",
         "type": "github"
       }
