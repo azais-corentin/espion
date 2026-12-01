@@ -702,6 +702,126 @@
    }
   },
   {
+   "command": "solid.cone",
+   "params": {
+    "radius": 2.5,
+    "top_radius": 50.981,
+    "base": [
+     -2.3,
+     1.7,
+     1.5
+    ],
+    "height": 58.5,
+    "operation": "new",
+    "body_name": "CameraFoV_79.3deg",
+    "name": "CameraFoV"
+   }
+  },
+  {
+   "command": "solid.cone",
+   "params": {
+    "radius": 1.38,
+    "top_radius": 57.46,
+    "base": [
+     8.808,
+     4.676,
+     3.92
+    ],
+    "height": 56.08,
+    "operation": "new",
+    "body_name": "LedBeam_90deg",
+    "name": "LedBeam"
+   }
+  },
+  {
+   "command": "solid.pattern.circular",
+   "params": {
+    "bodies": [
+     "LedBeam_90deg"
+    ],
+    "axis": {
+     "origin": [
+      -2.3,
+      1.7,
+      0
+     ],
+     "dir": [
+      0,
+      0,
+      1
+     ]
+    },
+    "count": 12,
+    "name": "LedBeams"
+   }
+  },
+  {
+   "command": "solid.combine",
+   "params": {
+    "target": "LedBeam_90deg",
+    "tools": [
+     "LedBeam_90deg (2)",
+     "LedBeam_90deg (3)",
+     "LedBeam_90deg (4)",
+     "LedBeam_90deg (5)",
+     "LedBeam_90deg (6)",
+     "LedBeam_90deg (7)",
+     "LedBeam_90deg (8)",
+     "LedBeam_90deg (9)",
+     "LedBeam_90deg (10)",
+     "LedBeam_90deg (11)",
+     "LedBeam_90deg (12)"
+    ],
+    "operation": "join",
+    "name": "LedIllumination"
+   }
+  },
+  {
+   "command": "body.rename",
+   "params": {
+    "body": "LedBeam_90deg",
+    "name": "LedIllumination_90deg"
+   }
+  },
+  {
+   "command": "component.create",
+   "params": {
+    "name": "Optics",
+    "parent": "root",
+    "activate": false
+   }
+  },
+  {
+   "command": "component.move_bodies",
+   "params": {
+    "bodies": [
+     "CameraFoV_79.3deg",
+     "LedIllumination_90deg"
+    ],
+    "component": "Optics"
+   }
+  },
+  {
+   "command": "appearance.assign",
+   "params": {
+    "bodies": [
+     "CameraFoV_79.3deg"
+    ],
+    "color": "#2f7fe0",
+    "opacity": 0.3
+   }
+  },
+  {
+   "command": "appearance.assign",
+   "params": {
+    "bodies": [
+     "LedIllumination_90deg"
+    ],
+    "color": "#ff5a1f",
+    "opacity": 0.15
+   }
+  },
+  {
    "command": "file.export_step",
    "params": {
     "path": "../build/espion-cam-assembly.step"

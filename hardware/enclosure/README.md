@@ -118,7 +118,14 @@ hardware/enclosure/build.sh --param module_gap="5 mm"      # with any enclosure 
 |---|---|
 | `front-shell.3mf`, `rear-shell.3mf`, `filter-ring.3mf` | print files, each laid on its print face |
 | `espion-cam-enclosure.sc`, `.step` | the three parts |
-| `espion-cam-assembly.sc`, `.step` | board (KiCad STEP, without J3), OV9281 module, enclosure, filter, inserts, screws, FFC and TRIG wire stand-ins |
+| `espion-cam-assembly.sc`, `.step` | board (KiCad STEP, without J3), OV9281 module, enclosure, filter, inserts, screws, FFC and TRIG wire stand-ins, and the `Optics` component (below) |
+
+The `Optics` component shows the optics as see-through cones, up to 60 mm above the board's
+bottom face. They don't take part in the checks below:
+
+- `CameraFoV_79.3deg` (blue): the lens view, 79.3° from the lens tip (Ø5).
+- `LedIllumination_90deg` (orange): the union of the 12 LEDs' 90° viewing-angle cones (Amicc
+  ADE-880-017: half intensity at ±45°), each from its LED's dome top, one body.
 
 `src/espion-cam-enclosure.json` and `src/espion-cam-assembly.json` are the sources. Edit them,
 or rebuild in SolidCraft and write the change back into the script. `solidcraft-cli script`
@@ -135,7 +142,8 @@ Run on this design (2026-12-01, board commit 32967e5):
   - the filter and the ring's crush ribs;
   - the FFC stand-in in the two connectors.
 - **View cone:** a cone at the 79.3° view angle from the lens tip (Ø5) reaches only the
-  filter.
+  filter. The LED cones reach past the funnel's wall: the funnel cuts each LED's beam beyond
+  39.7° outward, which is outside the camera's view at every distance.
 - **Overhangs**, from the face normals in print orientation: no downward face steeper than 45°
   from vertical, except the bed faces, the counterbore bridge layers and the debossed labels.
   The funnel's inner face overhangs at 39.7° and its outer face leans the other way.
