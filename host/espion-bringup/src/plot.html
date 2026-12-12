@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>espion-cam boost: LED_K live</title>
+<style>
+  :root { color-scheme: dark; --bg:#111418; --fg:#d8dde3; --muted:#7d8792; --grid:#2a3038;
+          --ledk:#4fb3ff; --exp:rgba(79,179,255,0.45); --in:#ffb14f; --bad:#ff5c5c; --ok:#5cd67a; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:14px/1.4 system-ui, sans-serif; }
+  header { display:flex; flex-wrap:wrap; gap:18px; align-items:baseline; padding:10px 16px; }
+  .big { font:600 34px/1 ui-monospace, monospace; color:var(--ledk); }
+  .val { font:16px ui-monospace, monospace; }
+  .muted { color:var(--muted); }
+  #abort { display:none; background:var(--bad); color:#000; padding:6px 16px; font-weight:600; }
+  #controls { display:flex; flex-wrap:wrap; gap:6px; padding:0 16px 8px; align-items:center; }
+  button { background:#232a33; color:var(--fg); border:1px solid #3a434e; border-radius:4px;
+           padding:5px 10px; font:inherit; cursor:pointer; }
+  button:hover { border-color:var(--ledk); }
+  button.off { border-color:var(--bad); color:var(--bad); font-weight:600; }
+  canvas { display:block; width:100vw; height:calc(100vh - 150px); }
+</style>
+</head>
+<body>
+<div id="abort"></div>
+<header>
+  <div><div class="muted">LED_K (ADC, through R70/R76)</div><span class="big" id="ledk">–</span> <span class="muted">V</span></div>
+  <div><div class="muted">last 2 s: min / mean / max</div><span class="val" id="stats">–</span></div>
+  <div><div class="muted">expected LED_K (bank model)</div><span class="val" id="exp" style="color:var(--exp)">–</span></div>
+  <div><div class="muted">sense pin</div><span class="val" id="pin">–</span></div>
+  <div><div class="muted">boost</div><span class="val" id="state">–</span></div>
+  <div><div class="muted">input current</div><span class="val" id="in">–</span></div>
+  <div><div class="muted">link</div><span class="val" id="link">connecting…</span></div>
+</header>
+<div id="controls">
+  <button class="off" data-cmd="off">OFF</button>
+  <span class="muted">duty:</span>
+  <button data-cmd="duty 0.15">0.15</button><button data-cmd="duty 0.25">0.25</button>
+  <button data-cmd="duty 0.5">0.50</button><button data-cmd="duty 0.75">0.75</button>
+  <button data-cmd="duty 0.9">0.90</button><button data-cmd="duty 1.0">1.00</button>
+  <button data-cmd="start">start (steady high from shutdown)</button>
+  <span class="muted" style="margin-left:16px">window:</span>
+  <button data-win="10">10 s</button><button data-win="30">30 s</button>
+  <button data-win="60">60 s</button><button data-win="300">5 min</button>
+  <button id="pause">pause</button>
+</div>
+<canvas id="c"></canvas>
+<script>
+const pts = [];
+let win = 30, paused = false, last = null;
+const $ = id => document.getElementById(id);
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+
+document.querySelectorAll('button[data-cmd]').forEach(b => b.onclick = () =>
+  fetch('/cmd', { method: 'POST', body: b.dataset.cmd }));
+document.querySelectorAll('button[data-win]').forEach(b => b.onclick = () => { win = +b.dataset.win; draw(); });
+$('pause').onclick = () => { paused = !paused; $('pause').textContent = paused ? 'resume' : 'pause'; draw(); };
+
+// Expected LED_K. The bank follows the boost's set point up (duty × 1.229 V × (1 + R65/R66)); when
+// the set point drops, or the boost is off, it bleeds through R65+R66 and through the LED string
+// into R70+R76. LED_K against the bank voltage is this board's meter curve (LED_EN low).
+const V_FULL = 1.229 * (1 + 510 / 20.0);   // R65 510k, R66 20.0k
+const V_IDLE = 4.6;                          // boost off: VBUS through L3 and D3 [estimate]
+const C_BANK = 664e-6;                       // C46 + C47 + C43 + C45, nominal
+const R_FB = 530e3, R_SENSE = 110e3;         // R65 + R66; R70 + R76
+const CURVE = [[4.95, 0.045], [16.27, 3.663], [24.36, 11.1], [29.20, 15.75], [32.4, 18.9]];
+function ledkOf(v) {
+  if (v <= CURVE[0][0]) return CURVE[0][1] * Math.max(v, 0) / CURVE[0][0];
+  for (let i = 1; i < CURVE.length; i++) {
+    const [v0, k0] = CURVE[i - 1], [v1, k1] = CURVE[i];
+    if (v <= v1 || i === CURVE.length - 1) return k0 + (k1 - k0) * (v - v0) / (v1 - v0);
+  }
+}
+let bank = null, bankT = null;   // modelled bank voltage; unknown until the boost has been on
+function model(p) {
+  const on = p.state !== 'off';
+  const floor = on ? Math.max(p.duty * V_FULL, V_IDLE) : V_IDLE;
+  if (bank !== null) {
+    // Bleed, 10 ms steps: dV/dt = -(V/R_FB + LED_K(V)/R_SENSE)/C, never below the floor.
+    for (let t = bankT; t < p.t && bank > floor; t += 0.01) {
+      const dt = Math.min(0.01, p.t - t);
+      bank -= (bank / R_FB + ledkOf(bank) / R_SENSE) / C_BANK * dt;
+    }
+  }
+  if (on && (bank === null || bank < floor)) bank = floor;
+  if (bank !== null && bank < floor) bank = floor;
+  bankT = p.t;
+  return bank === null ? null : ledkOf(bank);
+}
+
+const es = new EventSource('/events');
+es.onopen = () => $('link').textContent = 'live';
+es.onerror = () => $('link').textContent = 'lost (session ended?)';
+es.onmessage = e => {
+  const p = JSON.parse(e.data);
+  if (last && p.t < last.t) { pts.length = 0; bank = null; }   // a new session
+  pts.push(p); last = p;
+  p.exp = model(p);
+  $('exp').textContent = p.exp === null ? 'unknown until the boost is on'
+    : `${p.exp.toFixed(2)} V (bank ${bank.toFixed(1)} V)`;
+  while (pts.length && pts[0].t < p.t - 600) pts.shift();
+  $('ledk').textContent = (p.ledk / 1000).toFixed(2);
+  $('pin').textContent = p.pin + ' mV';
+  $('state').textContent = `${p.state}, duty ${p.duty.toFixed(3)} → ${p.target.toFixed(3)} [${p.phase}]`;
+  $('in').textContent = p.in === null ? 'no meter' : p.in.toFixed(1) + ' mA';
+  const recent = pts.filter(q => q.t > p.t - 2).map(q => q.ledk / 1000);
+  const mean = recent.reduce((a, b) => a + b, 0) / recent.length;
+  $('stats').textContent = `${Math.min(...recent).toFixed(2)} / ${mean.toFixed(2)} / ${Math.max(...recent).toFixed(2)} V`;
+  const ab = $('abort');
+  ab.style.display = p.aborted ? 'block' : 'none';
+  ab.textContent = p.aborted ? 'ABORTED, boost off: ' + p.aborted : '';
+  if (!paused) draw();
+};
+
+function niceMax(v) {
+  const steps = [1, 2, 5, 10, 20, 40];
+  for (const s of steps) if (v <= s) return s;
+  return Math.ceil(v / 10) * 10;
+}
+
+function draw() {
+  const c = $('c'), dpr = devicePixelRatio || 1;
+  const W = c.clientWidth, H = c.clientHeight;
+  c.width = W * dpr; c.height = H * dpr;
+  const g = c.getContext('2d'); g.scale(dpr, dpr);
+  g.clearRect(0, 0, W, H);
+  if (!last) return;
+  const L = 56, R = 64, T = 12, B = 28, w = W - L - R, h = H - T - B;
+  const t1 = last.t, t0 = t1 - win;
+  const vis = pts.filter(p => p.t >= t0);
+  const vMax = niceMax(Math.max(1, ...vis.map(p => Math.max(p.ledk / 1000, p.exp ?? 0))) * 1.05);
+  const ins = vis.filter(p => p.in !== null).map(p => p.in);
+  const iMax = ins.length ? Math.max(100, Math.ceil(Math.max(...ins) * 1.1 / 50) * 50) : 100;
+  const x = t => L + (t - t0) / win * w;
+  const yV = v => T + h - v / vMax * h;
+  const yI = i => T + h - i / iMax * h;
+  g.font = '12px ui-monospace, monospace'; g.lineWidth = 1;
+  for (let k = 0; k <= 5; k++) {
+    const y = T + h * k / 5;
+    g.strokeStyle = css('--grid'); g.beginPath(); g.moveTo(L, y); g.lineTo(L + w, y); g.stroke();
+    g.fillStyle = css('--ledk'); g.textAlign = 'right';
+    g.fillText((vMax * (1 - k / 5)).toFixed(vMax < 5 ? 1 : 0) + ' V', L - 6, y + 4);
+    g.fillStyle = css('--in'); g.textAlign = 'left';
+    g.fillText((iMax * (1 - k / 5)).toFixed(0) + ' mA', L + w + 6, y + 4);
+  }
+  const tick = win <= 10 ? 1 : win <= 60 ? 5 : 30;
+  g.fillStyle = css('--muted'); g.textAlign = 'center';
+  for (let s = Math.ceil(t0 / tick) * tick; s <= t1; s += tick) {
+    g.strokeStyle = css('--grid'); g.beginPath(); g.moveTo(x(s), T); g.lineTo(x(s), T + h); g.stroke();
+    g.fillText(s.toFixed(0) + ' s', x(s), T + h + 18);
+  }
+  // Boost on: shaded background.
+  g.fillStyle = 'rgba(92,214,122,0.07)';
+  for (let i = 0; i + 1 < vis.length; i++)
+    if (vis[i].state !== 'off') g.fillRect(x(vis[i].t), T, x(vis[i + 1].t) - x(vis[i].t), h);
+  const line = (sel, y, color, width) => {
+    g.strokeStyle = color; g.lineWidth = width; g.beginPath();
+    let pen = false;
+    for (const p of vis) {
+      const v = sel(p);
+      if (v === null) { pen = false; continue; }
+      pen ? g.lineTo(x(p.t), y(v)) : g.moveTo(x(p.t), y(v)); pen = true;
+    }
+    g.stroke();
+  };
+  line(p => p.in, yI, css('--in'), 1.2);
+  g.setLineDash([7, 5]);
+  line(p => p.exp, yV, css('--exp'), 2);
+  g.setLineDash([]);
+  line(p => p.ledk / 1000, yV, css('--ledk'), 2);
+  g.fillStyle = css('--muted'); g.textAlign = 'left';
+  g.fillText('blue: LED_K measured (V, left)   dashed: LED_K expected   orange: input current (mA, right)   green band: boost on', L, T + 12);
+}
+addEventListener('resize', draw);
+</script>
+</body>
+</html>

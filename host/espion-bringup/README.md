@@ -84,11 +84,50 @@ its echo counters over USB, in every status line and at the end of each soak; re
 `espflash monitor` next to the soak. A host-side loss with clean board counters points at the
 link or the host, a loss the board counted points at the board.
 
+## The boost
+
+`espion-bringup boost --addr fe80::…%IF` drives the LED boost of a board running cam-p4's
+`boost-test` build (UDP 5010, `firmware/cam-p4/README.md`, "Boost test") with an FNIRSI
+FNB48S/FNB48P (USB 2e3c:0049, read over Linux hidraw; `--meter PATH`, or `none` to run without a
+guard) between the board and its USB supply. Commands come from stdin, one per line:
+
+| Command | Board |
+|---|---|
+| `duty <fraction>` | ramps up to the duty (from off it starts at 0.15) |
+| `start` | FW-8's start from shutdown: steady high at once |
+| `off` | `BST_EN` low |
+| `quit` (or end of input) | off, and the session ends |
+
+The first 2 s, with the boost off, give the baseline input current. Every meter sample after
+that is held against a limit: the baseline plus `--hold-rise-ma` (40) when off or holding a set
+point, plus `--ramp-rise-ma` (150) while ramping and for 0.5 s after, and `--start-peak-ma`
+(1600) in the first second of a `start`. Two samples in a row above it turn the boost off and
+refuse every further `duty` and `start`. Every 0.5 s a line shows the board's state, duty and
+`LED_K` reading and the input current; a `start` also prints its input peak and charge. The
+session queries the board every 50 ms: the board turns the boost off after 3 s without a command.
+
+`--plot 127.0.0.1:8766` also serves a live page there: `LED_K` and the input current against
+time (one point per board reply, 20 a second), the last 2 s's minimum, mean and maximum, the
+sense pin, the boost's state, and buttons for `off`, the duties and `start` that go through the
+same guard. A dashed line is the `LED_K` to expect: the bank follows the set point up and bleeds
+through the feedback divider and the LED string into the sense divider, and `LED_K` follows the
+bank on the first board's meter curve (`plot.html`; unknown until the boost has been on). The
+page keeps the session open: end it with `quit` on stdin.
+
+A file fed through `tail -f` lets another program send the commands:
+
+```sh
+: > /tmp/boost.cmd; tail -f /tmp/boost.cmd | espion-bringup boost --addr fe80::…%eth0
+echo "duty 0.5" >> /tmp/boost.cmd
+```
+
 ## Tests
 
 `cargo test -p espion-bringup`: the pattern and its checker (every size, a flipped bit at every
 offset, a cut or grown echo, another run), the MAC from a link-local address, the address
 parsing, and soaks and ramps on loopback against `responder` (an echo service on `[::1]`, port
 of the system's choice) clean, flipping a byte of every Nth datagram, flipping a header byte,
-dropping every Nth datagram and with nothing listening. They take under 2 s. `find` needs a
-real link and has no test.
+dropping every Nth datagram and with nothing listening. They take under 2 s. The boost's
+current guard (a short while holding, a single spike, the charging current against the current
+limit while ramping, a hard start's peak and its return), its reply parsing and the meter's
+report decoding have unit tests. `find` and `boost` need a real link and board and have no test.

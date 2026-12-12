@@ -1297,6 +1297,7 @@ dependencies = [
  "clap",
  "espion-proto",
  "espion-server",
+ "serde_json",
  "socket2",
 ]
 
