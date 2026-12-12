@@ -8,7 +8,8 @@ will start from here later.
 Bring-up mode never raises `LED_EN` or `BST_EN`: the LEDs and the boost stay off. There is no
 console input: the sequence runs on its own, and the checks that need a person (D1's colours,
 the gravity axes, a tap, BOOT held, RESET, a power cycle) are confirmed by watching the board
-and the log.
+and the log. The one exception is the `boost-test` build ([Boost test](#boost-test)), which
+puts `BST_EN` under host control; `LED_EN` stays low there too.
 
 ## Flash and watch
 
@@ -96,6 +97,33 @@ for `espion-bringup`.
 | dim red | a check failed |
 | a blue blink once a second | Ethernet link up |
 
+## Boost test
+
+`cargo build --release --features boost-test` adds a command service on UDP 5010
+(`src/boost.rs`) that drives `BST_EN` for the boost's first-board checks with the LEDs off. It
+suspends FW-6 on USB power alone, so it is never a product build. The boost stays off until a
+command arrives, and goes off after 3 s without one, on `off`, and for good after a `PWR_SRC`
+falling edge (the power-down routes the pad back to the GPIO, low, even while the RMT drives it).
+
+- Below duty 1, `BST_EN` is a 50 kHz PWM from RMT channel 2 (800 ticks at 40 MHz), its one code
+  word rewritten in place. A start from off begins at duty 0.15 (the idle level, no inrush) and
+  ramps up one tick per 4 ms; lower duties are set at once.
+- Duty 1 is the GPIO driven high, not an RMT code (Findings, boost).
+- `start` is FW-8's start from shutdown: steady high at once, with `LED_K_SENSE` sampled every
+  2 ms for 400 ms (`EVENT boost.start`).
+
+Driven from the host with `espion-bringup boost`, with an FNIRSI FNB48S/FNB48P on the board's USB
+input guarding the current (it turns the boost off at two samples in a row above the limit), and
+with `--plot` a live page of `LED_K`, the expected `LED_K` and the input current:
+
+```sh
+tail -f /tmp/boost.cmd | espion-bringup boost --addr fe80::…%IF --plot 127.0.0.1:8766
+echo "duty 0.25" >> /tmp/boost.cmd   # then duty 0.5 … 1.0, start, off, quit
+```
+
+The output bank holds 0.35 J at 32 V and bleeds through R65 + R66 alone (τ ≈ 350 s): it stays
+charged for minutes after `off`.
+
 ## Findings on the first board (2026-12-12)
 
 - **D1** takes its bytes in G, R, B order (confirmed by eye).
@@ -127,10 +155,32 @@ for `espion-bringup`.
   131 mA, 1280×800 at 120 fps about 165 mA. With η = 0.94 (TLV62569, SLVSDG1C p.1) that is
   about 37, 81 and 130 mA at +3V3 above the module-off level; the last includes the P4's CSI
   receiver, DMA and 123 MB/s of PSRAM writes, so it bounds the module's share from above.
+- **Boost (USB power, LEDs off, 2026-12-12).** TP13 against duty × 32.57 V:
+
+  | Duty | Expected | TP13 | Input at hold (baseline 72.6 mA) | Ramp peak |
+  |---|---|---|---|---|
+  | 0.15 | 4.89 V | 4.955 V | 72.9 mA | – |
+  | 0.25 | 8.14 V | 8.19 V | 73.3 mA | 83 mA |
+  | 0.50 | 16.29 V | 16.27 V | 74.0 mA | 99 mA |
+  | 0.75 | 24.43 V | 24.36 V | 75.4 mA | 115 mA |
+  | 0.90 | 29.31 V | 29.20 V | 78.5 mA | 127 mA |
+  | 1.00 | 32.57 V | 32.4 V | 80.5 mA | (hard start) |
+
+  - The hard start (steady high from shutdown, bank at 5.1 V) peaked at 924 mA from VBUS,
+    124.5 mC above the baseline in 1.5 s, on a PC USB port with no brown-out.
+  - A loop of one RMT code high in both halves did not hold the TPS61170 on: the input fell to
+    the baseline and +32V bled down, most likely CTRL low (no scope). Hence duty 1 on the GPIO.
+  - The string carries µA through R70 + R76 above ≈ 12 × 1.0–1.1 V: LED_K 3.66 V at 16.27 V,
+    11.1 V at 24.36 V, 15.75 V at 29.20 V, 18.9 V at 32.4 V (meter).
+  - `LED_K_SENSE` against the meter: at the pin, 0.333 V read 0.400 V, 1.009 V read 0.964 V and
+    1.432 V read 1.261 V. That is an offset and a gain error both, as large as FW-22's band:
+    FW-7 and FW-22 need a calibration of this input (one board so far: check it on the others).
 
 ## Not covered yet
 
-- The LEDs and the boost: `LED_EN` and `BST_EN` stay low (the LED round).
+- The LEDs: `LED_EN` stays low (the LED round). The boost on PoE (FW-6, FW-7's power-up wait and
+  power-down), its stability on a scope (led.md check 4) and `LED_K_SENSE` following `LED_K`
+  while the boost runs.
 - PoE: power source switchover, the PSE modes (board 3, 4; eth 9).
 - 10 Mbit/s, half duplex and the crossover cable; a link-down event; `eth.emac`'s FAIL path
   without REF_CLK.
@@ -144,5 +194,6 @@ for `espion-bringup`.
 - `src/report.rs`: `check!`, `event!`, the summary.
 - `src/chip.rs`, `src/power.rs`, `src/adc.rs`, `src/phy.rs`, `src/imu.rs`,
   `src/status_led.rs`, `src/camera.rs`, `src/pps.rs`, `src/net/`: one block of the board each.
+- `src/boost.rs`: the `boost-test` build's command service on `BST_EN`.
 - `dram_dma.x`: the internal-RAM range esp-hal's DMA buffer check accepts with the 128 KiB L2
   cache the bootloader sets; the Ethernet DMA rings live there.

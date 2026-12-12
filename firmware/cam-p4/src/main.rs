@@ -28,6 +28,8 @@ esp_bootloader_esp_idf::esp_app_desc!();
 
 mod adc;
 mod board;
+#[cfg(feature = "boost-test")]
+mod boost;
 mod camera;
 mod chip;
 mod cpu;
@@ -79,13 +81,19 @@ async fn main(spawner: Spawner) -> ! {
 
     let mut io = Io::new(p.IO_MUX);
     power::start(spawner, &mut io, p.GPIO2, safe.led_power);
-    // One RMT for D1 (channel 0) and XVS (channel 1), blocking: XVS's loop needs it.
-    let (rmt_d1, rmt_xvs) = match Rmt::new(p.RMT, Rate::from_mhz(status_led::RMT_MHZ)) {
-        Ok(rmt) => (Some(rmt.channel0), Some(rmt.channel1)),
+    // One RMT for D1 (channel 0), XVS (channel 1) and, in the `boost-test` build, `BST_EN`
+    // (channel 2); blocking: the loops need it.
+    let rmt = match Rmt::new(p.RMT, Rate::from_mhz(status_led::RMT_MHZ)) {
+        Ok(rmt) => Some(rmt),
         Err(e) => {
             log::error!("RMT at {} MHz: {e:?}", status_led::RMT_MHZ);
-            (None, None)
+            None
         }
+    };
+    #[cfg_attr(not(feature = "boost-test"), allow(unused_variables))]
+    let (rmt_d1, rmt_xvs, rmt_bst) = match rmt {
+        Some(rmt) => (Some(rmt.channel0), Some(rmt.channel1), Some(rmt.channel2)),
+        None => (None, None, None),
     };
     if let Some(ch) = rmt_d1 {
         status_led::start(spawner, ch, p.GPIO13);
@@ -98,6 +106,7 @@ async fn main(spawner: Spawner) -> ! {
     let mut led_k = adc::LedKSense::new(p.ADC1, p.GPIO23, p.GPIO20);
     let adc_zero = led_k.check_reference().await;
     led_k.check_idle(adc_zero).await;
+    adc::LED_K.lock().await.replace(led_k);
 
     imu::start(spawner, p.I2C0, p.GPIO3, p.GPIO4, p.GPIO51).await;
 
@@ -135,18 +144,38 @@ async fn main(spawner: Spawner) -> ! {
 
     report::summary();
 
+    #[cfg(feature = "boost-test")]
+    if let (Some(emac), Some(ch)) = (emac.as_ref(), rmt_bst) {
+        boost::start(spawner, emac.stack(), ch);
+    }
+
     loop {
         Timer::after(STATUS_PERIOD).await;
-        let k = led_k.read().await;
+        let k = match adc::LED_K.lock().await.as_mut() {
+            Some(k) => k.read().await.led_k_mv,
+            None => 0,
+        };
         let [gx, gy, gz] = imu::gravity();
         log::info!(
-            "STATUS t={}s pwr={} ledk={}mV g=({gx},{gy},{gz})mg {} {} failed={}",
+            "STATUS t={}s pwr={} ledk={k}mV g=({gx},{gy},{gz})mg {} {} {} failed={}",
             Instant::now().as_secs(),
             if power::on_poe() { "PoE" } else { "USB" },
-            k.led_k_mv,
+            BoostStatus,
             net::status(),
             pps::status(),
             report::any_failed(),
         );
+    }
+}
+
+/// The boost's field of the status line: `boost=off` unless the `boost-test` build runs it.
+struct BoostStatus;
+
+impl core::fmt::Display for BoostStatus {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        #[cfg(feature = "boost-test")]
+        return write!(f, "{}", boost::status());
+        #[cfg(not(feature = "boost-test"))]
+        return f.write_str("boost=off");
     }
 }

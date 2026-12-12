@@ -3,7 +3,9 @@
 //! - `PWR_SRC` (GPIO2) is the TPS2121's open-drain ST through R29: high = PoE, low = USB. An
 //!   input with the internal pull-up off, never driven (FW-5).
 //! - `LED_EN` (GPIO11) and `BST_EN` (GPIO53) are owned by [`LedPower`], whose only operations
-//!   drive them low. Bring-up mode never raises them; the boost and LED tests come later.
+//!   drive them low. Bring-up mode never raises `LED_EN`; `BST_EN` carries the boost's PWM only
+//!   in the `boost-test` build ([`crate::boost`]), through the RMT, which the power-down takes
+//!   the pad back from.
 //! - Every `PWR_SRC` edge interrupts. On a falling edge (PoE lost) the interrupt handler runs
 //!   FW-7's PoE-loss power-down at once, `LED_EN` low then `BST_EN` low, before anything else;
 //!   [`monitor`] then logs the edge.
@@ -28,6 +30,21 @@ pub struct LedPower {
     bst_en: Output<'static>,
 }
 
+/// GPIO matrix output signal 256: the pad follows the GPIO's own output register
+/// (esp-metadata-generated 0.5.3, esp32p4 `OutputSignal::GPIO`).
+pub(crate) const SIGNAL_GPIO: u16 = 256;
+/// `BST_EN`'s GPIO.
+pub(crate) const BST_EN_GPIO: usize = 53;
+
+/// Set by the power-down: the boost stays off until reset.
+static BOOST_LOCKOUT: AtomicBool = AtomicBool::new(false);
+
+/// Whether a power-down has run since reset ([`crate::boost`] then keeps `BST_EN` low).
+#[cfg_attr(not(feature = "boost-test"), allow(dead_code))]
+pub fn boost_locked() -> bool {
+    BOOST_LOCKOUT.load(Ordering::Relaxed)
+}
+
 impl LedPower {
     /// Takes both pins and drives them low (`LED_EN` first).
     pub fn new(led_en: GPIO11<'static>, bst_en: GPIO53<'static>) -> Self {
@@ -36,10 +53,18 @@ impl LedPower {
         Self { led_en, bst_en }
     }
 
-    /// FW-7's power-down: `LED_EN` low, then `BST_EN` low, back to back.
+    /// FW-7's power-down: `LED_EN` low, then `BST_EN` low, back to back. `BST_EN` goes back to
+    /// the GPIO (low) even while the RMT drives it with the boost's PWM; the boost then stays
+    /// off until reset.
     pub fn power_down(&mut self) {
         self.led_en.set_low();
         self.bst_en.set_low();
+        // SAFETY: GPIO53's output routing belongs to this type; the RMT only borrows it in the
+        // `boost-test` build and checks `boost_locked` before driving it again.
+        let gpio = unsafe { esp32p4::GPIO::steal() };
+        gpio.func_out_sel_cfg(BST_EN_GPIO)
+            .write(|w| unsafe { w.out_sel().bits(SIGNAL_GPIO) });
+        BOOST_LOCKOUT.store(true, Ordering::Relaxed);
     }
 }
 

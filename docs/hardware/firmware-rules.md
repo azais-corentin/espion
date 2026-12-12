@@ -197,7 +197,9 @@ there can latch fibre mode, so GPIO28 keeps its internal pulls off (FW-11). Deta
 - **FW-8** `BST_EN` (GPIO53, TPS61170 CTRL) is both the boost's enable and its output set point,
   in the TPS61170's PWM mode: V_FB = duty × 1.229 V (TI TPS61170 SLVS789D §8.4.2 p.11;
   [led.md](led.md#headroom-control)).
-  - **Start:** drive it steadily high (duty 1). Within 1 ms of a start from shutdown, no low
+  - **Start:** drive it steadily high (duty 1), as the GPIO driven high, not as an RMT code: on
+    the first board a one-code RMT loop high in both halves left the TPS61170 in shutdown
+    (`firmware/cam-p4` README, findings). Within 1 ms of a start from shutdown, no low
     pulse ≥ 260 µs: that enters EasyScale mode, default feedback 200 mV (pp.10–11). Before raising
     `LED_EN`, confirm the boost is up by the `LED_K_SENSE` wait of FW-7. Before the boost runs,
     +32V only follows `+5V` through the inductor and diode, a few volts, far below the LED
@@ -209,8 +211,8 @@ there can latch fibre mode, so GPIO28 keeps its internal pulls off (FW-11). Deta
     Stay within 5–100 kHz: below 5 kHz the TPS61170 can mistake the PWM for EasyScale, above
     100 kHz its 40 ns on-time error grows (p.11). The low phases, at most (1 − D_min)/f, never
     reach the EasyScale or shutdown times. esp-hal 1.2.2 has an RMT driver for the P4 but no
-    LEDC or MCPWM driver ([architecture](../architecture.md#esp-hal-support-and-gaps)): the plan
-    is a third RMT TX channel in loop mode.
+    LEDC or MCPWM driver ([architecture](../architecture.md#esp-hal-support-and-gaps)): duties
+    below 1 run on a third RMT TX channel in loop mode, duty 1 on the GPIO (Start).
   - **Stop:** hold it low ≥ 2.5 ms (p.5).
 - **FW-9** LED pulse ≤ 0.5 ms per frame at ≤ 120 fps (user decision 2026-10-31, exact answer:
   "≤ 0.5 ms at ≤ 120 fps (6 %)"). The STROBE hardware timeout (a window over all tolerances;

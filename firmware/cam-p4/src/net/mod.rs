@@ -45,8 +45,8 @@ use ip101::{LINK_POLL, Report, report};
 
 /// Prefix length of the link-local address.
 const PREFIX_LEN: u8 = 64;
-/// Socket slots of the stack: the echo service's.
-const SOCKETS: usize = 1;
+/// Socket slots of the stack: the echo service's, and the boost test's commands.
+const SOCKETS: usize = if cfg!(feature = "boost-test") { 2 } else { 1 };
 /// How long [`start`] waits for the link (`eth.link`).
 const LINK_TIMEOUT: Duration = Duration::from_secs(10);
 /// GPIO50 reads taken before the EMAC starts: a running 50 MHz REF_CLK reads both levels.
@@ -66,8 +66,19 @@ pub struct Pins {
     pub mdio: GPIO52<'static>,
 }
 
-/// Proof that the EMAC is up (its clocks on, out of reset): what the PTP clock needs.
-pub struct EmacUp(());
+/// Proof that the EMAC is up (its clocks on, out of reset): what the PTP clock needs. It also
+/// carries the stack for services started later.
+pub struct EmacUp {
+    stack: Stack<'static>,
+}
+
+impl EmacUp {
+    /// The network stack (link-local IPv6).
+    #[cfg_attr(not(feature = "boost-test"), allow(dead_code))]
+    pub fn stack(&self) -> Stack<'static> {
+        self.stack
+    }
+}
 
 /// esp-hal's descriptor rings and buffers, one of each: `Ethernet::new` needs them to bring the
 /// EMAC up, and [`eth::Eth::take_over`] stops their use (internal RAM; esp-hal's
@@ -165,7 +176,7 @@ pub async fn start(spawner: Spawner, mut pins: Pins) -> Option<EmacUp> {
             r.anlpar
         );
     }
-    Some(EmacUp(()))
+    Some(EmacUp { stack })
 }
 
 /// GPIO50 read [`REF_CLK_SAMPLES`] times as a plain input (no pull; it is never an output):

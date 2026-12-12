@@ -55,6 +55,11 @@ embassy-time     = { version = "0.5.1", features = ["log"] }
 log              = "0.4.34"
 static_cell      = "2.1.1"
 
+[features]
+# The boost converter under host control over UDP (src/boost.rs), for its first-board checks
+# with the LEDs off. Suspends FW-6 for BST_EN on USB power alone: never in a product build.
+boost-test = []
+
 [profile.dev]
 # The default debug profile is too slow and too big for the vision loop.
 opt-level = "s"

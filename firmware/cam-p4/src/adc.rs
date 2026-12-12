@@ -7,6 +7,8 @@
 //! unconnected: with only the pad's internal pull-down it sits at 0 V, with the pull-up at
 //! +3V3. That tells an offset of the ADC from a voltage on `LED_K`.
 
+use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+use embassy_sync::mutex::Mutex;
 use embassy_time::Timer;
 use esp_hal::Blocking;
 use esp_hal::analog::adc::{Adc, AdcCalCurve, AdcChannel, AdcConfig, AdcPin, Attenuation};
@@ -38,6 +40,9 @@ const REF_GPIO: usize = 20;
 /// Settling time after a pull change on the reference pad (an open pad: only its own
 /// capacitance against the ~45 kΩ pull).
 const REF_SETTLE_US: u32 = 1000;
+
+/// The sensor once the boot checks are done: the status line and the boost test share it.
+pub static LED_K: Mutex<CriticalSectionRawMutex, Option<LedKSense>> = Mutex::new(None);
 
 /// The ADC with the `LED_K_SENSE` channel and the reference pad.
 pub struct LedKSense {
@@ -115,6 +120,13 @@ impl LedKSense {
     /// headroom loop samples (one conversion per pulse), with C48 settled between them.
     pub async fn read(&mut self) -> Reading {
         Reading::at_pin(sample(&mut self.adc, &mut self.pin, SAMPLES).await.mean)
+    }
+
+    /// One conversion, no rest before it: for a capture every few ms, where C48 has settled
+    /// between conversions anyway.
+    #[cfg_attr(not(feature = "boost-test"), allow(dead_code))]
+    pub fn read_one(&mut self) -> Reading {
+        Reading::at_pin(u32::from(self.adc.read_blocking(&mut self.pin)))
     }
 
     /// The idle reading: with `BST_EN` low the boost is off, +32V idles near `+5V` minus D3's
