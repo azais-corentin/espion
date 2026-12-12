@@ -5,10 +5,11 @@ use core::fmt;
 use embedded_hal_async::{delay::DelayNs, i2c::I2c};
 
 use crate::{
-    Mode, Write, limits,
+    Mode, Strobe, Write, limits,
     regs::{
-        ADDRESS_ALTERNATE, ADDRESS_PRIMARY, CHIP_ID, CHIP_ID_REG, EXPOSURE_REG, GAIN_REG,
-        MODE_SELECT, TEST_PATTERN_REG, TEST_PATTERN_SEED_REG, exposure_bytes,
+        ADDRESS_ALTERNATE, ADDRESS_PRIMARY, CHIP_ID, CHIP_ID_REG, EXPOSURE_REG, GAIN_REG, LP_CTRL,
+        LP_CTRL_FREE_RUNNING, LP_CTRL_FSIN_TRIGGER, MODE_SELECT, STROBE_SPAN_REG, TEST_PATTERN_REG,
+        TEST_PATTERN_SEED_REG, exposure_bytes,
     },
 };
 
@@ -183,7 +184,8 @@ impl<I2C: I2c> Ov9281<I2C> {
     /// Writes `mode`'s registers ([`Mode::registers`]), waiting on `delay` where the list says.
     /// The list starts with a software reset (which also undoes earlier exposure, gain and
     /// test-pattern settings) and leaves the sensor in software standby: start the CSI
-    /// receiver, then [`Ov9281::start`].
+    /// receiver, then [`Ov9281::start`]. A triggered mode ignores FSIN until
+    /// [`Ov9281::start`].
     pub async fn configure(
         &mut self,
         mode: &Mode,
@@ -201,13 +203,15 @@ impl<I2C: I2c> Ov9281<I2C> {
     }
 
     /// Sets the exposure, effective one frame later. Three register writes, not atomic
-    /// against the frame boundary.
+    /// against the frame boundary. With [`Strobe::Exposure`], two more set the strobe width
+    /// (strobe_frame_span) to the same number of lines; `[INFERENCE]` the span may take effect
+    /// a frame before the exposure does (its latching is not documented).
     pub async fn set_exposure(
         &mut self,
         exposure: Exposure,
     ) -> Result<(), DeviceError<I2C::Error>> {
-        let max = match &self.mode {
-            Some(m) => m.max_exposure_lines(),
+        let (max, strobe) = match &self.mode {
+            Some(m) => (m.max_exposure_lines(), m.strobe()),
             None => return Err(DeviceError::NotConfigured),
         };
         let lines = exposure.as_lines();
@@ -217,7 +221,13 @@ impl<I2C: I2c> Ov9281<I2C> {
         let [a, b, c] = exposure_bytes(lines);
         self.write(EXPOSURE_REG, a).await?;
         self.write(EXPOSURE_REG + 1, b).await?;
-        self.write(EXPOSURE_REG + 2, c).await
+        self.write(EXPOSURE_REG + 2, c).await?;
+        if let Strobe::Exposure = strobe {
+            let [hi, lo] = lines.to_be_bytes();
+            self.write(STROBE_SPAN_REG, hi).await?;
+            self.write(STROBE_SPAN_REG + 1, lo).await?;
+        }
+        Ok(())
     }
 
     /// Sets the analog gain, effective one frame later.
@@ -241,13 +251,35 @@ impl<I2C: I2c> Ov9281<I2C> {
 
     /// Starts streaming (SC_MODE_SELECT = 1). Start the CSI receiver first; the datasheet
     /// allows up to 10 ms to the first frame.
+    ///
+    /// A triggered mode ([`Mode::trigger`]) does not stream: this arms the trigger (0x3030 =
+    /// 0x04, FSIN wake-up) and leaves the sensor in software standby (SC_MODE_SELECT = 0), as
+    /// the Raspberry Pi `ov9282.c` does. Each FSIN rising edge from then on gives one frame.
+    /// Discard the first frame after a pause of more than 100 ms (datasheet v1.1 4.8.3).
     pub async fn start(&mut self) -> Result<(), DeviceError<I2C::Error>> {
-        self.write(MODE_SELECT, 0x01).await
+        if self.triggered() {
+            self.write(LP_CTRL, LP_CTRL_FSIN_TRIGGER).await?;
+            self.write(MODE_SELECT, 0x00).await
+        } else {
+            self.write(MODE_SELECT, 0x01).await
+        }
     }
 
     /// Software standby (SC_MODE_SELECT = 0); the current frame completes first.
+    ///
+    /// A triggered mode is disarmed first (0x3030 back to its default 0x10, FSIN wake-up off)
+    /// `[INFERENCE: not in any source]`. Stop the FSIN edges and let the last frame finish
+    /// before calling it.
     pub async fn stop(&mut self) -> Result<(), DeviceError<I2C::Error>> {
+        if self.triggered() {
+            self.write(LP_CTRL, LP_CTRL_FREE_RUNNING).await?;
+        }
         self.write(MODE_SELECT, 0x00).await
+    }
+
+    /// Whether the configured mode is triggered.
+    fn triggered(&self) -> bool {
+        self.mode.is_some_and(|m| m.trigger().is_some())
     }
 
     /// Reads one register: for diagnostics, e.g. to log what the sensor holds after

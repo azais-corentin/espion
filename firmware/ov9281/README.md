@@ -11,8 +11,9 @@ the exposure, gain and test-pattern controls over any `embedded-hal-async` I2C b
 - The limits it applies (`src/limits.rs`) are the measured limits of one sensor, described
   below.
 
-Fixed set-up: 2 data lanes at 800 Mbit/s, 24 MHz XVCLK, continuous clock lane, free-running
-(FSIN trigger and STROBE off).
+Fixed set-up: 2 data lanes at 800 Mbit/s, 24 MHz XVCLK, continuous clock lane. By default the
+sensor runs free with the STROBE output off; a mode can instead be triggered by FSIN and drive
+STROBE ([External trigger and STROBE](#external-trigger-and-strobe)).
 
 ## Usage
 
@@ -68,6 +69,143 @@ comparisons.
 
 Checks: `cargo fmt --check`, `cargo clippy --all-targets`, `cargo test`, `cargo doc`, and for
 the ESP32-P4 `cargo build --release --target riscv32imafc-unknown-none-elf`.
+
+## External trigger and STROBE
+
+**Not yet run on a sensor.** Both settings come from the datasheet and from other drivers,
+listed below. They stay unverified until the OV9281 module is in the espion-cam board and the
+bring-up firmware's `cam.capture` and `cam.strobe` checks have run there. Nothing in this
+section is measured.
+
+```rust
+use ov9281::{Format, Mode, Rate, Readout, SensorClock, Strobe};
+
+let mode = Mode::builder()
+    .format(Format::Raw8)
+    .size(640, 400)
+    .readout(Readout::Binned)
+    .strobe(Strobe::Exposure)       // optional, default Strobe::Off
+    .triggered(Rate::hz(120.0))     // instead of .frame_rate(..): one frame per FSIN edge
+    .build()
+    .unwrap();
+assert_eq!((mode.sensor_clock(), mode.hts(), mode.vts()), (SensorClock::Mhz80, 728, 435));
+assert_eq!(mode.frame_ns(), 8_333_333);       // the trigger period
+assert_eq!(mode.max_exposure_lines(), 187);   // 1.70 ms fits in the period
+```
+
+Then, as for a free-running mode: `configure`, set the exposure (`set_exposure` also sets the
+strobe width), start the CSI receiver, `start` (which arms the trigger) and only then the FSIN
+edges. Before `stop`, stop the edges and let the last frame finish.
+
+### External trigger (FSIN snapshot)
+
+The datasheet's external trigger snapshot mode (v1.1 section 4.8.3): "Upon the rising edge of
+FSIN pulse, the sensor wakes up from sleep mode, starts integration, reads out and sends out
+number (set by register 0x303F) of frames. The sensor then returns back to sleep mode." Each
+rising edge gives one frame. The edge must stay high for at least 5 XVCLK cycles (209 ns,
+`limits::FSIN_MIN_HIGH_XVCLK`).
+
+Timing, from the datasheet:
+
+- The wake-up takes 61396 XVCLK cycles (2.558 ms) in v1.1 and v1.53. The delay from FSIN to the
+  start of integration is `61396 tXVCLK + n tRow` (n <= 10) in v1.1 but `16388 tXVCLK +
+  11 tRow` in v1.53, which contradicts its own wake-up figure. The crate takes the longer one.
+  The real delay shows as the time from XVS to the STROBE rising edge.
+- The frame start packet follows about 10 rows after the integration ends. "The second frame
+  can be triggered as early as the first frame finishes."
+- Keep the rate at 10 Hz or more, or VN2 discharges. After a pause of more than 100 ms,
+  discard the first triggered frame.
+
+How the crate sets the mode up (`ModeBuilder::build`, `limits::trigger_cycles`):
+
+- It takes the window's shortest frame: `limits::min_vts` at `limits::hts_min`, PSV off. Its
+  readout is a free-running frame of that VTS, so a longer frame would only lower the rate.
+- A frame lasts, from the edge, at most `ceil(61396 x SCLK / 24 MHz) + (11 + exposure) x HTS
+  + frame_cycles(HTS, VTS)` SCLK cycles. `[INFERENCE]` A triggered readout takes no longer
+  than a free-running frame of the same VTS. The bound counts the exposure twice (it is
+  already inside the frame), which keeps it conservative.
+- `Mode::max_exposure_lines` is the longest exposure for which that frame fits in the trigger
+  period, capped at VTS - 25 as for free-running modes.
+- The clock is 80 MHz unless a one-line exposure does not fit there. Then it is 96 MHz, and
+  above that the rate is refused with `TooFast { max }`. Below 10 Hz the rate is refused with
+  `TooSlow`.
+- `Mode::frame_rate` is the trigger rate, `Mode::frame_ns` the trigger period and
+  `Mode::rate_error` is 0.
+
+Computed by the crate, RAW8 (`[INFERENCE]`: from the datasheet's figures, not measured):
+
+| Window | VTS | Fastest trigger rate, 80 / 96 MHz | Longest exposure at 120 Hz |
+|---|---|---|---|
+| binned 640x400 | 435 | 150.638 / 167.831 Hz | 187 lines (1.70 ms) |
+| crop 640x480 | 535 | 132.478 / 148.882 Hz | 87 lines (0.79 ms) |
+| crop 1280x720 | 775 | 102.749 / 117.141 Hz | refused (`TooFast`) |
+| crop 1280x800 | 855 | 95.598 / 109.369 Hz | refused (`TooFast`) |
+
+If the v1.53 delay (0.68 ms) turns out to be the real one, `limits::TRIGGER_WAKE_XVCLK` can
+drop to it, which raises the rates above by 20 to 40 % (1.875 ms less per frame).
+
+### STROBE
+
+With `Strobe::Exposure` the STROBE pad drives a pulse in every frame. The pulse starts with the
+integration and is as long as the exposure. The datasheet (v1.1 section 4.7): "Strobe generates
+a pulse with a reference starting point at the time when the pixel array starts integration.
+Following a delay after the reference starting point, which is controlled by
+strobe_frame_shift_direction, strobe_frame_shift\[30:0\], a pulse with a width of
+strobe_frame_span\[31:0\] is generated. The step width of shift and span is programmable under
+system clock domain."
+
+The datasheet does not give the step of shift and span. Three drivers make it one line, so the
+crate writes the span as the exposure in lines and the shift as 0:
+
+- Rockchip's `ov9281.c` ("strobe ok": span = the exposure in lines, shift 0);
+- Vision Components' `vc_mipi_core` (span = exposure / 9.1 us, one line at HTS 728 and
+  80 MHz);
+- the Linux strobe series (R. Leitner, 2025): span = us x 192 / (2 x HTS), one line at 96 MHz.
+
+`set_exposure` writes the span after the exposure. When the span takes effect against the
+one-frame exposure delay is not documented. The board's 0.5 ms LED limit is the firmware's to
+keep: the default exposure of a mode is about 1 ms.
+
+### Registers
+
+Written by `configure` after the window block (STROBE block, then trigger block), by `start`
+and `stop` for a triggered mode, and by `set_exposure` with STROBE on. Free-running with STROBE
+off writes none of them, and its list is unchanged write for write (`tests/legacy.rs`,
+`tests/trigger.rs`).
+
+| Register | Value | When | Meaning and source |
+|---|---|---|---|
+| 0x3006 | 0x0C (default list 0x04) | STROBE | io_pad_out_en: bit 3 STROBE output, bit 2 ILPWM as before, bit 1 FSIN stays an input. Datasheet v1.1 tables 2-3 and 7-1; Linux `ov9282.c` `OV9282_OUTPUT_ENABLE6_STROBE` |
+| 0x3921..=0x3924 | 0 | STROBE | strobe_frame_shift (bit 7 of 0x3921: direction), default 5. Datasheet tables 4-10 and 7-9; 0 as in Rockchip's `ov9281.c` |
+| 0x3925..=0x3928 | exposure in lines | STROBE, `set_exposure` (0x3927/0x3928) | strobe_frame_span. Datasheet tables 4-10 and 7-9; one line per step `[INFERENCE]` from Rockchip, Vision Components and the Linux series |
+| 0x3920 | 0xFF (already in the default list) | always | strobe_pattern, default 0xA5. Espressif and Rockchip tables; `[INFERENCE]` 0xFF strobes every frame |
+| 0x392F | default 0x40 | never written | r_strobe_pol (bit 5) 0. `[INFERENCE]` active high: the drivers above leave it |
+| 0x3017 | 0xF2 | STROBE, free-running only | SC_CLKRST1 bit 1, rst_psv_ctrl. Datasheet v1.53 4.7: without it the power saving turns the strobe clock off in long blanking. `[INFERENCE]` not written when triggered, so as not to touch the low power mode the trigger uses |
+| 0x4F00 | 0x01 (replaces the PSV value) | trigger | PSV_CTRL, "0x01: low power mode". Datasheet table 4-11; Raspberry Pi `ov9282.c`, Arducam, Tegra |
+| 0x303F | 0x01 | trigger | r_frame_on_num, frames per FSIN edge (default 3). Datasheet tables 4-11 and 7-1; same sources |
+| 0x302C, 0x302F | 0x00, 0x7F | trigger | r_sleep_period, which the datasheet only describes for the low frame rate mode. `[INFERENCE]` unused here; written as every working source does |
+| 0x3823 | 0x00 | trigger | TIMING_REG23: ext_vs_en (bit 5) and ext_vs_re (bit 6) off, the default. Raspberry Pi `ov9282.c` ("No auto wake"); the Tegra driver wrote 0x00, Arducam 0x30 |
+| 0x3030 | 0x04 | `start` | SC_LP_CTRL4: bit 2 r_fsin_wake_up_en ("A rising edge on FSIN pin wakes the sensor up and streams out {0x303F} frames"), bit 4 (low frame rate mode) off. Datasheet table 4-11; written last as in the Raspberry Pi driver |
+| 0x0100 | 0x00 | `start` | SC_MODE_SELECT: the sensor waits for FSIN in software standby. Raspberry Pi `ov9282.c`, Arducam, Tegra |
+| 0x3030 | 0x10 | `stop` | Back to the default (FSIN wake-up off) before standby. `[INFERENCE]` no source disarms |
+| 0x3666 | 0x00 (already in the default list) | always | FSIN/VSYNC select: "From FSIN pin, used for both frame sync and frame trigger function". Datasheet table 7-6; Espressif table |
+
+The trigger sequence is the Raspberry Pi kernel's (`ov9282.c` on rpi-6.18.y,
+`ov9282_apply_trigger_config`, O. F. Edemen, 2025, reported working). It matches Arducam's
+`ov9281_external_trigger.c` and the Tegra driver posted in raspberrypi/linux#5349, both
+reported working.
+
+Not used:
+
+- 0x4242 = 0x01 (v1.53 4.8: drop "the first frame after trigger" in the sensor). With one frame
+  per trigger it would drop every frame `[INFERENCE]`.
+- The frame sync mode (v1.53 4.9.1, with 0x3823 bits 5 and 6 and 0x3824..=0x3827). There, FSIN
+  re-aligns the free-running readout, and its period must be a whole number of frames within
+  half a row. No working register set for it was found.
+
+To check on the board: the delay from XVS to the STROBE rising edge (which wake-up figure is
+right), the strobe width against the set exposure (the one-line step), the polarity, one pulse
+per frame in both modes, and that `stop` ends the frames.
 
 ## Measured limits
 

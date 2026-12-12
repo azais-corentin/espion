@@ -17,8 +17,14 @@
 //! the measured rules in [`crate::limits`] ([`limits::psv_on`], [`limits::vfifo_read_start`]),
 //! so they differ from the fixed values of the source tables: 0x4601 is `width / 16` (the
 //! tables had 0x30 or 0x04), and 0x4F00 is 0x0C only from crop `h + 95` / binned `h + 75` up.
+//!
+//! Two optional blocks follow the window block, each with its sources at its definition:
+//! [`STROBE`] when the mode's [`Strobe`] is [`Strobe::Exposure`] (with [`STROBE_FREE_RUNNING`]
+//! when it is not triggered), then [`TRIGGER`] when it is triggered. A free-running mode with
+//! STROBE off writes neither: its list is the one above, write for write. None of the two
+//! blocks has run on a sensor yet.
 
-use crate::{Format, Mode, Readout, limits};
+use crate::{Format, Mode, Readout, Strobe, limits};
 
 /// One step of a mode's register list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -64,8 +70,29 @@ pub(crate) const fn exposure_bytes(lines: u16) -> [u8; 3] {
     ]
 }
 
+/// SC_CTRL_06, io_pad_out_en\[7:0\] (datasheet v1.1 tables 2-3 and 7-1): bit 3 STROBE, bit 2
+/// ILPWM, bit 1 FSIN/VSYNC, each 1 for an output. The common block writes ILPWM only, as the
+/// Espressif, Linux and Raspberry Pi tables do: STROBE stays high impedance and FSIN an input.
+const PAD_OUTPUT_ENABLE: u16 = 0x3006;
+/// [`PAD_OUTPUT_ENABLE`] bit 2: ILPWM output.
+const PAD_ILPWM: u8 = 0x04;
+/// [`PAD_OUTPUT_ENABLE`] bit 3: STROBE output (Linux `ov9282.c` `OV9282_OUTPUT_ENABLE6_STROBE`).
+const PAD_STROBE: u8 = 0x08;
+/// SC_LP_CTRL4 (datasheet v1.1 table 7-1; table 4-11 "Low Power Mode Control"): bit 4
+/// low frame rate streaming mode (r_aslp_repeat), bit 2 external trigger snapshot mode
+/// (r_fsin_wake_up_en: "A rising edge on FSIN pin wakes the sensor up and streams out
+/// {0x303F} frames"), bit 5 r_wake_up_pol (left 0; the datasheet names the rising edge).
+pub(crate) const LP_CTRL: u16 = 0x3030;
+/// [`LP_CTRL`] reset default, written by every source table: FSIN wake-up off, free-running.
+pub(crate) const LP_CTRL_FREE_RUNNING: u8 = 0x10;
+/// [`LP_CTRL`] in external trigger snapshot mode: bit 2 only (Raspberry Pi `ov9282.c`
+/// `ov9282_apply_trigger_config`, Arducam `ov9281_external_trigger.c`).
+pub(crate) const LP_CTRL_FSIN_TRIGGER: u8 = 0x04;
+/// strobe_frame_span\[15:8\] (PWM_CTRL_27, datasheet v1.1 table 4-10); 0x3928 holds bits 7:0.
+pub(crate) const STROBE_SPAN_REG: u16 = 0x3927;
+
 /// A mode-dependent value.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 enum Var {
     /// PLL2 multiplier (0x030D).
     Sclk,
@@ -89,7 +116,7 @@ enum Var {
 }
 
 /// A 16-bit value written as two registers.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 enum Field {
     /// HTS, SCLK cycles per line (Linux counts it as 2 x this, in pixels).
     Hts,
@@ -107,9 +134,11 @@ enum Field {
     Width,
     /// Output height.
     Height,
+    /// The default exposure in lines ([`Mode::default_exposure_lines`]).
+    Exposure,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 enum Step {
     Reg(u16, u8),
     Var(u16, Var),
@@ -134,12 +163,12 @@ const SEQUENCE: [Step; 120] = [
     Reg(0x3001, 0x00),
     Reg(0x3004, 0x00),
     Reg(0x3005, 0x00),
-    Reg(0x3006, 0x04), // pad outputs: ILPWM only; STROBE (bit 3) off
+    Reg(PAD_OUTPUT_ENABLE, PAD_ILPWM), // pad outputs: ILPWM only; STROBE off, FSIN an input
     Reg(0x3011, 0x0A),
     Reg(0x3013, 0x18),
     Reg(0x301C, 0xF0),
     Reg(0x3022, 0x01),
-    Reg(0x3030, 0x10), // SC_LP_CTRL4 default: FSIN wake-up (bit 2) off, free-running
+    Reg(LP_CTRL, LP_CTRL_FREE_RUNNING), // FSIN wake-up (bit 2) off, free-running
     Reg(0x3039, 0x32),
     Reg(0x303A, 0x00),
     V(EXPOSURE_REG, Var::Exposure(0)),
@@ -156,7 +185,7 @@ const SEQUENCE: [Step; 120] = [
     Reg(0x3632, 0x56),
     Reg(0x3633, 0x78),
     V(0x3662, Var::Analog),
-    Reg(0x3666, 0x00),
+    Reg(0x3666, 0x00), // FSIN/VSYNC select: frame sync input from the FSIN pin (table 7-6)
     Reg(0x366F, 0x5A),
     Reg(0x3680, 0x84),
     Reg(0x3707, 0x56),
@@ -189,7 +218,7 @@ const SEQUENCE: [Step; 120] = [
     Reg(0x38C5, 0xC0),
     Reg(0x38C6, 0x04),
     Reg(0x38C7, 0x80),
-    Reg(0x3920, 0xFF),
+    Reg(0x3920, 0xFF), // strobe_pattern (table 7-9, default 0xA5); Rockchip writes 0xFF too
     Reg(0x4003, 0x10), // BLC target 16 (10-bit) = 4 (8-bit); Espressif uses 0x40 with its ISP
     Reg(0x400C, 0x01),
     Reg(0x4010, 0xF0),
@@ -316,6 +345,79 @@ const SEQUENCE: [Step; 120] = [
     ),
 ];
 
+/// STROBE output, after the window block when the mode's [`Strobe`] is [`Strobe::Exposure`]:
+/// a pulse from the start of the integration (strobe_frame_shift 0), as long as the exposure
+/// (strobe_frame_span = the exposure in lines). Sources:
+/// - 0x3006 bit 3, the STROBE pad output ([`PAD_OUTPUT_ENABLE`]); Rockchip's `ov9281.c`
+///   writes 0x0A there, which also makes FSIN an output, so the crate keeps bit 1 clear.
+/// - strobe_frame_shift {0x3921..=0x3924} and strobe_frame_span {0x3925..=0x3928}: datasheet
+///   v1.1 4.7 and table 4-10: "Strobe generates a pulse with a reference starting point at
+///   the time when the pixel array starts integration. Following a delay after the reference
+///   starting point, which is controlled by strobe_frame_shift_direction,
+///   strobe_frame_shift\[30:0\], a pulse with a width of strobe_frame_span\[31:0\] is generated.
+///   The step width of shift and span is programmable under system clock domain." The step is
+///   not documented further. Three drivers use one line (HTS SCLK cycles): Rockchip's
+///   `ov9281.c` ("strobe ok": span = the exposure in lines, shift 0), Vision Components'
+///   `vc_mipi_core` (span = exposure / 9.1 us, one line at HTS 728 and 80 MHz, shift 4) and
+///   the Linux strobe series of R. Leitner, 2025 (span = us x 192 / the line length in Linux
+///   pixels, 2 x HTS: one line at 96 MHz). `[INFERENCE]` the step is one line at every clock
+///   and HTS, so the pulse is as long as the exposure.
+/// - strobe_pattern 0x3920 = 0xFF and r_strobe_pol (0x392F bit 5) at its default 0 are what
+///   those drivers run with; `[INFERENCE]` 0xFF strobes every frame and the pulse is active
+///   high.
+///
+/// The span follows [`Ov9281::set_exposure`](crate::Ov9281::set_exposure).
+const STROBE: [Step; 9] = [
+    Reg(PAD_OUTPUT_ENABLE, PAD_ILPWM | PAD_STROBE),
+    Reg(0x3921, 0x00), // shift direction (bit 7, 0 positive) and strobe_frame_shift[30:24]
+    Reg(0x3922, 0x00),
+    Reg(0x3923, 0x00),
+    Reg(0x3924, 0x00), // strobe_frame_shift[7:0]: 0 (default 5)
+    Reg(0x3925, 0x00), // strobe_frame_span[31:24]
+    Reg(0x3926, 0x00),
+    V(STROBE_SPAN_REG, Hi(Exposure)),
+    V(STROBE_SPAN_REG + 1, Lo(Exposure)), // span = the default exposure, in lines
+];
+
+/// STROBE in a free-running mode, after [`STROBE`]: SC_CLKRST1 (0x3017) bit 1 (rst_psv_ctrl)
+/// set, the rest at the default 0xF0. Datasheet v1.53 4.7: "When the vertical blanking period
+/// is long, the sensor will automatically turn off the clock for some functional blocks,
+/// including strobe, to save power, which will result in an abnormal strobe signal. The power
+/// saving feature can be disabled by setting register bit 0x3017\[1\] to '1'." It holds the
+/// PSV control in reset, so 0x4F00 = 0x0C no longer saves power `[INFERENCE]`; the measured
+/// picture limits hold with PSV off. Not in a triggered mode: the trigger needs the low
+/// power mode (0x4F00 = 0x01, [`TRIGGER`]), which the same block may control `[INFERENCE]`.
+const STROBE_FREE_RUNNING: [Step; 1] = [Reg(0x3017, 0xF2)];
+
+/// External trigger snapshot mode (datasheet v1.1 4.8.3: "Upon the rising edge of FSIN
+/// pulse, the sensor wakes up from sleep mode, starts integration, reads out and sends out
+/// number (set by register 0x303F) of frames. The sensor then returns back to sleep mode"),
+/// last in the list when the mode is triggered. The writes and their order are the Raspberry
+/// Pi kernel's `ov9282.c` (rpi-6.18.y, `ov9282_apply_trigger_config`, O. F. Edemen, 2025,
+/// reported working), which match Arducam's `ov9281_external_trigger.c` and the Tegra driver
+/// in raspberrypi/linux#5349 (both reported working; they wrote 0x3823 = 0x30 and 0x00).
+/// [`LP_CTRL`] = [`LP_CTRL_FSIN_TRIGGER`], the Raspberry Pi driver's last write, arms the
+/// trigger: [`Ov9281::start`](crate::Ov9281::start) writes it, then leaves the sensor in
+/// software standby (SC_MODE_SELECT = 0), where FSIN wakes it. The common block already makes
+/// FSIN an input (0x3006 bit 1 = 0) and selects it as the frame sync input (0x3666 = 0x00:
+/// "From FSIN pin, used for both frame sync and frame trigger function", table 7-6).
+///
+/// Not written: 0x4242 = 0x01, which datasheet v1.53 4.8 suggests to drop "the first frame
+/// after trigger" in the sensor; with one frame per trigger it would drop every frame
+/// `[INFERENCE]`, so the host drops the first frame after a pause of more than 100 ms
+/// (v1.1 4.8.3). Frame sync (v1.53 4.9.1, FSIN resetting the free-running readout timing;
+/// 0x3823 bits 5 and 6, 0x3824..=0x3827) is a different mode with no published working
+/// register set; the crate does not use it.
+const TRIGGER: [Step; 5] = [
+    Reg(0x4F00, 0x01), // PSV_CTRL "0x01: low power mode" (table 4-11); replaces the PSV value
+    Reg(0x303F, 0x01), // r_frame_on_num: one frame per FSIN edge (default 3)
+    Reg(0x302C, 0x00), // r_sleep_period[31:24] (default 0x01)
+    // r_sleep_period[7:0]; table 4-11 gives the sleep period for the low frame rate mode
+    // only, `[INFERENCE]` unused here; written as every working source does.
+    Reg(0x302F, 0x7F),
+    Reg(0x3823, 0x00), // TIMING_REG23: ext_vs_en (bit 5) and ext_vs_re (bit 6) off, default
+];
+
 impl Mode {
     /// First array row read: the origin's row, floored to even. A window read from an odd
     /// row comes out with every pair of adjacent pixels swapped (measured: crop at y 101, 241
@@ -349,6 +451,7 @@ impl Mode {
             YEnd => y + self.height() * s + limits::WINDOW_MARGIN - 1,
             Width => self.width(),
             Height => self.height(),
+            Exposure => self.default_exposure_lines(),
         }
     }
 
@@ -385,12 +488,31 @@ impl Mode {
 #[derive(Debug, Clone)]
 pub struct Registers<'a> {
     mode: &'a Mode,
+    /// [`SEQUENCE`] and the mode's optional blocks, in write order (empty when not used).
+    blocks: [&'static [Step]; 4],
+    block: usize,
     next: usize,
 }
 
 impl<'a> Registers<'a> {
     pub(crate) const fn new(mode: &'a Mode) -> Self {
-        Self { mode, next: 0 }
+        let strobe = matches!(mode.strobe(), Strobe::Exposure);
+        let triggered = mode.trigger().is_some();
+        Self {
+            mode,
+            blocks: [
+                &SEQUENCE,
+                if strobe { &STROBE } else { &[] },
+                if strobe && !triggered {
+                    &STROBE_FREE_RUNNING
+                } else {
+                    &[]
+                },
+                if triggered { &TRIGGER } else { &[] },
+            ],
+            block: 0,
+            next: 0,
+        }
     }
 }
 
@@ -398,17 +520,24 @@ impl Iterator for Registers<'_> {
     type Item = Write;
 
     fn next(&mut self) -> Option<Write> {
-        let step = *SEQUENCE.get(self.next)?;
-        self.next += 1;
-        Some(match step {
-            Reg(a, v) => Write::Reg(a, v),
-            V(a, v) => Write::Reg(a, self.mode.value(v)),
-            DelayMs(ms) => Write::DelayMs(ms),
-        })
+        loop {
+            let block = self.blocks.get(self.block)?;
+            if let Some(&step) = block.get(self.next) {
+                self.next += 1;
+                return Some(match step {
+                    Reg(a, v) => Write::Reg(a, v),
+                    V(a, v) => Write::Reg(a, self.mode.value(v)),
+                    DelayMs(ms) => Write::DelayMs(ms),
+                });
+            }
+            self.block += 1;
+            self.next = 0;
+        }
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
-        let n = SEQUENCE.len() - self.next;
+        let rest = self.blocks.get(self.block..).unwrap_or(&[]);
+        let n = rest.iter().map(|b| b.len()).sum::<usize>() - self.next;
         (n, Some(n))
     }
 }

@@ -9,7 +9,21 @@
 //! on the host.
 //!
 //! Fixed set-up: 2 MIPI CSI-2 data lanes at 800 Mbit/s each ([`limits::LANE_MBPS`]), 24 MHz
-//! XVCLK, continuous clock lane, free-running (FSIN/XVS trigger off, STROBE output off).
+//! XVCLK, continuous clock lane. By default the sensor runs free with the STROBE output off;
+//! a mode can instead be triggered by FSIN and drive STROBE (next section).
+//!
+//! # External trigger and STROBE
+//!
+//! [`ModeBuilder::triggered`] replaces the frame rate with a trigger rate: every rising edge
+//! on FSIN (the module's XVS) starts one frame, the datasheet's external trigger snapshot
+//! mode. The mode takes the shortest frame of its window; [`Mode::max_exposure_lines`] is the
+//! longest exposure for which the wake-up, the exposure and the readout fit in the trigger
+//! period ([`limits::trigger_cycles`]), and a rate where even one line does not fit is
+//! [`Error::TooFast`]. [`Ov9281::start`] arms the trigger, [`Ov9281::stop`] disarms it.
+//! [`ModeBuilder::strobe`] with [`Strobe::Exposure`] drives STROBE high from the start of each
+//! exposure for as long as the exposure, and [`Ov9281::set_exposure`] keeps the width equal to
+//! it. Both come from the datasheet and other drivers and have not run on a sensor here yet;
+//! `README.md` and `regs.rs` give the registers and their sources.
 //!
 //! # Frame rate
 //!
@@ -95,7 +109,9 @@ mod rate;
 mod regs;
 
 pub use device::{Address, DeviceError, Exposure, Gain, Ov9281, TestPattern};
-pub use mode::{Error, Format, Mode, ModeBuilder, Readout, SensorClock, Set, Unset, frame_cycles};
+pub use mode::{
+    Error, Format, Mode, ModeBuilder, Readout, SensorClock, Set, Strobe, Unset, frame_cycles,
+};
 pub use rate::{Rate, Tolerance};
 pub use regs::{CHIP_ID, Registers, Write};
 

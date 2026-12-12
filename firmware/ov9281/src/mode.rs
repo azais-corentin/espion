@@ -53,6 +53,19 @@ pub enum Readout {
     Binned,
 }
 
+/// The STROBE pad (sensor ball B6, "frame exposure output indicator", datasheet v1.1 table
+/// 1-1): high impedance after reset, or an output that is high while the frame is exposed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Strobe {
+    /// Input, high impedance (0x3006 bit 3 = 0): the reset state.
+    #[default]
+    Off,
+    /// Output, one pulse per frame from the start of the integration, as long as the exposure
+    /// (strobe_frame_span = the exposure in lines, strobe_frame_shift = 0). Every frame strobes
+    /// (strobe_pattern 0x3920 = 0xFF). See `regs.rs` for the registers and their sources.
+    Exposure,
+}
+
 /// Sensor system clock (PLL2 SCLK). HTS counts its cycles.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SensorClock {
@@ -112,14 +125,17 @@ pub enum Error {
     /// sensor pixels), or its origin is off the grid the sensor reads exactly: x a multiple
     /// of [`limits::ORIGIN_X_MULTIPLE`], y of [`limits::origin_y_multiple`].
     Window,
-    /// The request is above the fastest rate of this window and format, 96 MHz at
-    /// [`limits::min_vts`] and [`limits::hts_min`], by more than the tolerance.
+    /// The request is above the fastest rate of this window and format, by more than the
+    /// tolerance: free-running, 96 MHz at [`limits::min_vts`] and [`limits::hts_min`];
+    /// triggered, the fastest trigger rate at 96 MHz with a one-line exposure
+    /// ([`limits::trigger_cycles`]).
     TooFast {
         /// Fastest achievable rate.
         max: Rate,
     },
-    /// The request is below the slowest rate, 80 MHz at [`limits::VTS_MAX`] and
-    /// [`limits::HTS_MAX`], by more than the tolerance.
+    /// The request is below the slowest rate, by more than the tolerance: free-running, 80 MHz
+    /// at [`limits::VTS_MAX`] and [`limits::HTS_MAX`]; triggered,
+    /// [`limits::TRIGGER_RATE_MIN`].
     TooSlow {
         /// Slowest achievable rate.
         min: Rate,
@@ -172,7 +188,8 @@ const fn rate_mhz(clock: SensorClock, hts: u16, vts: u16) -> u32 {
     rate_of_cycles(clock, frame_cycles(hts, vts))
 }
 
-/// A complete sensor mode: format, window, clock and line/frame timing.
+/// A complete sensor mode: format, window, clock, line/frame timing, free-running or
+/// externally triggered, and the STROBE output.
 ///
 /// Built by [`Mode::builder`]; a small `Copy` value. [`Mode::registers`] generates the register
 /// writes from it.
@@ -188,13 +205,16 @@ pub struct Mode {
     origin_y: u16,
     hts: u16,
     vts: u16,
+    /// The requested frame rate, or the trigger rate when `triggered`.
     requested: Rate,
+    triggered: bool,
+    strobe: Strobe,
 }
 
 impl Mode {
     /// Starts a mode request. [`ModeBuilder::build`] exists once
     /// [`format`](ModeBuilder::format), [`size`](ModeBuilder::size) and
-    /// [`frame_rate`](ModeBuilder::frame_rate) are set.
+    /// [`frame_rate`](ModeBuilder::frame_rate) or [`triggered`](ModeBuilder::triggered) are set.
     pub const fn builder() -> ModeBuilder<Unset, Unset, Unset> {
         ModeBuilder {
             format: Format::Raw8,
@@ -204,20 +224,42 @@ impl Mode {
             origin: None,
             rate: Rate::millihertz(0),
             tolerance: Tolerance::millihertz(0),
+            triggered: false,
+            strobe: Strobe::Off,
             state: PhantomData,
         }
     }
 
-    /// The rate the sensor runs at, from the frame period formula ([`frame_cycles`]) at the
-    /// nominal clock, i.e. with XVCLK exactly 24 MHz. The bench sensor's oscillator ran 28 ppm
-    /// fast against the ESP32-P4's crystal, so a real sensor differs by its oscillator's error.
+    /// The rate frames come at. Free-running: from the frame period formula
+    /// ([`frame_cycles`]) at the nominal clock, i.e. with XVCLK exactly 24 MHz; the bench
+    /// sensor's oscillator ran 28 ppm fast against the ESP32-P4's crystal, so a real sensor
+    /// differs by its oscillator's error. Triggered: the trigger rate ([`Mode::trigger`]).
     pub const fn frame_rate(&self) -> Rate {
-        Rate::millihertz(rate_mhz(self.clock, self.hts, self.vts))
+        if self.triggered {
+            self.requested
+        } else {
+            Rate::millihertz(rate_mhz(self.clock, self.hts, self.vts))
+        }
     }
 
-    /// [`Mode::frame_rate`] minus the requested rate, in millihertz.
+    /// [`Mode::frame_rate`] minus the requested rate, in millihertz (0 when triggered).
     pub const fn rate_error(&self) -> i32 {
         self.frame_rate().as_millihertz() as i32 - self.requested.as_millihertz() as i32
+    }
+
+    /// The FSIN trigger rate of an externally triggered mode ([`ModeBuilder::triggered`]), or
+    /// `None` when the sensor runs free.
+    pub const fn trigger(&self) -> Option<Rate> {
+        if self.triggered {
+            Some(self.requested)
+        } else {
+            None
+        }
+    }
+
+    /// The STROBE output ([`ModeBuilder::strobe`]).
+    pub const fn strobe(&self) -> Strobe {
+        self.strobe
     }
 
     /// The sensor clock the mode runs at.
@@ -226,7 +268,7 @@ impl Mode {
     }
 
     /// `true` when the mode runs at 96 MHz, above the datasheet's 80 MHz: the requested rate
-    /// is above the fastest 80 MHz rate of the window and format.
+    /// (or trigger rate) is above the fastest 80 MHz rate of the window and format.
     pub const fn exceeds_datasheet_clock(&self) -> bool {
         matches!(self.clock, SensorClock::Mhz96)
     }
@@ -288,15 +330,34 @@ impl Mode {
         (self.hts as u32 * 1000 + mhz / 2) / mhz
     }
 
-    /// Frame period in nanoseconds, rounded (nominal clock).
+    /// Time between frames in nanoseconds, rounded (nominal clock): the frame period, or the
+    /// trigger period when triggered.
     pub const fn frame_ns(&self) -> u32 {
-        let mhz = self.clock.mhz() as u64;
-        ((frame_cycles(self.hts, self.vts) * 1000 + mhz / 2) / mhz) as u32
+        if self.triggered {
+            let mhz = self.requested.as_millihertz() as u64;
+            ((1_000_000_000_000 + mhz / 2) / mhz) as u32
+        } else {
+            let mhz = self.clock.mhz() as u64;
+            ((frame_cycles(self.hts, self.vts) * 1000 + mhz / 2) / mhz) as u32
+        }
     }
 
-    /// Longest exposure in lines: VTS - [`limits::EXPOSURE_MARGIN`].
+    /// Longest exposure in lines: VTS - [`limits::EXPOSURE_MARGIN`]. Triggered, also no longer
+    /// than what fits in the trigger period after the rest of the triggered frame
+    /// ([`limits::trigger_cycles`]).
     pub const fn max_exposure_lines(&self) -> u16 {
-        self.vts - limits::EXPOSURE_MARGIN
+        let frame = self.vts - limits::EXPOSURE_MARGIN;
+        if !self.triggered {
+            return frame;
+        }
+        let period = period_cycles(self.clock, self.requested.as_millihertz());
+        let fixed = limits::trigger_cycles(self.clock, self.hts, self.vts, 0);
+        let room = period.saturating_sub(fixed) / self.hts as u64;
+        if room < frame as u64 {
+            room as u16
+        } else {
+            frame
+        }
     }
 
     /// Exposure the register list sets, in lines: about 1 ms (SCLK / 1000 / HTS, rounded),
@@ -328,8 +389,8 @@ pub struct Unset;
 pub struct Set;
 
 /// Request for a [`Mode`], from [`Mode::builder`]. The type parameters record whether the
-/// format, the size and the frame rate are set ([`Unset`] or [`Set`]); `build` exists only
-/// when all three are. Every method is `const`.
+/// format, the size and the frame rate (or trigger rate) are set ([`Unset`] or [`Set`]);
+/// `build` exists only when all three are. Every method is `const`.
 #[derive(Debug)]
 #[must_use]
 pub struct ModeBuilder<F, S, R> {
@@ -340,6 +401,8 @@ pub struct ModeBuilder<F, S, R> {
     origin: Option<(u16, u16)>,
     rate: Rate,
     tolerance: Tolerance,
+    triggered: bool,
+    strobe: Strobe,
     state: PhantomData<(F, S, R)>,
 }
 
@@ -353,6 +416,8 @@ impl<F, S, R> ModeBuilder<F, S, R> {
             origin: self.origin,
             rate: self.rate,
             tolerance: self.tolerance,
+            triggered: self.triggered,
+            strobe: self.strobe,
             state: PhantomData,
         }
     }
@@ -369,6 +434,13 @@ impl<F, S, R> ModeBuilder<F, S, R> {
     /// down to its multiple.
     pub const fn origin(mut self, x: u16, y: u16) -> Self {
         self.origin = Some((x, y));
+        self
+    }
+
+    /// STROBE output: [`Strobe::Off`] (default) or [`Strobe::Exposure`]. Works free-running
+    /// and triggered.
+    pub const fn strobe(mut self, strobe: Strobe) -> Self {
+        self.strobe = strobe;
         self
     }
 }
@@ -391,10 +463,22 @@ impl<F, R> ModeBuilder<F, Unset, R> {
 }
 
 impl<F, S> ModeBuilder<F, S, Unset> {
-    /// Requested frame rate and the largest acceptable difference from it. Required.
+    /// Requested frame rate and the largest acceptable difference from it, free-running.
+    /// Required, or [`triggered`](Self::triggered) instead.
     pub const fn frame_rate(mut self, rate: Rate, tolerance: Tolerance) -> ModeBuilder<F, S, Set> {
         self.rate = rate;
         self.tolerance = tolerance;
+        self.with()
+    }
+
+    /// External trigger snapshot mode at `rate`: every rising edge on FSIN starts one frame
+    /// (wake-up, integration, readout), then the sensor sleeps until the next edge. `rate` is
+    /// the rate the FSIN edges come at; the edges set it, so there is no tolerance. Required,
+    /// or [`frame_rate`](Self::frame_rate) instead. See [`ModeBuilder::build`] for the timing
+    /// and `regs.rs` for the registers and their sources.
+    pub const fn triggered(mut self, rate: Rate) -> ModeBuilder<F, S, Set> {
+        self.rate = rate;
+        self.triggered = true;
         self.with()
     }
 }
@@ -423,6 +507,13 @@ impl ModeBuilder<Set, Set, Set> {
     /// is above the 96 MHz maximum, [`Error::TooSlow`] if it is below the slowest 80 MHz rate,
     /// otherwise [`Error::Tolerance`] with the nearest rate over every HTS and VTS of the
     /// selected clock.
+    ///
+    /// A triggered request ([`triggered`](Self::triggered)) takes the shortest frame instead:
+    /// [`limits::min_vts`] at [`limits::hts_min`], 80 MHz unless a one-line exposure does not
+    /// fit in the trigger period at 80 MHz ([`limits::trigger_cycles`]), then 96 MHz; PSV
+    /// off. [`Error::TooSlow`] below [`limits::TRIGGER_RATE_MIN`], [`Error::TooFast`] when a
+    /// one-line exposure does not fit at 96 MHz either. [`Mode::max_exposure_lines`] is the
+    /// longest exposure that fits.
     ///
     /// Cost: at most one pass over the HTS range, 2185 steps (728..=2912) in the worst case (a
     /// request no HTS meets), each one 32-bit division and a few comparisons, plus about ten
@@ -468,13 +559,20 @@ impl ModeBuilder<Set, Set, Set> {
             return Err(Error::Window);
         }
 
-        let s = match solve(
-            readout,
-            height,
-            format.line_bytes(width),
-            self.rate.as_millihertz(),
-            self.tolerance.as_millihertz(),
-        ) {
+        let line_bytes = format.line_bytes(width);
+        let rate = self.rate.as_millihertz();
+        let solved = if self.triggered {
+            solve_triggered(readout, height, line_bytes, rate)
+        } else {
+            solve(
+                readout,
+                height,
+                line_bytes,
+                rate,
+                self.tolerance.as_millihertz(),
+            )
+        };
+        let s = match solved {
             Ok(s) => s,
             Err(e) => return Err(e),
         };
@@ -490,6 +588,8 @@ impl ModeBuilder<Set, Set, Set> {
             hts: s.hts,
             vts: s.vts,
             requested: self.rate,
+            triggered: self.triggered,
+            strobe: self.strobe,
         })
     }
 }
@@ -667,5 +767,48 @@ const fn solve(
     };
     Err(Error::Tolerance {
         nearest: Rate::millihertz(nearest),
+    })
+}
+
+/// SCLK cycles in one period of `req` millihertz at `clock`, rounded down.
+const fn period_cycles(clock: SensorClock, req: u32) -> u64 {
+    clock.hz() as u64 * 1000 / req as u64
+}
+
+/// The shortest frame of a window at `clock` ([`limits::hts_min`], `vts`) and its triggered
+/// length with a one-line exposure ([`limits::trigger_cycles`]).
+const fn shortest_triggered(clock: SensorClock, line_bytes: u32, vts: u16) -> (u16, u64) {
+    let hts = limits::hts_min(line_bytes, clock);
+    (
+        hts,
+        limits::trigger_cycles(clock, hts, vts, limits::EXPOSURE_MIN),
+    )
+}
+
+/// See [`ModeBuilder::build`], triggered.
+const fn solve_triggered(
+    readout: Readout,
+    height: u16,
+    line_bytes: u32,
+    req: u32,
+) -> Result<Setting, Error> {
+    if req < limits::TRIGGER_RATE_MIN.as_millihertz() {
+        return Err(Error::TooSlow {
+            min: limits::TRIGGER_RATE_MIN,
+        });
+    }
+    let vts = limits::min_vts(readout, height);
+    let clock = SensorClock::Mhz80;
+    let (hts, cycles) = shortest_triggered(clock, line_bytes, vts);
+    if cycles <= period_cycles(clock, req) {
+        return Ok(Setting { clock, hts, vts });
+    }
+    let clock = SensorClock::Mhz96;
+    let (hts, cycles) = shortest_triggered(clock, line_bytes, vts);
+    if cycles <= period_cycles(clock, req) {
+        return Ok(Setting { clock, hts, vts });
+    }
+    Err(Error::TooFast {
+        max: Rate::millihertz((clock.hz() as u64 * 1000 / cycles) as u32),
     })
 }

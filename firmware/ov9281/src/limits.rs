@@ -16,7 +16,7 @@
 //! so. Each rule is one constant or function here; the solver and the register generator only
 //! call these.
 
-use crate::{Format, Readout, SensorClock};
+use crate::{Format, Rate, Readout, SensorClock};
 
 // Geometry. Pixel array: 1296 x 816 (x 0..=1295, y 0..=815), the 1280 x 800 active area
 // starting at (8, 8) (datasheet v1.1).
@@ -229,6 +229,44 @@ pub const fn psv_min_vts(readout: Readout, height: u16) -> u16 {
 /// Whether the driver turns PSV on: from [`psv_min_vts`] up, off below.
 pub const fn psv_on(readout: Readout, height: u16, vts: u16) -> bool {
     vts >= psv_min_vts(readout, height)
+}
+
+// External trigger (FSIN snapshot, `crate::ModeBuilder::triggered`). Not measured: every
+// figure below is from the datasheet, and the frame bound is an inference from it.
+
+/// XVCLK cycles of the wake-up that follows an FSIN rising edge: "The wake up sequence takes
+/// 61396 input clock cycles, and then the pixel array is reset. The integration starts when
+/// the pixel reset finish\[es\]" (datasheet v1.1 and v1.53, 4.8.3). 2.558 ms at 24 MHz. v1.1 gives
+/// the delay from FSIN to integration as `61396 tXVCLK + n tRow` (n <= 10), v1.53 as
+/// `16388 tXVCLK + 11 tRow`, which contradicts its own wake-up figure; the crate takes the
+/// longer one until the delay is measured (XVS to the STROBE rising edge).
+pub const TRIGGER_WAKE_XVCLK: u32 = 61396;
+/// XVCLK frequency the trigger figures are counted in: 24 MHz.
+pub const XVCLK_HZ: u32 = 24_000_000;
+/// Rows from the end of the wake-up to the start of integration, at most: `n <= 10`
+/// (datasheet v1.1, 4.8.3), 11 (v1.53).
+pub const TRIGGER_DELAY_ROWS: u16 = 11;
+/// Shortest FSIN high time in XVCLK cycles: "no shorter than 5 input clock cycles" (datasheet
+/// v1.1, 4.8.3); 209 ns at 24 MHz.
+pub const FSIN_MIN_HIGH_XVCLK: u32 = 5;
+/// Lowest trigger rate: 10 Hz. "It is recommended to keep the frame rate within the burst no
+/// less than 10 fps to prevent VN2 discharging too much" (datasheet v1.1, 4.8.3). After a
+/// pause of more than 100 ms the datasheet says to discard the first triggered frame.
+pub const TRIGGER_RATE_MIN: Rate = Rate::millihertz(10_000);
+
+/// SCLK cycles from an FSIN rising edge to the end of its frame, at most, with an exposure of
+/// `exposure` lines: the wake-up ([`TRIGGER_WAKE_XVCLK`], rounded up to SCLK cycles), the delay
+/// to integration ([`TRIGGER_DELAY_ROWS`]), the exposure, then the whole free-running frame
+/// ([`crate::frame_cycles`] of `hts` and `vts`). The datasheet gives the parts up to the end of
+/// the integration and says "the frame start short packet is sent out about 10 row periods
+/// after integration finishes" and "the second frame can be triggered as early as the first
+/// frame finishes" (4.8.3). `[INFERENCE]` A triggered frame's readout takes no longer than a
+/// free-running frame of the same VTS (the readout is about 10 + `h` rows, VTS at least
+/// [`min_vts`]); the bound counts the exposure twice, which keeps it conservative.
+pub const fn trigger_cycles(clock: SensorClock, hts: u16, vts: u16, exposure: u16) -> u64 {
+    let wake = (TRIGGER_WAKE_XVCLK as u64 * clock.hz() as u64).div_ceil(XVCLK_HZ as u64);
+    let rows = (TRIGGER_DELAY_ROWS as u64 + exposure as u64) * hts as u64;
+    wake + rows + crate::frame_cycles(hts, vts)
 }
 
 // Exposure and gain.

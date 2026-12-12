@@ -4,7 +4,7 @@ mod common;
 
 use common::{BusError, MockDelay, MockSensor, block_on};
 use ov9281::{
-    Address, DeviceError, Exposure, Format, Gain, Mode, Ov9281, Rate, Readout, TestPattern,
+    Address, DeviceError, Exposure, Format, Gain, Mode, Ov9281, Rate, Readout, Strobe, TestPattern,
     Tolerance, Write,
 };
 
@@ -26,6 +26,109 @@ fn register_writes(mode: &Mode) -> Vec<(u16, u8)> {
             Write::DelayMs(_) => None,
         })
         .collect()
+}
+
+/// 640x400 binned RAW8, triggered at 120 Hz (longest exposure 187 lines).
+fn triggered(strobe: Strobe) -> Mode {
+    Mode::builder()
+        .format(Format::Raw8)
+        .size(640, 400)
+        .readout(Readout::Binned)
+        .strobe(strobe)
+        .triggered(Rate::hz(120.0))
+        .build()
+        .unwrap()
+}
+
+/// The result of the steps a test runs on the mock.
+type Outcome = Result<(), DeviceError<BusError>>;
+
+/// The writes after `configure`, for `steps` run on a sensor configured with `mode`.
+fn writes_after_configure(
+    mode: &Mode,
+    steps: impl AsyncFnOnce(&mut Ov9281<MockSensor>) -> Outcome,
+) -> (Outcome, Vec<(u16, u8)>) {
+    let mut cam = Ov9281::new(MockSensor::new(0x60), Address::Primary);
+    block_on(cam.configure(mode, &mut MockDelay::default())).unwrap();
+    let result = block_on(steps(&mut cam));
+    let writes = cam.release().writes;
+    let configured = register_writes(mode).len();
+    assert_eq!(writes[..configured], register_writes(mode));
+    (result, writes[configured..].to_vec())
+}
+
+/// Triggered: start arms FSIN wake-up and stays in standby, stop disarms it first.
+#[test]
+fn triggered_start_arms_fsin_and_stop_disarms_it() {
+    let (result, writes) = writes_after_configure(&triggered(Strobe::Off), async |cam| {
+        cam.start().await?;
+        cam.stop().await
+    });
+    result.unwrap();
+    assert_eq!(
+        writes,
+        [
+            (0x3030, 0x04),
+            (0x0100, 0x00),
+            (0x3030, 0x10),
+            (0x0100, 0x00)
+        ]
+    );
+}
+
+/// Triggered exposures stop where the trigger period is full (187 lines at 120 Hz).
+#[test]
+fn triggered_exposure_is_bounded_by_the_trigger_period() {
+    let (result, writes) = writes_after_configure(&triggered(Strobe::Off), async |cam| {
+        cam.set_exposure(Exposure::lines(187)).await?;
+        cam.set_exposure(Exposure::lines(188)).await
+    });
+    assert_eq!(result, Err(DeviceError::Exposure { max: 187 }));
+    assert_eq!(writes, [(0x3500, 0x00), (0x3501, 0x0B), (0x3502, 0xB0)]);
+}
+
+/// With STROBE on, every exposure also sets the strobe span to the same number of lines.
+#[test]
+fn strobe_span_follows_the_exposure() {
+    let (result, writes) = writes_after_configure(&triggered(Strobe::Exposure), async |cam| {
+        cam.set_exposure(Exposure::lines(50)).await?;
+        cam.set_exposure(Exposure::lines(187)).await
+    });
+    result.unwrap();
+    assert_eq!(
+        writes,
+        [
+            (0x3500, 0x00),
+            (0x3501, 0x03),
+            (0x3502, 0x20),
+            (0x3927, 0x00),
+            (0x3928, 50),
+            (0x3500, 0x00),
+            (0x3501, 0x0B),
+            (0x3502, 0xB0),
+            (0x3927, 0x00),
+            (0x3928, 187),
+        ]
+    );
+}
+
+/// Free-running with STROBE on: start and stop are the plain stream switch.
+#[test]
+fn free_running_strobe_mode_streams() {
+    let mode = Mode::builder()
+        .format(Format::Raw8)
+        .size(640, 400)
+        .readout(Readout::Binned)
+        .strobe(Strobe::Exposure)
+        .frame_rate(Rate::hz(120.0), Tolerance::hz(0.1))
+        .build()
+        .unwrap();
+    let (result, writes) = writes_after_configure(&mode, async |cam| {
+        cam.start().await?;
+        cam.stop().await
+    });
+    result.unwrap();
+    assert_eq!(writes, [(0x0100, 0x01), (0x0100, 0x00)]);
 }
 
 /// The approved example, run against the mock.
