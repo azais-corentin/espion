@@ -53,3 +53,6 @@ hardware/**/*-bom.csv
 
 # Agent run state and evidence
 /audit/
+
+# README banner intermediates (docs/banner/build.sh)
+docs/banner/build/

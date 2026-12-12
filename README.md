@@ -1,3 +1,5 @@
+<img src="docs/banner/banner.svg" alt="espion-cam as KiCad layers, as an assembled 3D board and in its enclosure" width="100%">
+
 # espion
 
 Multi-camera IR marker tracking. Each camera board triggers its global-shutter sensor at

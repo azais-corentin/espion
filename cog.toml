@@ -13,6 +13,8 @@ scopes = [
   "hardware-lib",
   # hardware/enclosure: the 3D-printed enclosure and the board + camera assembly.
   "enclosure",
+  # docs/banner: the README banner (Blender scene, compositor, build script).
+  "banner",
   # .omp/extensions/kicad.
   "kicad-toolkit",
   # .omp skills.
