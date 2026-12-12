@@ -39,6 +39,8 @@ scopes = [
   "espion-core1",
   # firmware/espion-vision: blob detector (threshold, connected components, centroids).
   "espion-vision",
+  # firmware/msa3s02: MSA3S02 accelerometer driver.
+  "msa3s02",
   # firmware/ov9281: OV9281 sensor driver (mode solver and SCCB control).
   "ov9281",
   # firmware/poc-p4-eth: throwaway proof of concept on the Waveshare ESP32-P4-ETH.
@@ -52,6 +54,8 @@ scopes = [
   "sync",
   # host/espion-sim: simulated camera boards, the simulated rig and its ground truth.
   "sim",
+  # host/espion-bringup: the board bring-up's host side (find, UDP echo soak and ramp).
+  "bringup",
   # host/poc-viewer: viewer and fake camera for the ESP32-P4-ETH camera stream.
   "poc-viewer",
   # flake.nix, flake.lock and the dev shell.
