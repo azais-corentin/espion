@@ -8,15 +8,21 @@
  *   the parts assembled by hand (`assembly.hand`), which the BOM and CPL leave out;
  * - step: the board with its 3D models;
  * - drawings: assembly drawings of each side with parts (outline, fab layer, silkscreen; the
- *   bottom mirrored as seen from below) with the hand-assembly parts highlighted, SVG and PDF.
+ *   bottom mirrored as seen from below) with the hand-assembly parts highlighted, SVG and PDF;
+ * - schematic: every sheet in one PDF, KiCad's own plot.
  *
  * Gerbers and assembly are gated: KiCad's DRC with zones refilled in memory, schematic parity and
- * every connection routed, and ERC; assembly also needs the fields check. STEP and the drawings are
- * never gated; the drawings need a board outline.
+ * every connection routed, and ERC; assembly also needs the fields check. STEP, the drawings and
+ * the schematic are never gated; the drawings need a board outline.
  *
- * A board that shows `${GIT_COMMIT}` gets the commit the outputs come from in every plot (HEAD,
- * git's short form, "-dirty" with uncommitted changes in the project or its library); its Gerbers
- * are refused until those changes are committed, so the silkscreen names a commit that holds them.
+ * A board or schematic that shows `${GIT_COMMIT}` gets the commit the outputs come from in its
+ * plots (HEAD, git's short form, "-dirty" with uncommitted changes in the project or its library);
+ * the board's Gerbers are refused until those changes are committed, so the silkscreen names a
+ * commit that holds them.
+ *
+ * With `commit`, the outputs come from the project, its library and the toolkit config as they were
+ * at that git commit (unpacked into a temp directory), not from the working tree; they still go
+ * into the working tree's `fab/`.
  *
  * JLCPCB sources (read 2026-10-30):
  * - Gerbers and drill: https://jlcpcb.com/help/article/how-to-generate-gerber-and-drill-files-in-kicad-8
@@ -48,20 +54,22 @@ import type { AssemblyConfig, PlacementCorrection } from "./config";
 import { boardOutline, isEdgeItem } from "./edges";
 import type { Box, Pt } from "./geom";
 import { kicadVars } from "./libs";
-import { Project } from "./project";
+import { inRepoLibPaths, Project, snapshotAt } from "./project";
 import { parseCsv } from "./queries/project";
 import { CHECKS } from "./registry";
 import { f4, PART_THEME, svgBody } from "./render";
 import { child, children, flag, isList, type List, text } from "./sexpr";
 import { SpecError } from "./spec";
 
-export const OUTPUTS = ["gerbers", "assembly", "step", "drawings"] as const;
+export const OUTPUTS = ["gerbers", "assembly", "step", "drawings", "schematic"] as const;
 export type Output = (typeof OUTPUTS)[number];
 
 export interface ExportRequest {
 	project?: string;
 	outputs: string[];
 	rev?: string;
+	/** Git commit, branch or tag to export the project from instead of the working tree. */
+	commit?: string;
 }
 
 export interface ExportResult {
@@ -634,6 +642,8 @@ export function outputPaths(dir: string, name: string, output: Output): string[]
 			return [at(`${name}.step`)];
 		case "drawings":
 			return ["top", "bottom"].flatMap(s => [at(`${name}-assembly-${s}.svg`), at(`${name}-assembly-${s}.pdf`)]);
+		case "schematic":
+			return [at(`${name}-schematic.pdf`)];
 	}
 }
 
@@ -642,7 +652,31 @@ export async function runExport(repoRoot: string, req: ExportRequest, signal?: A
 	for (const o of req.outputs) if (!OUTPUTS.includes(o as Output)) throw new SpecError(`outputs: unknown output "${o}"; outputs: ${OUTPUTS.join(", ")}`);
 	const outputs = OUTPUTS.filter(o => req.outputs.includes(o));
 	if (req.rev !== undefined && !req.rev.trim()) throw new SpecError("rev: give a revision, or leave it out for the board's title block revision");
-	const project = Project.open(req.project, repoRoot);
+	const ref = req.commit?.trim();
+	if (ref === "") throw new SpecError("commit: give a git commit, branch or tag, or leave it out for the working tree");
+	const live = Project.open(req.project, repoRoot);
+	const snap = ref === undefined ? undefined : await snapshotAt(live, ref, [path.resolve(repoRoot, live.settings.libDir), ...inRepoLibPaths(live, await live.libs())], signal);
+	try {
+		const project = snap ? Project.open(live.rel(live.proFile), snap.root) : live;
+		return await exportProject(project, live, outputs, req.rev?.trim(), snap && { ref: ref!, short: snap.short }, signal, now);
+	} finally {
+		if (snap) fs.rmSync(snap.dir, { recursive: true, force: true });
+	}
+}
+
+/**
+ * The outputs of `project` into the fab directory of `live`, the project in the working tree:
+ * `project` is `live` itself, or with `from` the snapshot of it at that commit.
+ */
+async function exportProject(
+	project: Project,
+	live: Project,
+	outputs: Output[],
+	reqRev: string | undefined,
+	from: { ref: string; short: string } | undefined,
+	signal: AbortSignal | undefined,
+	now: Date,
+): Promise<ExportResult> {
 	const board = project.board();
 	const corrections = outputs.includes("assembly") ? checkCorrections(project.settings.assembly.corrections, project.config.file) : {};
 	const hand = project.settings.assembly.hand;
@@ -652,12 +686,12 @@ export async function runExport(repoRoot: string, req: ExportRequest, signal?: A
 	const analysis = new Analysis(project, signal);
 	const o = analysis.runOpts;
 	try {
-		const sources = [project.dir, path.resolve(repoRoot, project.settings.libDir)].filter(p => fs.existsSync(p));
-		const git = await gitCommit(repoRoot, sources, o);
+		const sources = [project.dir, path.resolve(project.repoRoot, project.settings.libDir)].filter(p => fs.existsSync(p));
+		const git = from ? { commit: from.short, dirty: [] } : await gitCommit(project.repoRoot, sources, o);
 		const commit = git.commit && `${git.commit}${git.dirty.length ? "-dirty" : ""}`;
-		const rev = req.rev?.trim() ?? boardRev(board);
+		const rev = reqRev ?? boardRev(board);
 		const version = rev ? `rev ${rev}` : commit ? `commit ${commit}` : "draft";
-		const dir = path.join(project.dir, "fab", `${(rev ?? commit ?? "draft").replace(/[^A-Za-z0-9._-]+/g, "_")}-${ymd(now)}`);
+		const dir = path.join(live.dir, "fab", `${(rev ?? commit ?? "draft").replace(/[^A-Za-z0-9._-]+/g, "_")}-${ymd(now)}`);
 		const files: string[] = [];
 		const notes: string[] = [];
 		const refusals = new Map<Output, string[]>();
@@ -667,6 +701,7 @@ export async function runExport(repoRoot: string, req: ExportRequest, signal?: A
 		const gated = outputs.filter(x => x === "gerbers" || x === "assembly");
 		const shown = `\${${COMMIT_VAR}}`;
 		const showsCommit = fs.readFileSync(project.boardFile, "utf8").includes(shown);
+		const schShowsCommit = outputs.includes("schematic") && [...new Set(project.hierarchy().map(s => s.file))].some(f => fs.readFileSync(f, "utf8").includes(shown));
 		const [gate, nl, fields] = await Promise.all([
 			gated.length ? boardGate(project, analysis) : Promise.resolve([]),
 			analysis.netlist(),
@@ -690,6 +725,7 @@ export async function runExport(repoRoot: string, req: ExportRequest, signal?: A
 		if (outputs.some(ok)) fs.mkdirSync(dir, { recursive: true });
 		const shownCommit = showsCommit ? commit : undefined;
 		const plotVars = shownCommit ? ["--define-var", `${COMMIT_VAR}=${shownCommit}`] : [];
+		const schCommit = schShowsCommit ? commit : undefined;
 
 		if (ok("step")) {
 			const out = path.join(dir, `${project.name}.step`);
@@ -709,8 +745,15 @@ export async function runExport(repoRoot: string, req: ExportRequest, signal?: A
 			files.push(archive, ...plotted);
 			notes.push(`Gerbers: ${plotted.length} files (Gerbers, drill, drill map) zipped into ${path.basename(archive)}: upload that one.`);
 		}
-		if (shownCommit && (["gerbers", "step", "drawings"] as const).some(ok)) {
-			notes.push(`${shown} in the plots: ${shownCommit} (HEAD${git.dirty.length ? " with uncommitted changes in the project or its library" : ""}).`);
+		if (ok("schematic")) {
+			const out = path.join(dir, `${project.name}-schematic.pdf`);
+			await cli.schPdf(project.rootFile, out, o, schCommit ? ["--define-var", `${COMMIT_VAR}=${schCommit}`] : []);
+			files.push(out);
+			notes.push(`Schematic: ${project.hierarchy().length} sheets in ${path.basename(out)} (KiCad's PDF plot).`);
+		}
+		if ((shownCommit && (["gerbers", "step", "drawings"] as const).some(ok)) || (schCommit && ok("schematic"))) {
+			const source = from ? `${from.ref}, the commit exported` : `HEAD${git.dirty.length ? " with uncommitted changes in the project or its library" : ""}`;
+			notes.push(`${shown} in the plots: ${commit} (${source}).`);
 		}
 
 		const boardIds = new Map(fps.map(fp => [fpRef(fp), fpId(fp)] as const));
@@ -808,11 +851,12 @@ export async function runExport(repoRoot: string, req: ExportRequest, signal?: A
 		const copper = board.copperLayers();
 		const size = outline.bbox ? `${round2(outline.bbox[2] - outline.bbox[0])} × ${round2(outline.bbox[3] - outline.bbox[1])} mm` : "no outline";
 		const lines = [
-			`Fabrication outputs of ${project.rel(project.dir)}, ${version}, in ${project.rel(dir)}/`,
+			`Fabrication outputs of ${live.rel(live.dir)}, ${version}, in ${live.rel(dir)}/`,
+			...(from ? [`From commit ${from.short} ("${from.ref}"): the project, its library and the toolkit config as committed; the working tree's changes are not in them.`] : []),
 			`Board: ${size}, ${copper.length} copper layers (${copper.join(", ")}); ${fps.length} footprints (${fps.length - bottom} top, ${bottom} bottom); ` +
 				`schematic: ${comps.length} parts, ${comps.filter(c => c.dnp).length} DNP; to assemble: ${asm.parts.length} parts, ${bomRows(asm.parts).length} LCSC part numbers.`,
 		];
-		if (files.length) lines.push("Written:", ...files.map(f => `- ${project.rel(f)}`));
+		if (files.length) lines.push("Written:", ...files.map(f => `- ${live.rel(f)}`));
 		const refusedOutputs = [...refusals.keys()];
 		const g = refusals.get("gerbers");
 		const a = refusals.get("assembly");
@@ -823,9 +867,9 @@ export async function runExport(repoRoot: string, req: ExportRequest, signal?: A
 			else if (!(shared && x === "assembly")) lines.push(`REFUSED ${x}: the board is not ready for fabrication:`, ...why);
 		}
 		const stale = removed.filter(p => refusedOutputs.some(x => outputPaths(dir, project.name, x).includes(p)));
-		if (stale.length) lines.push(`Removed the refused outputs' files from an earlier run: ${stale.map(p => project.rel(p)).join(", ")}`);
+		if (stale.length) lines.push(`Removed the refused outputs' files from an earlier run: ${stale.map(p => live.rel(p)).join(", ")}`);
 		lines.push(...notes);
-		return { text: lines.join("\n"), files: files.map(f => project.rel(f)), refused: refusedOutputs };
+		return { text: lines.join("\n"), files: files.map(f => live.rel(f)), refused: refusedOutputs };
 	} finally {
 		analysis.dispose();
 	}

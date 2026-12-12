@@ -465,3 +465,9 @@ export async function pcbStep(board: string, out: string, o: RunOpts, flags: str
 	if (!fs.existsSync(out)) throw new Error(`kicad-cli pcb export step wrote no output: ${(r.stderr || r.stdout).trim().slice(-2000)}`);
 	return r;
 }
+
+/** Every sheet of the schematic in one PDF (KiCad's vector plot in its default colours, with the drawing sheet), overwriting `out`; `flags` as for pcbGerbers. */
+export async function schPdf(rootSch: string, out: string, o: RunOpts, flags: string[] = []): Promise<void> {
+	const r = await must(["kicad-cli", "sch", "export", "pdf", ...flags, "-o", out, rootSch], o);
+	if (!fs.existsSync(out)) throw new Error(`kicad-cli sch export pdf wrote no output: ${(r.stderr || r.stdout).trim().slice(-2000)}`);
+}

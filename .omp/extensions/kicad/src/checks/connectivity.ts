@@ -7,9 +7,9 @@
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { type ErcViolation, type Netlist, netlist, run, tmpDir } from "../cli";
+import { type ErcViolation, type Netlist, netlist } from "../cli";
 import { diffNetlists } from "../netdiff";
-import type { Project } from "../project";
+import { type Project, snapshotAt } from "../project";
 import type { CheckDef, Finding } from "../types";
 import { sheetOfPath } from "./parts";
 
@@ -49,49 +49,22 @@ const erc: CheckDef = {
 	},
 };
 
-/** In-repo library locations (files or .pretty dirs) of the project's own lib tables, relative to `top`. */
-async function libPaths(project: Project, top: string): Promise<string[]> {
+/** Locations (files or .pretty dirs) of the project's own lib tables. */
+async function libPaths(project: Project): Promise<string[]> {
 	const libs = await project.libs();
 	const tables = [path.join(project.dir, "sym-lib-table"), path.join(project.dir, "fp-lib-table")];
-	return [...libs.sym, ...libs.fp]
-		.filter(e => tables.includes(e.table))
-		.map(e => path.relative(top, e.uri))
-		.filter(r => r && !r.startsWith("..") && !path.isAbsolute(r));
+	return [...libs.sym, ...libs.fp].filter(e => tables.includes(e.table)).map(e => e.uri);
 }
 
 /** KiCad's netlist of the project as it was at `ref`. */
 async function baselineNetlist(project: Project, ref: string, signal?: AbortSignal): Promise<Netlist> {
-	const opts = { cwd: project.dir, repoRoot: project.repoRoot, signal };
-	const topR = await run(["git", "rev-parse", "--show-toplevel"], opts);
-	if (topR.code !== 0) throw new Error(`a baseline needs git: ${project.dir} is not in a git repository`);
-	const top = topR.stdout.trim();
-	const at = { ...opts, cwd: top };
-	const sha = await run(["git", "rev-parse", "--verify", "--quiet", `${ref}^{commit}`], at);
-	if (sha.code !== 0) throw new Error(`baseline "${ref}" is not a commit, branch or tag in ${top}`);
-	const commit = sha.stdout.trim();
-	const projRel = path.relative(top, project.dir) || ".";
-	const wanted = [projRel, ...(await libPaths(project, top))];
-	const listed = await run(["git", "ls-tree", "--name-only", commit, "--", ...wanted], at);
-	const present = new Set(listed.stdout.split("\n").filter(Boolean));
-	if (projRel !== "." && !present.has(projRel)) throw new Error(`${projRel} does not exist at ${ref}`);
-	const dir = tmpDir("base");
+	const snap = await snapshotAt(project, ref, await libPaths(project), signal);
 	try {
-		const tar = path.join(dir, "base.tar");
-		const arch = await run(["git", "archive", "--format=tar", "-o", tar, commit, "--", ...wanted.filter(w => w === "." || present.has(w))], at);
-		if (arch.code !== 0) throw new Error(`git archive ${ref} failed: ${arch.stderr.trim()}`);
-		const x = await run(["tar", "-x", "-f", tar, "-C", dir], at);
-		if (x.code !== 0) throw new Error(`unpacking ${ref} failed: ${x.stderr.trim()}`);
-		const cfgRel = path.relative(top, project.config.file);
-		const cfgOut = path.join(dir, cfgRel);
-		fs.mkdirSync(path.dirname(cfgOut), { recursive: true });
-		const cfg = await run(["git", "show", `${commit}:${cfgRel}`], at);
-		if (cfg.code === 0) fs.writeFileSync(cfgOut, cfg.stdout);
-		else if (fs.existsSync(project.config.file)) fs.copyFileSync(project.config.file, cfgOut);
-		const root = path.join(dir, projRel, `${project.name}.kicad_sch`);
+		const root = path.join(snap.root, project.rel(project.rootFile));
 		if (!fs.existsSync(root)) throw new Error(`${project.rel(project.rootFile)} does not exist at ${ref}`);
 		return await netlist(root, { cwd: path.dirname(root), repoRoot: project.repoRoot, signal });
 	} finally {
-		fs.rmSync(dir, { recursive: true, force: true });
+		fs.rmSync(snap.dir, { recursive: true, force: true });
 	}
 }
 

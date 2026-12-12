@@ -373,9 +373,11 @@ describe.skipIf(!HAS_KICAD)("kicad_export on the board fixture", () => {
 			"Removed the refused outputs' files from an earlier run: board/fab/draft-2026-10-30/board-gerbers.zip, board/fab/draft-2026-10-30/gerbers, board/fab/draft-2026-10-30/board-bom.csv, board/fab/draft-2026-10-30/board-cpl.csv",
 		);
 
-		await expect(runExport(root, { project: BOARD_PROJECT, outputs: [] })).rejects.toThrow("outputs: give one or more of gerbers, assembly, step, drawings");
+		await expect(runExport(root, { project: BOARD_PROJECT, outputs: [] })).rejects.toThrow("outputs: give one or more of gerbers, assembly, step, drawings, schematic");
 		await expect(runExport(root, { project: BOARD_PROJECT, outputs: ["gerber"] })).rejects.toThrow('outputs: unknown output "gerber"');
 		await expect(runExport(root, { project: BOARD_PROJECT, outputs: ["step"], rev: " " })).rejects.toThrow("rev: give a revision");
+		await expect(runExport(root, { project: BOARD_PROJECT, outputs: ["step"], commit: " " })).rejects.toThrow("commit: give a git commit");
+		await expect(runExport(root, { project: BOARD_PROJECT, outputs: ["schematic"], commit: "HEAD" })).rejects.toThrow('"HEAD" needs git');
 
 		// drawings: refused without an outline; with one, the top side only (no footprint on the bottom), the hand-assembly LED highlighted
 		config({ hand: { D1: "hand-placed LED" } });
@@ -398,6 +400,15 @@ describe.skipIf(!HAS_KICAD)("kicad_export on the board fixture", () => {
 		// KiCad's plots of the outline, fab layer and silkscreen made it in
 		expect(svg).toMatch(/<g id="silkscreen">[\s\S]*#8C8C8C[\s\S]*<g id="outline-fab">[\s\S]*<path/);
 		expect(fs.readFileSync(path.join(fab, "board-assembly-top.pdf")).subarray(0, 5).toString()).toBe("%PDF-");
+
+		// the schematic: both sheets in one PDF, never gated
+		const sch = await runExport(root, { project: BOARD_PROJECT, outputs: ["schematic"] }, undefined, NOW);
+		expect(sch.refused).toEqual([]);
+		expect(sch.files).toEqual([`${BOARD_PROJECT}/fab/draft-2026-10-30/board-schematic.pdf`]);
+		expect(sch.text).toContain("Schematic: 2 sheets in board-schematic.pdf (KiCad's PDF plot).");
+		const pdf = fs.readFileSync(path.join(fab, "board-schematic.pdf"), "latin1");
+		expect(pdf.startsWith("%PDF-")).toBe(true);
+		expect(pdf.match(/\/Type\s*\/Page\b/g)?.length).toBe(2);
 	}, 180_000);
 
 	test("a placed, routed board with a bottom part passes the gate: zipped Gerbers and drill files, JLCPCB BOM and CPL from KiCad's position file with corrections; the fields check gates assembly only", async () => {
@@ -578,5 +589,20 @@ describe.skipIf(!HAS_KICAD)("kicad_export on the board fixture", () => {
 		]);
 		expect(plotted).toBe(await plot("literal-plot"));
 		expect(plotted).not.toBe(placeholder);
+
+		// the working tree moved on from head2 (R1's value, the board's commit text): exported from head2 as committed,
+		// the same silkscreen as head2's own export, R1 at its committed value, the working tree untouched but for fab/
+		await edit([{ op: "set_fields", ref: "R1", fields: { Value: "2k2" } }]);
+		const status = git("status", "--porcelain");
+		const past = await runExport(root, { project: BOARD_PROJECT, outputs: ["gerbers", "assembly", "schematic"], commit: head2 }, undefined, NOW);
+		expect(past.refused).toEqual([]);
+		expect(past.text).toContain(`Fabrication outputs of ${BOARD_PROJECT}, commit ${head2}, in ${BOARD_PROJECT}/fab/${head2}-2026-10-30/`);
+		expect(past.text).toContain(`From commit ${head2} ("${head2}"): the project, its library and the toolkit config as committed`);
+		expect(past.text).toContain(`\${GIT_COMMIT} in the plots: ${head2} (${head2}, the commit exported).`);
+		expect(silk(path.join(fab, "gerbers", "board-F_Silkscreen.gto"))).toBe(plotted);
+		expect(fs.readFileSync(path.join(fab, "board-bom.csv"), "utf8")).toContain('"1k","R1"');
+		expect(fs.readFileSync(path.join(fab, "board-schematic.pdf")).subarray(0, 5).toString()).toBe("%PDF-");
+		expect(git("status", "--porcelain")).toBe(status);
+		await expect(runExport(root, { project: BOARD_PROJECT, outputs: ["schematic"], commit: "nope" })).rejects.toThrow('"nope" is not a commit, branch or tag');
 	}, 300_000);
 });

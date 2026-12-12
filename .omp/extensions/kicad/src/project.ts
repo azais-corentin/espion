@@ -7,7 +7,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { Board } from "./board";
-import { tmpDir } from "./cli";
+import { run, tmpDir } from "./cli";
 import { type Config, loadConfig, type ProjectConfig, projectConfig } from "./config";
 import { Libraries } from "./libs";
 import { type ProJson, parsePro, stringifyPro } from "./projson";
@@ -283,4 +283,59 @@ export function stageCopy(project: Project, extra: string[]): string {
 	for (const p of extra) copy(p);
 	if (fs.existsSync(project.config.file)) copy(project.config.file);
 	return root;
+}
+
+/** A project as it was at a git commit, unpacked into a temp directory. */
+export interface Snapshot {
+	/** The temp directory; the caller removes it. */
+	dir: string;
+	/** The repo root inside `dir`: the project, the paths asked for and the toolkit config at their repo-relative places. */
+	root: string;
+	/** The commit's full hash. */
+	commit: string;
+	/** The commit in git's short form (7 characters, more when that is ambiguous). */
+	short: string;
+}
+
+/**
+ * The project directory, `extra` (absolute paths in the working tree; the ones outside the git
+ * repository or missing at the commit are skipped) and the toolkit config as they were at git
+ * `ref`, unpacked with `git archive`. Without a committed config, the working tree's is copied.
+ */
+export async function snapshotAt(project: Project, ref: string, extra: string[], signal?: AbortSignal): Promise<Snapshot> {
+	const opts = { cwd: project.dir, repoRoot: project.repoRoot, signal };
+	const topR = await run(["git", "rev-parse", "--show-toplevel"], opts);
+	if (topR.code !== 0) throw new Error(`"${ref}" needs git: ${project.dir} is not in a git repository`);
+	const top = topR.stdout.trim();
+	const at = { ...opts, cwd: top };
+	const sha = await run(["git", "rev-parse", "--verify", "--quiet", `${ref}^{commit}`], at);
+	if (sha.code !== 0) throw new Error(`"${ref}" is not a commit, branch or tag in ${top}`);
+	const commit = sha.stdout.trim();
+	const short = (await run(["git", "rev-parse", "--short=7", commit], at)).stdout.trim();
+	const projRel = path.relative(top, project.dir) || ".";
+	const inRepo = extra.map(p => path.relative(top, p)).filter(r => r && !r.startsWith("..") && !path.isAbsolute(r));
+	const wanted = [projRel, ...inRepo];
+	// one lookup per path: `git ls-tree` with a path and one below it lists only the deeper one
+	const found = await Promise.all(wanted.map(w => run(["git", "cat-file", "-e", `${commit}:${w === "." ? "" : w}`], at)));
+	const present = wanted.filter((_, i) => found[i]!.code === 0);
+	if (!present.includes(projRel)) throw new Error(`${projRel} does not exist at ${ref}`);
+	const dir = tmpDir("snapshot");
+	try {
+		const tar = path.join(dir, "snapshot.tar");
+		const arch = await run(["git", "archive", "--format=tar", "-o", tar, commit, "--", ...present], at);
+		if (arch.code !== 0) throw new Error(`git archive ${ref} failed: ${arch.stderr.trim()}`);
+		const x = await run(["tar", "-x", "-f", tar, "-C", dir], at);
+		if (x.code !== 0) throw new Error(`unpacking ${ref} failed: ${x.stderr.trim()}`);
+		fs.rmSync(tar);
+		const cfgRel = path.relative(top, project.config.file);
+		const cfgOut = path.join(dir, cfgRel);
+		fs.mkdirSync(path.dirname(cfgOut), { recursive: true });
+		const cfg = await run(["git", "show", `${commit}:${cfgRel}`], at);
+		if (cfg.code === 0) fs.writeFileSync(cfgOut, cfg.stdout);
+		else if (fs.existsSync(project.config.file)) fs.copyFileSync(project.config.file, cfgOut);
+		return { dir, root: path.join(dir, path.relative(top, project.repoRoot)), commit, short };
+	} catch (e) {
+		fs.rmSync(dir, { recursive: true, force: true });
+		throw e;
+	}
 }
