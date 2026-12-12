@@ -7,13 +7,17 @@
  * - assembly: the BOM and CPL (pick and place) CSVs for JLCPCB's assembly service, and the list of
  *   the parts assembled by hand (`assembly.hand`), which the BOM and CPL leave out;
  * - step: the board with its 3D models;
+ * - glb: the board as binary glTF, with its 3D models and its outer copper, solder mask and
+ *   silkscreen as faces in KiCad's colours (for renders);
+ * - layers: one SVG per copper, mask and silkscreen layer and the outline, in KiCad's default colours,
+ *   in board millimetres on one frame (the outline's bounding box), so they stack;
  * - drawings: assembly drawings of each side with parts (outline, fab layer, silkscreen; the
  *   bottom mirrored as seen from below) with the hand-assembly parts highlighted, SVG and PDF;
  * - schematic: every sheet in one PDF, KiCad's own plot.
  *
  * Gerbers and assembly are gated: KiCad's DRC with zones refilled in memory, schematic parity and
- * every connection routed, and ERC; assembly also needs the fields check. STEP, the drawings and
- * the schematic are never gated; the drawings need a board outline.
+ * every connection routed, and ERC; assembly also needs the fields check. STEP, GLB, the layers, the
+ * drawings and the schematic are never gated; the layers and the drawings need a board outline.
  *
  * A board or schematic that shows `${GIT_COMMIT}` gets the commit the outputs come from in its
  * plots (HEAD, git's short form, "-dirty" with uncommitted changes in the project or its library);
@@ -61,7 +65,7 @@ import { f4, PART_THEME, svgBody } from "./render";
 import { child, children, flag, isList, type List, text } from "./sexpr";
 import { SpecError } from "./spec";
 
-export const OUTPUTS = ["gerbers", "assembly", "step", "drawings", "schematic"] as const;
+export const OUTPUTS = ["gerbers", "assembly", "step", "glb", "layers", "drawings", "schematic"] as const;
 export type Output = (typeof OUTPUTS)[number];
 
 export interface ExportRequest {
@@ -82,6 +86,25 @@ export interface ExportResult {
 
 /** The board layers JLCPCB asks for besides the copper layers. */
 export const FAB_LAYERS = ["F.Paste", "B.Paste", "F.SilkS", "B.SilkS", "F.Mask", "B.Mask", "Edge.Cuts"];
+
+/** The layers of the `layers` output besides the copper layers, drawn over them in this order. */
+export const PLOT_LAYERS = ["B.Mask", "F.Mask", "B.Silkscreen", "F.Silkscreen", "Edge.Cuts"];
+
+/** The file name of a layer's plot: "F.Cu" → "board-F_Cu.svg". */
+export const layerFile = (board: string, layer: string) => `${board}-${layer.replace(/\./g, "_")}.svg`;
+
+/** A layer's KiCad plot (board millimetres) as a standalone SVG framed on `box` (board mm), no background. */
+export function layerSvg(plot: string, box: Box, layer: string): string {
+	const [w, h] = [box[2] - box[0], box[3] - box[1]];
+	return [
+		`<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" version="1.1" width="${f4(w)}mm" height="${f4(h)}mm" viewBox="${[box[0], box[1], w, h].map(f4).join(" ")}">`,
+		`<g id="layer" data-layer="${layer}">`,
+		svgBody(plot),
+		"</g>",
+		"</svg>",
+		"",
+	].join("\n");
+}
 
 /** Findings shown per failed gate item. */
 const FIRST = 5;
@@ -640,6 +663,10 @@ export function outputPaths(dir: string, name: string, output: Output): string[]
 			return [at(`${name}-bom.csv`), at(`${name}-cpl.csv`), at(`${name}-hand-assembly.csv`)];
 		case "step":
 			return [at(`${name}.step`)];
+		case "glb":
+			return [at(`${name}.glb`)];
+		case "layers":
+			return [at("layers")];
 		case "drawings":
 			return ["top", "bottom"].flatMap(s => [at(`${name}-assembly-${s}.svg`), at(`${name}-assembly-${s}.pdf`)]);
 		case "schematic":
@@ -720,20 +747,50 @@ async function exportProject(
 			];
 			if (why.length) refusals.set(x, why);
 		}
-		if (outputs.includes("drawings") && !outline.bbox) refusals.set("drawings", []);
+		for (const x of ["layers", "drawings"] as const) if (outputs.includes(x) && !outline.bbox) refusals.set(x, []);
 		const ok = (x: Output) => outputs.includes(x) && !refusals.has(x);
 		if (outputs.some(ok)) fs.mkdirSync(dir, { recursive: true });
 		const shownCommit = showsCommit ? commit : undefined;
 		const plotVars = shownCommit ? ["--define-var", `${COMMIT_VAR}=${shownCommit}`] : [];
 		const schCommit = schShowsCommit ? commit : undefined;
 
+		const models = (["step", "glb"] as const).some(ok) ? await missingModels(project, board) : undefined;
+		const modelNote = (what: string) => {
+			const missing = [...models!.missing].map(([p, refs]) => `${p} (${refs.sort(natural).join(", ")})`);
+			return `${what}: ${models!.total} 3D models referenced${missing.length ? `; MISSING (not in the ${what}): ${missing.join("; ")}` : ", all found"}.`;
+		};
 		if (ok("step")) {
 			const out = path.join(dir, `${project.name}.step`);
 			await cli.pcbStep(project.boardFile, out, o, plotVars);
 			files.push(out);
-			const models = await missingModels(project, board);
-			const missing = [...models.missing].map(([p, refs]) => `${p} (${refs.sort(natural).join(", ")})`);
-			notes.push(`STEP: ${models.total} 3D models referenced${missing.length ? `; MISSING (not in the STEP): ${missing.join("; ")}` : ", all found"}.`);
+			notes.push(modelNote("STEP"));
+		}
+		if (ok("glb")) {
+			const out = path.join(dir, `${project.name}.glb`);
+			await cli.pcbGlb(project.boardFile, out, o, plotVars);
+			files.push(out);
+			notes.push(`${modelNote("GLB")} Outer copper (tracks, pads, zones), solder mask and silkscreen as faces; inner copper left out.`);
+		}
+		if (ok("layers")) {
+			const ldir = path.join(dir, "layers");
+			fs.mkdirSync(ldir, { recursive: true });
+			const layers = [...board.copperLayers().reverse(), ...PLOT_LAYERS];
+			const tmp = cli.tmpDir("layers");
+			try {
+				const plots = await Promise.all(layers.map(l => cli.pcbSvg(project.boardFile, [l], PART_THEME, path.join(tmp, layerFile("plot", l)), o, plotVars)));
+				for (const [k, l] of layers.entries()) {
+					const file = path.join(ldir, layerFile(project.name, l));
+					fs.writeFileSync(file, layerSvg(fs.readFileSync(plots[k]!, "utf8"), outline.bbox!, l));
+					files.push(file);
+				}
+			} finally {
+				fs.rmSync(tmp, { recursive: true, force: true });
+			}
+			const [bx0, by0, bx1, by1] = outline.bbox!;
+			notes.push(
+				`Layers: ${layers.length} SVGs in layers/ (${layers.join(", ")}; stacked bottom first in that order), KiCad's default colours, ` +
+					`board mm on the outline's bounding box [${[bx0, by0, bx1, by1].map(round2).join(", ")}], no background.`,
+			);
 		}
 
 		if (ok("gerbers")) {
@@ -751,7 +808,7 @@ async function exportProject(
 			files.push(out);
 			notes.push(`Schematic: ${project.hierarchy().length} sheets in ${path.basename(out)} (KiCad's PDF plot).`);
 		}
-		if ((shownCommit && (["gerbers", "step", "drawings"] as const).some(ok)) || (schCommit && ok("schematic"))) {
+		if ((shownCommit && (["gerbers", "step", "glb", "layers", "drawings"] as const).some(ok)) || (schCommit && ok("schematic"))) {
 			const source = from ? `${from.ref}, the commit exported` : `HEAD${git.dirty.length ? " with uncommitted changes in the project or its library" : ""}`;
 			notes.push(`${shown} in the plots: ${commit} (${source}).`);
 		}
@@ -862,7 +919,7 @@ async function exportProject(
 		const a = refusals.get("assembly");
 		const shared = g !== undefined && a !== undefined && g.join("\n") === a.join("\n");
 		for (const [x, why] of refusals) {
-			if (x === "drawings") lines.push("REFUSED drawings: the board has no outline (Edge.Cuts) to draw them on.");
+			if (x === "drawings" || x === "layers") lines.push(`REFUSED ${x}: the board has no outline (Edge.Cuts) to draw them on.`);
 			else if (shared && x === "gerbers") lines.push("REFUSED gerbers and assembly: the board is not ready for fabrication:", ...why);
 			else if (!(shared && x === "assembly")) lines.push(`REFUSED ${x}: the board is not ready for fabrication:`, ...why);
 		}

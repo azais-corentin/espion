@@ -466,6 +466,22 @@ export async function pcbStep(board: string, out: string, o: RunOpts, flags: str
 	return r;
 }
 
+/**
+ * The board as binary glTF with its footprints' 3D models (no model substitution) and its outer copper
+ * (tracks, pads, zones), solder mask and silkscreen as faces, overwriting `out`; `flags` as for pcbGerbers.
+ */
+export async function pcbGlb(board: string, out: string, o: RunOpts, flags: string[] = []): Promise<RunResult> {
+	const r = await must(
+		[
+			"kicad-cli", "pcb", "export", "glb", "--force", "--include-tracks", "--include-pads", "--include-zones", "--include-silkscreen", "--include-soldermask",
+			...flags, "-o", out, board,
+		],
+		o,
+	);
+	if (!fs.existsSync(out)) throw new Error(`kicad-cli pcb export glb wrote no output: ${(r.stderr || r.stdout).trim().slice(-2000)}`);
+	return r;
+}
+
 /** Every sheet of the schematic in one PDF (KiCad's vector plot in its default colours, with the drawing sheet), overwriting `out`; `flags` as for pcbGerbers. */
 export async function schPdf(rootSch: string, out: string, o: RunOpts, flags: string[] = []): Promise<void> {
 	const r = await must(["kicad-cli", "sch", "export", "pdf", ...flags, "-o", out, rootSch], o);

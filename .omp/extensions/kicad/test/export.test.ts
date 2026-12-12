@@ -373,7 +373,7 @@ describe.skipIf(!HAS_KICAD)("kicad_export on the board fixture", () => {
 			"Removed the refused outputs' files from an earlier run: board/fab/draft-2026-10-30/board-gerbers.zip, board/fab/draft-2026-10-30/gerbers, board/fab/draft-2026-10-30/board-bom.csv, board/fab/draft-2026-10-30/board-cpl.csv",
 		);
 
-		await expect(runExport(root, { project: BOARD_PROJECT, outputs: [] })).rejects.toThrow("outputs: give one or more of gerbers, assembly, step, drawings, schematic");
+		await expect(runExport(root, { project: BOARD_PROJECT, outputs: [] })).rejects.toThrow("outputs: give one or more of gerbers, assembly, step, glb, layers, drawings, schematic");
 		await expect(runExport(root, { project: BOARD_PROJECT, outputs: ["gerber"] })).rejects.toThrow('outputs: unknown output "gerber"');
 		await expect(runExport(root, { project: BOARD_PROJECT, outputs: ["step"], rev: " " })).rejects.toThrow("rev: give a revision");
 		await expect(runExport(root, { project: BOARD_PROJECT, outputs: ["step"], commit: " " })).rejects.toThrow("commit: give a git commit");
@@ -381,9 +381,10 @@ describe.skipIf(!HAS_KICAD)("kicad_export on the board fixture", () => {
 
 		// drawings: refused without an outline; with one, the top side only (no footprint on the bottom), the hand-assembly LED highlighted
 		config({ hand: { D1: "hand-placed LED" } });
-		const none = await runExport(root, { project: BOARD_PROJECT, outputs: ["drawings"] }, undefined, NOW);
-		expect(none.refused).toEqual(["drawings"]);
+		const none = await runExport(root, { project: BOARD_PROJECT, outputs: ["layers", "drawings"] }, undefined, NOW);
+		expect(none.refused).toEqual(["layers", "drawings"]);
 		expect(none.files).toEqual([]);
+		expect(none.text).toContain("REFUSED layers: the board has no outline (Edge.Cuts) to draw them on.");
 		expect(none.text).toContain("REFUSED drawings: the board has no outline (Edge.Cuts) to draw them on.");
 		await edit([{ op: "set_board_edges", outline: { rect: { x: -5, y: -5, width: 40, height: 25 } } }]);
 		const top = await runExport(root, { project: BOARD_PROJECT, outputs: ["drawings"] }, undefined, NOW);
@@ -400,6 +401,28 @@ describe.skipIf(!HAS_KICAD)("kicad_export on the board fixture", () => {
 		// KiCad's plots of the outline, fab layer and silkscreen made it in
 		expect(svg).toMatch(/<g id="silkscreen">[\s\S]*#8C8C8C[\s\S]*<g id="outline-fab">[\s\S]*<path/);
 		expect(fs.readFileSync(path.join(fab, "board-assembly-top.pdf")).subarray(0, 5).toString()).toBe("%PDF-");
+
+		// glb and layers: never gated; the layers stack on the outline's bounding box, in KiCad's colours
+		const render = await runExport(root, { project: BOARD_PROJECT, outputs: ["glb", "layers"] }, undefined, NOW);
+		expect(render.refused).toEqual([]);
+		const layerNames = ["B_Cu", "F_Cu", "B_Mask", "F_Mask", "B_Silkscreen", "F_Silkscreen", "Edge_Cuts"];
+		expect(render.files).toEqual([
+			`${BOARD_PROJECT}/fab/draft-2026-10-30/board.glb`,
+			...layerNames.map(l => `${BOARD_PROJECT}/fab/draft-2026-10-30/layers/board-${l}.svg`),
+		]);
+		expect(render.text).toContain("GLB: 3 3D models referenced, all found.");
+		expect(render.text).toContain("Layers: 7 SVGs in layers/ (B.Cu, F.Cu, B.Mask, F.Mask, B.Silkscreen, F.Silkscreen, Edge.Cuts; stacked bottom first in that order)");
+		const glb = fs.readFileSync(path.join(fab, "board.glb"));
+		expect(glb.subarray(0, 4).toString()).toBe("glTF");
+		// the LED's stock 3D model made it in
+		expect(glb.toString("latin1")).toContain("LED");
+		for (const l of layerNames) {
+			const layer = fs.readFileSync(path.join(fab, "layers", `board-${l}.svg`), "utf8");
+			expect(layer).toContain('viewBox="-5.0000 -5.0000 40.0000 25.0000"');
+			expect(layer).toContain(`data-layer="${l.replace("_", ".")}"`);
+		}
+		// D1's pads on the front copper in KiCad's front copper colour
+		expect(fs.readFileSync(path.join(fab, "layers", "board-F_Cu.svg"), "utf8")).toMatch(/#C83434/i);
 
 		// the schematic: both sheets in one PDF, never gated
 		const sch = await runExport(root, { project: BOARD_PROJECT, outputs: ["schematic"] }, undefined, NOW);
