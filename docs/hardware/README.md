@@ -190,7 +190,7 @@ LED ([led](led.md#first-board-checks)):
 
 Camera ([camera](camera.md#first-board-checks)):
 14. CSI-2 at full rate (2 lanes, 800 Mbit/s per lane) with a frame-error count (impedance, no CLK guard, planes under the pads) — [camera](camera.md#csi-2-link).
-15. Camera I/O level, CAM_EN polarity, DOVDD and SDA/SCL with pin 11 low against the board's pull-ups, and the XVS divider option on the first module — [camera](camera.md#xvs-level-options), [camera](camera.md#sccb-and-control).
+15. Camera I/O level, DOVDD and the SDA/SCL levels against the board's pull-ups, and the XVS divider option on the first module (CAM_EN polarity is measured: low is on, FW-17) — [camera](camera.md#xvs-level-options), [camera](camera.md#sccb-and-control).
 16. FFC with the supplied cable: pin 1 mapping, insertion depth, loop and stiffener clear of the board edge — [camera](camera.md#ffc-orientation).
 
 MCU ([mcu](mcu.md#first-board-checks)):

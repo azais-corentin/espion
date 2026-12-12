@@ -1,7 +1,31 @@
 fn main() {
     linker_be_nice();
+    git_describe();
+    // dram_dma.x: the section that keeps the Ethernet DMA storage inside esp-hal's DRAM range.
+    println!(
+        "cargo:rustc-link-search={}",
+        std::env::var("CARGO_MANIFEST_DIR").unwrap()
+    );
+    println!("cargo:rerun-if-changed=dram_dma.x");
+    println!("cargo:rustc-link-arg=-Tdram_dma.x");
     // make sure linkall.x is the last linker script (otherwise might cause problems with flip-link)
     println!("cargo:rustc-link-arg=-Tlinkall.x");
+}
+
+/// `CAM_P4_GIT`: the commit the firmware is built from (`git describe --always --dirty`), for
+/// the boot banner; "unknown" outside a git checkout.
+fn git_describe() {
+    let describe = std::process::Command::new("git")
+        .args(["describe", "--always", "--dirty", "--abbrev=10"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .map(|s| s.trim().to_owned())
+        .unwrap_or_else(|| "unknown".to_owned());
+    println!("cargo:rustc-env=CAM_P4_GIT={describe}");
+    println!("cargo:rerun-if-changed=../../.git/HEAD");
+    println!("cargo:rerun-if-changed=../../.git/index");
 }
 
 fn linker_be_nice() {

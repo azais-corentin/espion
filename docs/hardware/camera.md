@@ -222,28 +222,25 @@ and D1 no longer have, and its length is matched to theirs with the via heights 
   left out, as long as the parallel value stays ≥ R_min. With R41/R42 fitted, a module pull-up
   R_mod in parallel must keep R41 ∥ R_mod at its low tolerance ≥ R_min; the fee-free R41/R42 value
   (user decision 2026-11-09) leaves little room, so R_mod must be large ([Accepted risks](#accepted-risks)).
-- **Unpowered module:** R41/R42 hold SCL/SDA at +3V3 whenever the board is powered, and R43 holds
-  module pin 11 low from reset. If that level is the module's off state and pin 11 gates its
-  regulators, the sensor's I/O ring is unpowered while both lines sit above its "DOVDD + 1 V"
-  limit (OV9281 Table 8-1); each line then feeds up to (V(+3V3) max − V_clamp)/R at R41/R42's low
-  tolerance into the I/O clamps, V_clamp being a diode drop above the unpowered DOVDD. Firmware holds
-  GPIO8/GPIO9 low while the camera is off (FW-17), but nothing covers reset and boot. A host on the
-  Raspberry Pi pinout presents the same condition (inference: Pi-compatible modules tolerate it).
-  [Accepted risks](#accepted-risks), first-board check 2.
-- **Bus recovery:** the firmware can clock SCL nine times on GPIO9. CAM_EN (module PWDN) may serve as
-  a camera reset once its polarity is measured; until then the SCCB bus clear is the only recovery
-  ([firmware-rules](firmware-rules.md#rules)).
+- **Unpowered module:** R41/R42 hold SCL/SDA at +3V3 whenever the board is powered. Pin 11 low is
+  the module's on level ([CAM_EN and R43](#cam_en-and-r43)), and R43 holds it low from reset, so the
+  module is powered through reset and boot. It is off only when the firmware drives CAM_EN high,
+  and the firmware drives GPIO8/GPIO9 low first and keeps them low while it is off: the lines then
+  never sit above the unpowered I/O ring's "DOVDD + 1 V" limit (OV9281 Table 8-1) (FW-17).
+- **Bus recovery:** the firmware can clock SCL nine times on GPIO9, and CAM_EN (module PWDN) power-
+  cycles the module when that is not enough ([firmware-rules](firmware-rules.md#rules)).
 
 ### CAM_EN and R43
 
 - CAM_EN (GPIO10) drives module pin 11, "PWDN". R43 pulls it to GND and holds it low.
 - GPIO10 has no pull and no input enable at or after reset (ESP32-P4 datasheet v0.7 Table 2-1,
   p.14). So the module stays in its PWDN-low state until the firmware drives the pin.
-- What pin 11 does, and its polarity, are unknown. It may be the sensor's active-low XSHUTDOWN, an
-  active-high regulator enable or an active-high power-down. Low means "off" in the first two cases
-  and "on" in the third. With XSHUTDOWN, holding it low until the module's 3.3 V supply is stable is the order the
-  OV9281 asks for. The firmware learns the polarity on the first module
-  ([firmware-rules](firmware-rules.md#rules)).
+- Pin 11 is an active-high power-down: **low powers the module, high turns it off.** Measured on
+  the first module (2026-12-12): the sensor answers SCCB with CAM_EN low, and the board's supply
+  current drops when CAM_EN goes high. The user accepted it as the usual behaviour of these modules,
+  without the module-alone measurements of first-board check 2. So R43 keeps the module on from
+  reset; the firmware turns it off at boot and on only while it uses the camera
+  ([firmware-rules](firmware-rules.md#rules) FW-17).
 
 ### Module pin 12
 
@@ -316,11 +313,11 @@ Options, by module I/O level (R40 and R44 are the only parts that change):
     pull-down. The VIH requirement assumes a 3.3 V CMOS input (0.7 × the top of the ±5 % envelope),
     because the shifter is unknown.
 
-Until the first module shows what CAM_EN does, the module may be unpowered at either CAM_EN level. The
-fitted divider's high level on an unpowered I/O ring exceeds the abs max ("DOVDD + 1 V" is then 1 V). So
-the firmware keeps XVS (GPIO7) low, RMT idle level low, whenever CAM_EN is in its off state (the
-module's 3.3 V input is +3V3 itself, up whenever the firmware runs). Until the CAM_EN polarity is measured, it treats both CAM_EN levels as possibly off and
-starts triggers only after an SCCB ACK ([firmware-rules](firmware-rules.md#rules)).
+CAM_EN high turns the module off ([CAM_EN and R43](#cam_en-and-r43)), and the fitted divider's high
+level on an unpowered I/O ring exceeds the abs max ("DOVDD + 1 V" is then 1 V). So the firmware keeps
+XVS (GPIO7) low, RMT idle level low, whenever CAM_EN is high (the module's 3.3 V input is +3V3 itself,
+up whenever the firmware runs), and starts triggers only after an SCCB ACK
+([firmware-rules](firmware-rules.md#rules)).
 
 ## STROBE
 
@@ -362,11 +359,11 @@ starts triggers only after an SCCB ACK ([firmware-rules](firmware-rules.md#rules
   assembly options"). The user accepted these open points:
   - the module's DOVDD and the levels of its back pads XVS and STROBE;
   - whether SCCB is level-shifted on the module, and whether the module has its own SCCB pull-ups;
-  - what pin 11 (PWDN) does, and its polarity;
   - whether the back pads go straight to the sensor's FSIN and STROBE balls.
 
   Mitigations: the XVS divider options above, R41/R42 as an option, U7 accepting any level and R43
-  holding CAM_EN low.
+  holding CAM_EN low. Pin 11's polarity is no longer open: low is on
+  ([CAM_EN and R43](#cam_en-and-r43)).
 - **SCCB at 3.3 V.** The OV9281 rates SIOC/SIOD to 3.0 V and every I/O to DOVDD + 1 V (2.8 V at DOVDD
   1.8 V). The board pulls SCCB to +3V3 (up to the top of the +3V3 range in [Rails](README.md#rails))
   and drives PWDN from a 3.3 V GPIO. That is safe only if the module level-shifts these pins or runs
@@ -378,11 +375,9 @@ starts triggers only after an SCCB ACK ([firmware-rules](firmware-rules.md#rules
   with R_low the board pull-up at its low tolerance. The fee-free R41/R42 value (user decision
   2026-11-09) sits close to R_min, so only a weak module pull-up fits; a stronger one means
   removing R41/R42 (first-board check 2).
-- **SCCB pull-ups into an unpowered module.** If pin 11 low turns the module off, R41/R42 feed the
-  sensor's I/O clamps through reset and boot, above the OV9281's DOVDD + 1 V limit
-  ([SCCB](#sccb)); firmware holds GPIO8/GPIO9 low only once it runs (FW-17). Accepted on the
-  Raspberry Pi precedent until first-board check 2 shows what pin 11 does (design review
-  2026-11-09).
+- **SCCB pull-ups into an unpowered module.** Closed: pin 11 low is on, so R43 keeps the module
+  powered through reset and boot, and the firmware holds GPIO8/GPIO9 low before it turns the module
+  off (FW-17).
 - **FFC pin map and mating from vendor material.**
   - The pin table comes from the vendor drawing.
   - That the module connector is bottom-contact comes from a vendor photo (the stiffener on the lens

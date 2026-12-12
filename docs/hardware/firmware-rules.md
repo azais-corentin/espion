@@ -1,10 +1,10 @@
 # Firmware rules for the espion-cam board
 
 What `firmware/cam-p4` must do for this board to work as designed: the pin map, the boot
-straps it must leave alone and the behaviour the hardware relies on. `firmware/cam-p4` has no
-pin map yet (it only initialises esp-hal and idles); when it gets one, it must follow the
-[GPIO map](#gpio-map) below. A GPIO move on the board changes this file and the firmware
-together.
+straps it must leave alone and the behaviour the hardware relies on. `firmware/cam-p4`'s pin
+map is `src/board.rs`, which follows the [GPIO map](#gpio-map) below; its bring-up mode
+checks the board against these rules ([README](../../firmware/cam-p4/README.md)). A GPIO move
+on the board changes this file and the firmware together.
 
 Sources: Espressif ESP32-P4 datasheet v0.7 (`esp32-p4_datasheet_en.pdf`, "P4 DS" below),
 ESP32-P4 technical reference manual (preliminary, "TRM"), ESP32-P4 Hardware Design
@@ -29,7 +29,7 @@ signal below is a 3.3 V signal (P4 DS Table 2-1 pp.14–16; Waveshare module sch
 | GPIO7 | 9 | `XVS` | RMT TX: camera frame trigger | out | R40/R44 divider to GND: the camera sees V(GPIO7) × R44/(R40 + R44) | Load R40 + R44. RMT through the GPIO matrix |
 | GPIO8 | 10 | `SCCB_SDA` | I²C controller B, SDA (camera SCCB) | I/O, open drain | R41 ↑; internal off | ≤ 400 kHz. Held low while the camera is off (FW-17) |
 | GPIO9 | 11 | `SCCB_SCL` | I²C controller B, SCL | out, open drain | R42 ↑; internal off | Held low while the camera is off (FW-17) |
-| GPIO10 | 12 | `CAM_EN` | Camera module PWDN (FFC pin 11) | out | R43 ↓ | Polarity unknown until measured (FW-17) |
+| GPIO10 | 12 | `CAM_EN` | Camera module PWDN (FFC pin 11) | out | R43 ↓ | Low = module on, high = off (FW-17). R43 keeps the module on through reset |
 | GPIO11 | 13 | `LED_EN` | LED gate enable (U9 input) | out | R56 ↓ | Default low. TP11 |
 | GPIO12 | 14 | `STROBE` | GPIO ETM event: STROBE edge capture | in | none (driven push-pull by U7) | Never an output: U7 drives the net, which also feeds the STROBE timeout (C33). TP9 |
 | GPIO13 | 15 | `STATUS_LED` | RMT TX: D1 data (straight to DIN) | out | R26 ↓ at D1's DIN | Timing and byte order: FW-21 |
@@ -328,22 +328,24 @@ there can latch fibre mode, so GPIO28 keeps its internal pulls off (FW-11). Deta
   ([camera.md](camera.md#xvs-level-options)). Keep `XVS` low, RMT idle level low, whenever
   `CAM_EN` is in its off state (the module's 3.3 V input is `+3V3` itself, up whenever the firmware runs): the OV9281 allows its I/O at most
   1 V above its I/O supply (OV9281 datasheet v1.1 Table 8-1), and nothing on the board gates
-  `XVS` by `CAM_EN`. Until the `CAM_EN` polarity is measured (FW-17), treat both `CAM_EN`
-  levels as possibly off and start triggers only after an SCCB ACK.
+  `XVS` by `CAM_EN`. Start triggers only after an SCCB ACK.
 - **FW-16** `STROBE` = GPIO12: input, captured on both edges with one GPIO ETM event channel,
   whose rise-edge and fall-edge events each trigger a capture (`GPIO_EVT_CHn_RISE_EDGE` /
   `_FALL_EDGE` in SOC_ETM, esp32p4 PAC 0.3.0): the pulse width for FW-9, the sample timing for
   FW-22. Never configure it as an output (U7 drives it).
 - **FW-17** SCCB on GPIO8 (SDA) / GPIO9 (SCL), ≤ 400 kHz, with the bus recovery of FW-20 at
-  init. `CAM_EN` = GPIO10: R43 holds it low through reset; whether low means sensor on or off
-  is not known and is measured on the first module (supply current with `CAM_EN` low and
-  high). Record the measured polarity here.
-  - Drive GPIO8 and GPIO9 low from boot until the camera is powered, and again whenever the
-    firmware turns it off: R41/R42 would otherwise hold both lines at +3V3 against an unpowered
-    I/O ring, above the OV9281's DOVDD + 1 V limit (OV9281 datasheet v1.1 Table 8-1;
-    [camera.md](camera.md#sccb)). Release SCL first, then SDA (a STOP), once
-    `CAM_EN` is at its on level; until the polarity is measured, release them only while trying
-    a level for an SCCB ACK (FW-15).
+  init. `CAM_EN` = GPIO10: **low powers the module, high turns it off** (pin 11 is an
+  active-high power-down). Measured on the first module (2026-12-12, user decision: the usual
+  behaviour of these modules): the sensor answers SCCB with `CAM_EN` low, and the board's
+  supply current drops when it goes high. R43 holds it low, so the module is on from reset
+  until the firmware drives the pin.
+  - At boot, drive GPIO8 and GPIO9 low while the module is still on, then `CAM_EN` high: the
+    module stays off until the firmware needs it.
+  - Keep GPIO8 and GPIO9 low whenever `CAM_EN` is high: R41/R42 would otherwise hold both
+    lines at +3V3 against an unpowered I/O ring, above the OV9281's DOVDD + 1 V limit
+    (OV9281 datasheet v1.1 Table 8-1; [camera.md](camera.md#sccb)). To power it, set `CAM_EN`
+    low, wait for the sensor's power-up, then release SCL first, then SDA (a STOP). To turn it
+    off, drive SCCB and `XVS` low first, then `CAM_EN` high.
 - **FW-18** The ESP32-P4-Core powers its MIPI PHY from `ESP_LDO_VO3`, which is 0 V by default:
   the CSI driver sets it to 2.5 V before starting the CSI host
   ([architecture](../architecture.md)).
@@ -358,8 +360,8 @@ there can latch fibre mode, so GPIO28 keeps its internal pulls off (FW-11). Deta
 - **FW-20** Bus recovery at init, on both I²C buses: clock SCL 9 times with SDA released, send
   a STOP, then soft-reset the MSA3S02 (register 0x00, MSA3S02 p.20). Both SCL lines are P4
   outputs. The accelerometer has no reset pin and no power switch. The camera's PWDN
-  (`CAM_EN`, GPIO10) may serve as a camera reset once its polarity is measured (FW-17);
-  until then the SCCB bus clear is the only recovery.
+  (`CAM_EN`, GPIO10) is a camera reset when the SCCB bus clear isn't enough: lines low,
+  `CAM_EN` high, then powered again as FW-17 describes.
 
 ### Status LED
 

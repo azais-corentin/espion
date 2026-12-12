@@ -1,6 +1,6 @@
 [package]
 name         = "cam-p4"
-description  = "espion ESP32-P4 firmware: OV9281 capture, blob detection, XVS trigger, LED strobe, Ethernet, PTP"
+description  = "espion-cam firmware: bring-up mode (board self-test), later OV9281 capture, blob detection, XVS trigger, LED strobe, Ethernet, PTP"
 version      = "0.1.0"
 edition      = "2024"
 rust-version = "1.99"
@@ -8,20 +8,49 @@ license      = "MIT OR Apache-2.0"
 publish      = false
 
 [dependencies]
-esp32p4-csi  = { path = "../esp32p4-csi" }
-espion-proto = { path = "../../crates/espion-proto" }
+esp32p4-cache = { path = "../esp32p4-cache" }
+esp32p4-csi   = { path = "../esp32p4-csi" }
+msa3s02       = { path = "../msa3s02" }
+ov9281        = { path = "../ov9281" }
+espion-proto  = { path = "../../crates/espion-proto" }
+# The EMAC's IEEE 1588 clock, free-running for the PPS loop-back (src/pps.rs).
+esp32p4-emac-ptp = { path = "../esp32p4-emac-ptp" }
+# ETM: the PPS capture by TG1 timer 0 (src/pps.rs).
+esp32p4-etm = { path = "../esp32p4-etm" }
 
 esp-hal = { version = "~1.2.2", features = ["esp32p4", "log-04", "unstable"] }
 esp-rtos = { version = "0.4.0", features = ["embassy", "esp32p4", "log-04"] }
 esp-bootloader-esp-idf = { version = "0.6.0", features = ["esp32p4", "log-04"] }
 esp-backtrace = { version = "0.20.0", features = ["esp32p4", "panic-handler", "println"] }
-esp-println = { version = "0.18.0", features = ["esp32p4", "log-04"] }
-# Register access for PAC-level drivers esp-hal lacks (ETM PPS capture, EMAC PTP clock;
-# MIPI CSI lives in ../esp32p4-csi). Same major as esp-hal 1.2.2 uses, so peripheral types
-# match.
+# Logs go to USB Serial/JTAG (GPIO24/25), the board's only console: UART0 is not brought out.
+esp-println = { version = "0.18.0", default-features = false, features = [
+  "colors",
+  "critical-section",
+  "esp32p4",
+  "jtag-serial",
+  "log-04",
+] }
+# Register access for what esp-hal lacks (the ADC reference pad's pulls; later the ETM PPS
+# capture and the EMAC PTP clock). Same major as esp-hal 1.2.2 uses, so peripheral types match.
 esp32p4 = { version = "0.3.0", features = ["critical-section"] }
 
+critical-section = "1.2.0"
 embassy-executor = { version = "0.10.0", features = ["log"] }
+embassy-futures  = "0.1.2"
+embassy-sync     = "0.8.0"
+# IPv6 only (link-local, no IPv4, no DHCP), UDP sockets (the echo service), smoltcp's
+# automatic ICMPv6 echo reply (ping). No `multicast`: smoltcp accepts ff02::1 (all nodes)
+# without it, and the EMAC passes every multicast frame (esp-hal sets PAM).
+embassy-net = { version = "0.9.1", features = [
+  "auto-icmp-echo-reply",
+  "log",
+  "medium-ethernet",
+  "proto-ipv6",
+  "udp",
+] }
+# The driver trait the network driver (src/net/eth.rs) implements, the one embassy-net 0.9.1
+# takes.
+embassy-net-driver = "0.2.0"
 embassy-time     = { version = "0.5.1", features = ["log"] }
 log              = "0.4.34"
 static_cell      = "2.1.1"
