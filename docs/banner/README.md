@@ -11,7 +11,7 @@ One fixed orthographic camera sees every state, so the board stays in the same p
 
 | File | What |
 |---|---|
-| `banner.svg` | The banner (committed). The layers are vector; the renders are embedded as AVIF `data:` images, the data maps as PNG. The animation is CSS keyframes on masks, transforms and filters. |
+| `banner.svg` | The banner (committed). The layers are vector; the renders and depth/radius maps are embedded as AVIF `data:` images, the top-face mask as lossless WebP. The animation is CSS keyframes on masks, transforms and filters. |
 | `scene.py` | Blender scene, run headless. Imports the board's GLB (KiCad's model, with copper, mask and silkscreen) and the enclosure assembly's bodies (SolidCraft snapshot), sets materials, lights and the camera, and writes the stills to `build/stills/` with `view.json` (the board plane's projection and the data maps' scales). |
 | `compose.py` | Compositor (uv script). Outlines the text (Space Grotesk, SIL OFL 1.1), projects the layers onto the board plane (minified with svgo, `svgo.config.mjs`), and builds `banner.svg`. |
 | `build.sh` | The whole pipeline. Intermediates go to `build/` (gitignored). |

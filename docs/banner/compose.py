@@ -18,6 +18,7 @@ import math
 import re
 import subprocess
 import tempfile
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import numpy as np
@@ -27,7 +28,6 @@ from fontTools.ttLib import TTFont
 from PIL import Image
 
 # ---- design ----------------------------------------------------------------------------------------
-
 WORDMARK = "espion"
 TAGLINE = "Multi-camera IR marker tracking"
 TITLE = "espion: multi-camera IR marker tracking. The espion-cam board as KiCad layers, as an assembled 3D board and in its enclosure."
@@ -37,10 +37,14 @@ TAG = {"size": 28, "wght": 500, "x": 59, "y": 273, "fill": "#768390"}
 CANVAS = "#001023"  # KiCad's board canvas
 # layer: opacity, bottom first, as pcbnew draws them
 LAYERS = {"B.Cu": 0.4, "In2.Cu": 0.16, "In1.Cu": 0.16, "F.Cu": 0.85, "F.Silkscreen": 1.0, "Edge.Cuts": 1.0}
+COPPER = {"B.Cu", "In2.Cu", "In1.Cu", "F.Cu"}
+POUR_SIMPLIFY_MM = 0.05  # Douglas-Peucker tolerance on copper zone pours (~0.28 logical px)
+TRACK_SIMPLIFY_MM = 0.02  # sub-pixel tolerance on copper tracks/pads (~0.11 logical px)
 GRID = 1.27  # mm, the dots of the canvas
 IRIS_CONTRAST = 60  # sharpness of the iris edge: the radius map's thresholding (CSS contrast)
 GLOW = "#9be7ff"  # the iris ring
 DEPTH_GAIN = 40  # sharpness of the depth test's edge
+MAP_AVIF_Q = 85  # monochrome AVIF quality for smooth radius/depth data maps
 
 EASE = "cubic-bezier(.45,0,.55,1)"  # in and out
 ARRIVE = "cubic-bezier(.16,.84,.44,1)"  # fast, then slowing down to rest
@@ -80,28 +84,185 @@ class Glyphs:
         return f'<g fill="{fill}" transform="translate({x} {y}) scale({k:.6f} {-k:.6f})">{"".join(uses)}</g>'
 
     def svg_defs(self) -> str:
-        return "".join(f'<path id="{gid}" d="{d}"/>' for gid, d in self.paths.items())
+        raw = "".join(f'<path id="{gid}" d="{d}"/>' for gid, d in self.paths.items())
+        return svgo(raw, 0)
 
 
 # ---- 2D art ----------------------------------------------------------------------------------------
 
 
+SVGO_CFG = Path(__file__).with_name("svgo.config.mjs")
 DRILLS = r'<g style="fill:#(?:000000|FFFFFF); fill-opacity:1.0000; stroke:none;">\s*((?:<circle[^>]*/>\s*)*)</g>'
+STYLE_ATTRS = ("fill", "fill-opacity", "fill-rule", "stroke", "stroke-width", "stroke-linecap", "stroke-linejoin", "stroke-opacity")
 
 
-def layer_body(path: Path) -> str:
-    """A layer plot of kicad_export's `layers`, its body only, without its drill marks (the art's
-    `holes` mask cuts the holes), minified by svgo (0.01 mm)."""
+def fmt(v: float, prec: int = 2) -> str:
+    """Compact SVG number without trailing or leading zeros."""
+    s = f"{v:.{prec}f}".rstrip("0").rstrip(".")
+    if s.startswith("0."):
+        s = s[1:]
+    elif s.startswith("-0."):
+        s = "-" + s[2:]
+    return s or "0"
+
+
+def svgo(body: str, precision: int) -> str:
+    """Minify an SVG fragment with svgo at `precision` decimal places."""
+    res = subprocess.run(
+        ["svgo", "--config", str(SVGO_CFG), "-p", str(precision), "-q", "-i", "-", "-o", "-"],
+        input=f'<svg xmlns="http://www.w3.org/2000/svg">{body}</svg>',
+        text=True,
+        capture_output=True,
+        check=True,
+    ).stdout
+    return res[res.index(">") + 1 : res.rindex("</svg>")]
+
+
+def dp_open(pts: list[tuple[float, float]], eps: float) -> list[tuple[float, float]]:
+    """Iterative Douglas-Peucker simplification of an open polyline."""
+    if len(pts) <= 2 or eps <= 0:
+        return pts
+    keep = [False] * len(pts)
+    keep[0] = keep[-1] = True
+    stack = [(0, len(pts) - 1)]
+    eps2 = eps * eps
+    while stack:
+        a, b = stack.pop()
+        if b - a <= 1:
+            continue
+        x1, y1 = pts[a]
+        x2, y2 = pts[b]
+        dx, dy = x2 - x1, y2 - y1
+        l2 = dx * dx + dy * dy
+        best_d2, best_i = -1.0, -1
+        for i in range(a + 1, b):
+            px, py = pts[i]
+            if l2 == 0.0:
+                d2 = (px - x1) ** 2 + (py - y1) ** 2
+            else:
+                t = max(0.0, min(1.0, ((px - x1) * dx + (py - y1) * dy) / l2))
+                d2 = (px - (x1 + t * dx)) ** 2 + (py - (y1 + t * dy)) ** 2
+            if d2 > best_d2:
+                best_d2, best_i = d2, i
+        if best_d2 > eps2:
+            keep[best_i] = True
+            stack.append((a, best_i))
+            stack.append((best_i, b))
+    return [p for p, k in zip(pts, keep) if k]
+
+
+def simplify_path(d: str, eps: float) -> str:
+    """Simplify absolute M/L/Z polyline subpaths from KiCad plots without collapsing closed loops."""
+    if eps <= 0 or any(c in d for c in "AaCcQqHhVv"):
+        return d
+    out = []
+    for sp in re.findall(r"M[^M]*", d):
+        closed = sp.rstrip().endswith(("Z", "z"))
+        nums = [float(x) for x in re.findall(r"-?\d+(?:\.\d+)?", sp)]
+        if len(nums) < 8 or len(nums) % 2 != 0:
+            out.append(sp)
+            continue
+        pts = [(nums[i], nums[i + 1]) for i in range(0, len(nums), 2)]
+        if closed:
+            if len(pts) > 1 and pts[0] == pts[-1]:
+                pts = pts[:-1]
+            if len(pts) <= 4:
+                out.append(sp)
+                continue
+            # split at the vertex farthest from pts[0] so small closed shapes never collapse
+            x0, y0 = pts[0]
+            far = max(range(1, len(pts)), key=lambda i: (pts[i][0] - x0) ** 2 + (pts[i][1] - y0) ** 2)
+            spts = dp_open(pts[: far + 1], eps)[:-1] + dp_open(pts[far:] + [pts[0]], eps)[:-1]
+            if len(spts) < 3:
+                out.append(sp)
+                continue
+        else:
+            spts = dp_open(pts, eps)
+            if len(spts) < 2:
+                out.append(sp)
+                continue
+        out.append(f"M{spts[0][0]:.3f} {spts[0][1]:.3f}" + "".join(f"L{x:.3f} {y:.3f}" for x, y in spts[1:]) + ("Z" if closed else ""))
+    return "".join(out)
+
+
+def norm_style(st: dict[str, str]) -> tuple[tuple[str, str], ...]:
+    """Canonical presentation attributes of a KiCad SVG element."""
+    norm: dict[str, str] = {}
+    fill = st.get("fill", "#000000")
+    if fill != "#000000":
+        norm["fill"] = fill
+    if st.get("fill-opacity", "1") not in ("1", "1.0", "1.0000"):
+        norm["fill-opacity"] = st["fill-opacity"]
+    if st.get("fill-rule", "nonzero") != "nonzero" and fill != "none":
+        norm["fill-rule"] = st["fill-rule"]
+    if st.get("stroke", "none") != "none":
+        norm["stroke"] = st["stroke"]
+        if "stroke-width" in st:
+            norm["stroke-width"] = fmt(float(st["stroke-width"]), 4)
+        if st.get("stroke-linecap", "butt") != "butt":
+            norm["stroke-linecap"] = st["stroke-linecap"]
+        if st.get("stroke-linejoin", "miter") != "miter":
+            norm["stroke-linejoin"] = st["stroke-linejoin"]
+        if st.get("stroke-opacity", "1") not in ("1", "1.0", "1.0000"):
+            norm["stroke-opacity"] = st["stroke-opacity"]
+    return tuple(sorted(norm.items()))
+
+
+def parse_layer(path: Path, eps_pour: float, eps_other: float):
+    """Parse a raw KiCad layer plot (absolute M paths, no drill marks) into style-grouped paths,
+    filled circles and stroked circles."""
     s = path.read_text()
     s = s[s.index(">", s.index('<g id="layer"')) + 1 : s.rindex("</g>")]
     s = re.sub(r"<title>.*?</title>|<desc>.*?</desc>|<text\b.*?</text>", "", s, flags=re.DOTALL)
     s = re.sub(DRILLS, "", s)
-    with tempfile.TemporaryDirectory() as tmp:
-        src, out = Path(tmp) / "in.svg", Path(tmp) / "out.svg"
-        src.write_text(f'<svg xmlns="http://www.w3.org/2000/svg">{s}</svg>')
-        subprocess.run(["svgo", "--config", str(Path(__file__).with_name("svgo.config.mjs")), "-q", "-i", str(src), "-o", str(out)], check=True)
-        s = out.read_text()
-    return s[s.index(">") + 1 : s.rindex("</svg>")]
+    root = ET.fromstring(f'<svg xmlns="http://www.w3.org/2000/svg">{s}</svg>')
+    paths_by_style: dict[tuple[tuple[str, str], ...], list[str]] = {}
+    filled_circles: list[tuple[str, str, str, str]] = []
+    stroked_circles: list[tuple[str, str, str, tuple[tuple[str, str], ...]]] = []
+
+    def walk(el: ET.Element, inh: dict[str, str]) -> None:
+        st = dict(inh)
+        if "style" in el.attrib:
+            for part in el.attrib["style"].split(";"):
+                if ":" in part:
+                    k, v = part.split(":", 1)
+                    st[k.strip()] = v.strip()
+        for k in STYLE_ATTRS:
+            if k in el.attrib:
+                st[k] = el.attrib[k]
+        tag = el.tag.split("}")[-1]
+        if tag == "path":
+            d = el.attrib["d"].strip()
+            key = norm_style(st)
+            eps = eps_pour if dict(key).get("fill-rule") == "evenodd" else eps_other
+            if eps > 0:
+                d = simplify_path(d, eps)
+            paths_by_style.setdefault(key, []).append(d)
+        elif tag == "circle":
+            fill, stroke = st.get("fill", "#000000"), st.get("stroke", "none")
+            c0, c1, r = fmt(float(el.attrib["cx"]), 2), fmt(float(el.attrib["cy"]), 2), fmt(float(el.attrib["r"]), 2)
+            if fill != "none" and stroke == "none":
+                filled_circles.append((c0, c1, r, fill))
+            else:
+                stroked_circles.append((c0, c1, r, norm_style(st)))
+        for child in el:
+            walk(child, st)
+
+    walk(root, {})
+    return paths_by_style, filled_circles, stroked_circles
+
+
+def dots_paths(circles: list[tuple[str, str, str]] | set[tuple[str, str, str]], prec: int = 2) -> str:
+    """Filled circles grouped by radius as zero-length round-capped strokes (`M x y h0`)."""
+    by_r: dict[str, list[tuple[str, str]]] = {}
+    for cx, cy, r in sorted(circles):
+        by_r.setdefault(r, []).append((cx, cy))
+    out = []
+    for r, pts in sorted(by_r.items()):
+        w = fmt(float(r) * 2, prec + 1)
+        d = "".join(f"M{fmt(float(cx), prec)} {fmt(float(cy), prec)}h0" for cx, cy in pts)
+        out.append(f'<path stroke-width="{w}" d="{d}"/>')
+    return "".join(out)
 
 
 def outline_path(edge_svg: str) -> str:
@@ -147,30 +308,88 @@ class Art:
         self.lens, self.lens_r = (x, y), r
         outline = f"{outline_path(edge)} M{x - r} {y}A{r} {r} 0 1 0 {x + r} {y}A{r} {r} 0 1 0 {x - r} {y}Z"
         canvas = f'<path d="{outline}" fill-rule="evenodd" fill="{CANVAS}" fill-opacity="0.94"/><path d="{outline}" fill-rule="evenodd" fill="url(#dots)"/>'
-        layers = "".join(f'<g opacity="{opacity}">{layer_body(files[layer])}</g>' for layer, opacity in LAYERS.items())
+
+        parsed = {
+            layer: parse_layer(
+                files[layer],
+                POUR_SIMPLIFY_MM if layer in COPPER else 0.0,
+                TRACK_SIMPLIFY_MM if layer in COPPER else 0.0,
+            )
+            for layer in LAYERS
+        }
+        # through-hole via/pad circles shared across all copper layers: stored once as #vias
+        common_vias = set.intersection(*({(c0, c1, cr) for c0, c1, cr, _ in parsed[layer][1]} for layer in COPPER))
+        vias_def = f'<g id="vias" fill="none" stroke-linecap="round">{dots_paths(common_vias, 2)}</g>'
+
+        layers = []
+        for layer, opacity in LAYERS.items():
+            paths_by_style, fcs, scs = parsed[layer]
+            pre_pour, pre_other = [], []
+            for key, ds in paths_by_style.items():
+                attrs = " ".join(f'{k}="{v}"' for k, v in key)
+                if dict(key).get("fill-rule") == "evenodd":
+                    # keep evenodd polygons separate so overlapping fills never cancel each other
+                    inner = "".join(f'<path d="{d}"/>' for d in ds)
+                    pre_pour.append(f"<g {attrs}>{inner}</g>" if len(ds) > 1 else f'<path {attrs} d="{ds[0]}"/>')
+                else:
+                    # raw KiCad paths all start with absolute M, so merging before svgo is exact
+                    pre_other.append(f'<path {attrs} d="{"".join(ds)}"/>')
+            if scs:
+                by_st: dict[tuple[tuple[str, str], ...], list[tuple[str, str, str]]] = {}
+                for c0, c1, cr, st_key in scs:
+                    by_st.setdefault(st_key, []).append((c0, c1, cr))
+                for st_key, pts in sorted(by_st.items()):
+                    attrs = " ".join(f'{k}="{v}"' for k, v in st_key)
+                    inner = "".join(f'<circle cx="{c0}" cy="{c1}" r="{cr}"/>' for c0, c1, cr in pts)
+                    pre_other.append(f"<g {attrs}>{inner}</g>" if len(pts) > 1 else f'<circle {attrs} cx="{pts[0][0]}" cy="{pts[0][1]}" r="{pts[0][2]}"/>')
+            # copper pours at 0.1 mm precision; tracks, pads, silkscreen and outline exact at 0.01 mm
+            pour_prec = 1 if layer in COPPER else 2
+            body = (svgo("".join(pre_pour), pour_prec) if pre_pour else "") + (svgo("".join(pre_other), 2) if pre_other else "")
+            extra = []
+            if layer in COPPER:
+                fill = next(f for _, _, _, f in fcs).lower()
+                extra.append(f'<use href="#vias" stroke="{fill}"/>')
+                rem = [(c0, c1, cr, f) for c0, c1, cr, f in fcs if (c0, c1, cr) not in common_vias]
+            else:
+                rem = fcs
+            if rem:
+                by_rf: dict[tuple[str, str], list[tuple[str, str]]] = {}
+                for c0, c1, cr, f in rem:
+                    by_rf.setdefault((cr, f.lower()), []).append((c0, c1))
+                for (cr, f), pts in sorted(by_rf.items()):
+                    d = "".join(f"M{c0} {c1}h0" for c0, c1 in pts)
+                    extra.append(f'<path fill="none" stroke="{f}" stroke-linecap="round" stroke-width="{fmt(float(cr) * 2, 3)}" d="{d}"/>')
+            inner = body + "".join(extra)
+            layers.append(f'<g opacity="{opacity}">{inner}</g>' if opacity != 1.0 else f"<g>{inner}</g>")
+
         # every hole (vias, pads, mounting holes: the copper plot's drill marks) and the lens cutout
         drills = "".join(re.findall(DRILLS, files["F.Cu"].read_text()))
-        drills = re.sub(r'\s*<circle cx="([\d.]+)" cy="([\d.]+)" r="([\d.]+)"\s*/>\s*', r'<circle cx="\1" cy="\2" r="\3"/>', drills)
+        holes = [(a, b, c) for a, b, c in re.findall(r'<circle cx="([\d.]+)" cy="([\d.]+)" r="([\d.]+)"', drills)]
         self.defs = (
             f'<pattern id="dots" patternUnits="userSpaceOnUse" x="{cx}" y="{cy}" width="{GRID}" height="{GRID}">'
             f'<circle cx="{GRID / 2}" cy="{GRID / 2}" r="0.09" fill="#8c95a8" fill-opacity="0.5"/></pattern>'
+            f"{vias_def}"
             f'<mask id="holes" maskUnits="userSpaceOnUse" x="{cx - 100}" y="{cy - 100}" width="200" height="200">'
-            f'<rect x="{cx - 100}" y="{cy - 100}" width="200" height="200" fill="#fff"/><g fill="#000">{drills}</g></mask>'
-            f'<g id="art" transform="{self.matrix}"><g mask="url(#holes)">{canvas}{layers}</g></g>'
+            f'<rect x="{cx - 100}" y="{cy - 100}" width="200" height="200" fill="#fff"/>'
+            f'<g fill="none" stroke="#000" stroke-linecap="round">{dots_paths(holes, 2)}</g></mask>'
+            f'<g id="art" transform="{self.matrix}"><g mask="url(#holes)">{canvas}{"".join(layers)}</g></g>'
         )
 
 
 # ---- SVG -------------------------------------------------------------------------------------------
 
-
-def anim(cls: str, loop: float, stops: list[tuple]) -> str:
+def anim(cls: str, loop: float, stops: list[tuple], default_ease: str = EASE) -> str:
     """A looping CSS animation of class `cls` through `stops`: (seconds, declarations[, easing to the next stop])."""
-    body = "".join(f"{100 * t / loop:.3f}%{{{decl};animation-timing-function:{ease[0] if ease else EASE}}}" for t, decl, *ease in stops)
-    return f"@keyframes {cls}{{{body}}}.{cls}{{animation:{cls} {loop}s infinite}}"
+    body = []
+    for t, decl, *ease in stops:
+        e = ease[0] if ease else default_ease
+        ef = f";animation-timing-function:{e}" if e != default_ease else ""
+        body.append(f"{fmt(100 * t / loop, 2)}%{{{decl}{ef}}}")
+    return f"@keyframes {cls}{{{''.join(body)}}}.{cls}{{animation:{cls} {loop:g}s {default_ease} infinite}}"
 
 
 def at(x: float, y: float) -> str:
-    return f"transform:translate({x:.2f}px,{y:.2f}px)"
+    return f"transform:translate({fmt(x, 2)}px,{fmt(y, 2)}px)"
 
 
 def data_map(png: Path) -> np.ndarray:
@@ -178,11 +397,43 @@ def data_map(png: Path) -> np.ndarray:
     return np.asarray(Image.open(png), dtype=np.float32) / 65535
 
 
-def png_uri(v: np.ndarray) -> str:
-    """0..1 values as an 8-bit grey PNG data URI."""
+def to_u8(v: np.ndarray) -> np.ndarray:
+    return (np.clip(v, 0, 1) * 255 + 0.5).astype(np.uint8)
+
+
+def gray_avif_uri(v: np.ndarray, q: int = MAP_AVIF_Q) -> str:
+    """0..1 values as a monochrome AVIF (`--yuv 400`) data URI."""
+    with tempfile.TemporaryDirectory() as tmp:
+        src, out = Path(tmp) / "in.png", Path(tmp) / "out.avif"
+        Image.fromarray(to_u8(v), "L").save(src)
+        subprocess.run(["avifenc", "--yuv", "400", "-q", str(q), "-s", "0", "-j", "all", str(src), str(out)], check=True, capture_output=True)
+        return f"data:image/avif;base64,{base64.b64encode(out.read_bytes()).decode()}"
+
+
+def webp_ll_uri(v: np.ndarray) -> str:
+    """0..1 values as a lossless WebP data URI."""
     buf = io.BytesIO()
-    Image.fromarray((np.clip(v, 0, 1) * 255 + 0.5).astype(np.uint8), "L").save(buf, "PNG", optimize=True)
-    return f"data:image/png;base64,{base64.b64encode(buf.getvalue()).decode()}"
+    Image.fromarray(to_u8(v), "L").convert("RGB").save(buf, "WEBP", lossless=True, quality=100, method=6)
+    return f"data:image/webp;base64,{base64.b64encode(buf.getvalue()).decode()}"
+
+
+def bbox_of(mask: np.ndarray, pad: int = 2) -> tuple[int, int, int, int]:
+    """(x0, y0, x1, y1) bounding box of truthy pixels in `mask`, padded and clamped."""
+    ys, xs = np.where(mask)
+    h, w = mask.shape
+    return max(0, int(xs.min()) - pad), max(0, int(ys.min()) - pad), min(w, int(xs.max()) + 1 + pad), min(h, int(ys.max()) + 1 + pad)
+
+
+def clean_alpha(png: Path, strip_border_noise: bool) -> tuple[np.ndarray, tuple[int, int, int, int]]:
+    """Alpha channel and (x0, y0, x1, y1) crop box. For floorless renders (`front`, `rear`), trims
+    Cycles denoiser border noise (`alpha <= 20`) so they crop cleanly to the geometry."""
+    a = np.asarray(Image.open(png).getchannel("A"))
+    if strip_border_noise:
+        x0, y0, x1, y1 = bbox_of(a > 20, pad=4)
+        clean = np.zeros_like(a)
+        clean[y0:y1, x0:x1] = a[y0:y1, x0:x1]
+        return clean, (x0, y0, x1, y1)
+    return a, bbox_of(a > 0, pad=0)
 
 
 def box3(a: np.ndarray) -> np.ndarray:
@@ -200,6 +451,7 @@ class Svg:
         self.W, self.H = view["width"], view["height"]
         self.defs = [art.defs]
         self.boxes = {}  # render: its box in logical px
+        self.alphas = {}  # render: cleaned alpha at render resolution
         for r in ("board", "front", "rear", "case"):
             self.avif_image(r)
         self.css = ""
@@ -208,10 +460,11 @@ class Svg:
         """A render as an <image> for <defs>, AVIF (with alpha) cropped to its non-transparent box."""
         png = self.stills / f"{name}.png"
         im = Image.open(png)
-        x0, y0, x1, y1 = im.getchannel("A").getbbox()
+        alpha, (x0, y0, x1, y1) = clean_alpha(png, strip_border_noise=name in ("front", "rear"))
+        self.alphas[name] = alpha
         crop, out = png.with_suffix(".crop.png"), png.with_suffix(".avif")
         im.crop((x0, y0, x1, y1)).save(crop)
-        subprocess.run(["avifenc", "-q", "62", "--qalpha", "90", "-s", "4", "-j", "all", str(crop), str(out)], check=True, capture_output=True)
+        subprocess.run(["avifenc", "-q", "62", "--qalpha", "90", "-s", "0", "-j", "all", str(crop), str(out)], check=True, capture_output=True)
         k = self.view["render_scale"]
         box = self.boxes[name] = (x0 / k, y0 / k, x1 / k, y1 / k)
         data = base64.b64encode(out.read_bytes()).decode()
@@ -221,8 +474,9 @@ class Svg:
         """A render-resolution float map averaged down to the banner's logical size."""
         return np.asarray(Image.fromarray(v, "F").resize((self.W, self.H), Image.Resampling.BOX))
 
-    def mask(self, mid: str, content: str) -> None:
-        self.defs.append(f'<mask id="{mid}" maskUnits="userSpaceOnUse" x="0" y="0" width="{self.W}" height="{self.H}">{content}</mask>')
+    def mask(self, mid: str, content: str, box: tuple[float, float, float, float] | None = None) -> None:
+        x, y, w, h = box if box else (0, 0, self.W, self.H)
+        self.defs.append(f'<mask id="{mid}" maskUnits="userSpaceOnUse" x="{x}" y="{y}" width="{w}" height="{h}">{content}</mask>')
 
 
 def depth_test(s: Svg, cls: str, rest_to_start: tuple[float, float]) -> None:
@@ -237,13 +491,13 @@ def depth_test(s: Svg, cls: str, rest_to_start: tuple[float, float]) -> None:
     The maps keep the renders' resolution, so that the mask's edges follow the renders' own
     antialiased edges on high-density screens: the board is drawn under the shell, then again over
     it where this mask is on."""
-    v, W, H = s.view, s.W, s.H
+    v, W, k_s = s.view, s.W, s.view["render_scale"]
 
-    def depth_of(g: str) -> np.ndarray:
+    def depth_of(g: str) -> tuple[np.ndarray, np.ndarray]:
         # `g`'s depth per render pixel, far (1) where it is not. Its outline's pixels take their
         # covered neighbours' depth: the depth pass blends the background into them, which reads
         # as near and would put that outline in front of everything
-        alpha = np.asarray(Image.open(s.stills / f"{g}.png").getchannel("A"))
+        alpha = s.alphas[g]
         known = alpha == 255
         d = np.where(known, data_map(s.stills / f"{g}_depth.png"), 0)
         for _ in range(3):
@@ -251,9 +505,11 @@ def depth_test(s: Svg, cls: str, rest_to_start: tuple[float, float]) -> None:
             grow = ~known & (n > 0)
             d = np.where(grow, box3(d) / np.maximum(n, 1), d)
             known |= grow
-        return np.where(known & (alpha > 0), d, 1.0)
+        valid = known & (alpha > 0)
+        return np.where(valid, d, 1.0), valid
 
-    board_d, rear_d = depth_of("board"), depth_of("rear")
+    board_d, board_valid = depth_of("board")
+    rear_d, rear_valid = depth_of("rear")
     rh, rw = board_d.shape
     mx, my = rest_to_start
     n = math.hypot(mx, my)
@@ -269,13 +525,35 @@ def depth_test(s: Svg, cls: str, rest_to_start: tuple[float, float]) -> None:
     k = a * k_l
     board = a * (1 - board_d) + k * pm
     rear = a * rear_d + k * (reach - pm)
+
+    # Flatten empty background outside each object and crop to its bbox: outside the board `#board`
+    # is transparent anyway (dilate 8 px so AVIF never rings across the board edge); outside the
+    # rear shell `rear = 1.0` keeps `board + rear > 1` (white, board in front) everywhere.
+    b_dil_v = board_valid.copy()
+    b_dil = np.where(board_valid, board, 0.0)
+    for _ in range(8):
+        nb = box3(b_dil_v.astype(np.float32))
+        grow = ~b_dil_v & (nb > 0)
+        b_dil = np.where(grow, box3(b_dil) / np.maximum(nb, 1), b_dil)
+        b_dil_v |= grow
+    bx0, by0, bx1, by1 = bbox_of(board_valid, pad=4)
+    rx0, ry0, rx1, ry1 = bbox_of(rear_valid, pad=4)
+    fx, fy, fw, fh = bx0 / k_s, by0 / k_s, (bx1 - bx0) / k_s, (by1 - by0) / k_s
+    rx, ry, rw_l, rh_l = rx0 / k_s, ry0 / k_s, (rx1 - rx0) / k_s, (ry1 - ry0) / k_s
+    rear_flat = np.where(rear_valid, rear, 1.0)
+
     g = DEPTH_GAIN
     s.defs.append(
-        f'<filter id="ztest" filterUnits="userSpaceOnUse" primitiveUnits="userSpaceOnUse" x="0" y="0" width="{W}" height="{H}" color-interpolation-filters="sRGB">'
-        f'<feImage href="{png_uri(board)}" x="0" y="0" width="{W}" height="{H}" preserveAspectRatio="none" result="b"/>'
+        f'<filter id="ztest" filterUnits="userSpaceOnUse" primitiveUnits="userSpaceOnUse" x="{fx}" y="{fy}" width="{fw}" height="{fh}" color-interpolation-filters="sRGB">'
+        f'<feImage href="{gray_avif_uri(b_dil[by0:by1, bx0:bx1])}" x="{fx}" y="{fy}" width="{fw}" height="{fh}" preserveAspectRatio="none" result="b"/>'
         f'<feComposite in="SourceGraphic" in2="b" operator="arithmetic" k1="0" k2="{g}" k3="{g}" k4="{0.5 - g}"/></filter>'
     )
-    s.mask("infront", f'<g filter="url(#ztest)"><g class="{cls}" style="{at(*rest_to_start)}"><image width="{W}" height="{H}" href="{png_uri(rear)}"/></g></g>')
+    s.mask(
+        "infront",
+        f'<g filter="url(#ztest)"><rect x="{fx}" y="{fy}" width="{fw}" height="{fh}" fill="#fff"/>'
+        f'<g class="{cls}" style="{at(*rest_to_start)}"><image x="{rx}" y="{ry}" width="{rw_l}" height="{rh_l}" href="{gray_avif_uri(rear_flat[ry0:ry1, rx0:rx1])}"/></g></g>',
+        (fx, fy, fw, fh),
+    )
 
 
 def top_face(s: Svg) -> np.ndarray:
@@ -320,18 +598,25 @@ def iris_assemble(s: Svg) -> str:
         return f"filter:brightness({b:.4f}) contrast({IRIS_CONTRAST})" + (" invert(1)" if outside else "")
 
     def masked(cls: str, outside: bool) -> str:
-        s.css += anim(cls, loop, [(t, threshold(radius(t), outside), "linear") for t in times])
+        s.css += anim(cls, loop, [(t, threshold(radius(t), outside)) for t in times], default_ease="linear")
         return f'<use href="#rmap" class="{cls}" style="{threshold(still, outside)}"/>'
 
-    # the radius map inverted: bright on the axis, dark at radius_max
-    s.defs.append(f'<image id="rmap" width="{s.W}" height="{s.H}" href="{png_uri(1 - s.logical(data_map(s.stills / "radius.png")))}"/>')
+    # the radius map inverted (bright on the axis, dark at radius_max), cropped to the board's box
+    k_s = s.view["render_scale"]
+    bx0, by0, bx1, by1 = bbox_of(s.alphas["board"] > 0, pad=8)
+    lx0, ly0 = max(0, math.floor(bx0 / k_s)), max(0, math.floor(by0 / k_s))
+    lx1, ly1 = min(s.W, math.ceil(bx1 / k_s)), min(s.H, math.ceil(by1 / k_s))
+    rmap = 1 - s.logical(data_map(s.stills / "radius.png"))
+    s.defs.append(f'<image id="rmap" x="{lx0}" y="{ly0}" width="{lx1 - lx0}" height="{ly1 - ly0}" href="{gray_avif_uri(rmap[ly0:ly1, lx0:lx1])}"/>')
     s.mask("in", masked("ti", False))
     s.mask("out", masked("to", True))
     # the ring of light: a circle on the board's top face, drawn only where that face is in sight
     # (not over the parts standing on it, not in the lens cutout, not past the board)
     lx, ly = s.art.lens
-    s.css += anim("ir", loop, [(t, f"transform:scale({max(radius(t), 0.01):.3f})", "linear") for t in times])
-    s.defs.append(f'<image id="topmask" width="{s.W}" height="{s.H}" href="{png_uri(top_face(s))}"/>')
+    s.css += anim("ir", loop, [(t, f"transform:scale({fmt(max(radius(t), 0.01), 3)})") for t in times], default_ease="linear")
+    top = top_face(s)
+    tx0, ty0, tx1, ty1 = bbox_of(top > 0, pad=1)
+    s.defs.append(f'<image id="topmask" x="{tx0}" y="{ty0}" width="{tx1 - tx0}" height="{ty1 - ty0}" href="{webp_ll_uri(top[ty0:ty1, tx0:tx1])}"/>')
     s.mask("top", '<use href="#topmask"/>')
     s.defs.append('<filter id="soft" x="-10%" y="-10%" width="120%" height="120%"><feGaussianBlur stdDeviation="2"/></filter>')
 
