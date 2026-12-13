@@ -41,7 +41,7 @@ SHIELDED = ("RJ45_",)  # board models with a metal shield, finished in build()
 # STEP again (the GLB has it with copper, mask and silkscreen) and the optics' view cones.
 CASE_BODIES = ("FrontShell", "RearShell", "FilterRing")
 INSIDE_BODIES = (
-    "IRFilter_850nm_D8x1", "HeatSetInsert_M3_", "Body", "FFC_stand-in", "TRIG_pigtail_stand-in", "ModulePCB", "MountPlating", "SmallPlating",
+    "IRFilter_850nm_D8x1", "HeatSetInsert_M3_", "Body", "FFC_stand-in", "TRIG_", "ModulePCB", "MountPlating", "SmallPlating",
     "PadXVS", "PadSTROBE", "PadIL_PWM", "PadGPIO2", "Pad3V3", "PadGND", "Lens", "Latch", "Housing", "Contact", "Silk",
 )
 # The SVG's assembly drops these in with the front shell; the rest of the snapshot rises with the rear shell.
