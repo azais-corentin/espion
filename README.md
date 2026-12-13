@@ -2,106 +2,191 @@
 
 # espion
 
-Multi-camera IR marker tracking. Each camera board triggers its global-shutter sensor at
-the same instant as every other board, finds the IR blobs at 120 fps, computes subpixel
-centroids and streams them over Ethernet (UDP). The host triangulates 3D marker positions,
-runs calibration and coordinates time sync.
+Open-source multi-camera IR optical tracking over PoE Ethernet. Each custom ESP32-P4 camera board
+triggers its global-shutter sensor at the same instant as every other board, finds passive
+retroreflective markers at 120 fps, computes subpixel centroids on-device and streams them over
+UDP. The host calibrates the rig with a T wand, triangulates 3D marker positions and tracks them in
+real time.
 
-**Status:** firmware and host apps are stubs that build. The camera board's schematic is
-captured in KiCad (hierarchical, wired, ERC clean); PCB layout has not started.
+## Status
+
+| Area | Current state |
+|---|---|
+| **Hardware (`espion-cam`)** | 4-layer 64 × 64 mm KiCad schematic and PCB complete; first boards fabricated and in bring-up (PSRAM, 60 Mbit/s Ethernet soak, IMU, PPS loop-back, OV9281 1280×800 @ 120 fps CSI-2, and boost converter verified on the bench; LED ring and PoE checks next). |
+| **Enclosure** | Support-free 3D-printed PLA front/rear shells and snap-in 850 nm filter ring modelled in SolidCraft (`hardware/enclosure/`). |
+| **Host software** | Tracking pipeline (`espion-server`), wand calibration and online refinement (`espion-calib`), simulated multi-camera rig (`espion-sim`), live/replay/sim 3D GUI (`espion-viewer`), and board bring-up CLI (`espion-bringup`) are implemented and tested. `espion-sync` is still a stub. |
+| **Firmware (`cam-p4`)** | Runs board bring-up mode (safe pin state, automated self-test, USB Serial/JTAG log, RGB status LED, IPv6 link-local UDP echo, optional `boost-test`). All P4 peripheral drivers and the dual-core 120 fps blob detector + PTP stack exist and have been validated in `poc-p4-stream`; integrating full tracking mode into `cam-p4` is next. |
+
+## Try it without hardware
+
+Launch the GUI against the built-in 5-camera room simulation (3D room view, per-camera 2D blob
+feeds, interactive wand calibration, fault injection and ground-truth scoring):
+
+```sh
+cargo run -p espion-viewer --release -- --sim
+```
+
+Run the host test suite (including end-to-end simulated calibration and tracking sessions):
+
+```sh
+cargo test --workspace
+```
+
+## System overview
+
+```mermaid
+flowchart LR
+  subgraph cam["espion-cam board (×N)"]
+    S["OV9281 sensor<br/>global shutter, mono"] -- "MIPI CSI-2" --> P4["ESP32-P4-Core<br/>capture, blob detector,<br/>XVS trigger, PTP"]
+    P4 -- "XVS / LED_EN" --> L["850 nm LED ring<br/>gated by STROBE"]
+    P4 <-- "I2C" --> IMU["MSA3S02<br/>accelerometer"]
+    P4 -- "RMII" --> PHY["IP101G + PoE PD"]
+  end
+  PHY -- "UDP centroids + IEEE 1588 PTP" --> SW[("PoE switch")]
+  SW --> H["Host<br/>espion-server · espion-viewer · espion-calib"]
+```
 
 ## Hardware
 
-A custom KiCad baseboard for a Waveshare ESP32-P4-Core module (ESP32-P4 rev v3, 32 MB
-in-package PSRAM, 16 MB flash). The P4 does the vision: it captures an OV9281 (1 MP
-monochrome global shutter, MIPI CSI-2, 640×400 binned at 120 fps) triggered on its XVS pin,
-and runs blob detection. An 850 nm LED ring (12 × 90° LEDs, ≈ 0.9 A pulses) lights passive
-retroreflective markers at room scale (2–5 m). It is gated by the sensor's STROBE output,
-with a P4 enable line for dark frames. The P4's own Ethernet MAC with an IP101GRI PHY
-(100 Mbit/s) sends UDP to the host and keeps the boards' clocks in sync with PTP (IEEE 1588,
-hardware timestamps; target: about 1 µs). The boards elect the PTP grandmaster among
-themselves, with automatic failover. The board is powered over PoE (802.3af) or USB-C at
-5 V; USB-C also flashes and debugs the P4.
+`espion-cam` is a 64 × 64 mm, 4-layer KiCad baseboard for a Waveshare ESP32-P4-Core module
+(ESP32-P4 rev v3, 32 MB in-package PSRAM, 16 MB flash):
 
-The board's schematic, PCB and 3D view are published at
-<https://azais-corentin.github.io/espion/> (Ferrite's web viewer, rebuilt when the board
-changes on `main`).
+- **Camera:** off-board OV9281 (1 MP monochrome global shutter, 2-lane MIPI CSI-2, target 640×400
+  2×2 binned at 120 fps), externally triggered on `XVS` with `STROBE` routed to the LED gate and
+  P4 timing capture.
+- **IR illumination:** 12 × 850 nm LEDs (90° viewing angle, ≈ 0.9 A pulses) in a ring around the
+  lens cutout, driven by a boost + linear current sink gated by `STROBE ∧ LED_EN` with a hardware
+  pulse-width timeout. Designed for passive retroreflective markers at room scale (2–5 m).
+- **Ethernet & time sync:** P4 EMAC with an IP101G 10/100 PHY; UDP over IPv6 link-local and IEEE
+  1588 PTP with hardware timestamps (target ≈ 1 µs; boards elect a grandmaster with failover).
+- **IMU:** MSA3S02 3-axis accelerometer to detect bumped cameras and provide the gravity vector
+  for rig calibration.
+- **Power & debug:** IEEE 802.3af PoE (isolated PD module) or USB-C at 5 V (PoE priority mux);
+  USB-C also carries the P4's native USB Serial/JTAG for flashing and logs.
+- **Enclosure:** 3-part 3D-printed PLA shell (`hardware/enclosure/`) with a 1/4"-20 tripod mount,
+  flexure RESET/BOOT buttons and a snap-in 850 nm filter ring.
 
-## Layout
+Explore the schematic, PCB layout and 3D board online at
+<https://azais-corentin.github.io/espion/> (Ferrite web viewer, rebuilt automatically from
+`main`). Full design rationale, formulas and first-board checks live in
+[docs/hardware/](docs/hardware/README.md).
+
+## Repository layout
+
+### Host & shared protocol
 
 | Path | Content |
 |---|---|
-| `crates/espion-proto/` | no_std UDP wire format shared by firmware and host; the camera stream (raw and JPEG frames, remote settings) is implemented |
-| `firmware/cam-p4/` | ESP32-P4: camera, blob detection, XVS trigger, LED gating, Ethernet/UDP, PTP sync |
-| `firmware/esp32p4-cache/` | no_std cache maintenance for the P4 behind one lock shared by both cores, and the cache prefetch set-up |
-| `firmware/esp32p4-csi/` | no_std MIPI CSI-2 receiver driver for the P4 (esp-hal lacks one) |
-| `firmware/esp32p4-jpeg/` | no_std hardware JPEG encoder driver for the P4, greyscale (esp-hal lacks one) |
-| `firmware/esp32p4-perf/` | no_std performance counters of the P4: cycles, instructions, branches, mispredictions, stores, cache hits and misses; marker pins through the dedicated-IO CSRs |
-| `firmware/esp32p4-pie/` | no_std PIE (128-bit vector) kernels for the P4 on stable Rust: instruction encoders and the dark-skip scan |
-| `firmware/espion-core1/` | no_std runner of the blob detector on a bare second core of the P4, and core 0's handle that starts and watches it; optional marker pins for a logic analyser |
-| `firmware/espion-vision/` | no_std blob detector: threshold, 8-connected components, intensity-weighted subpixel centroids, on RAW8 and RAW10 rows; tested on the host |
-| `firmware/poc-p4-stream/` | Proof of concept on the Waveshare ESP32-P4-ETH: streams the OV9281 to the host over Ethernet (raw or JPEG) and takes its settings from there |
-| `firmware/ov9281/` | no_std OV9281 sensor driver: computes a mode (format, size, crop/binning, frame rate) and drives the sensor over SCCB |
-| `host/espion-server/` | UDP receive + triangulation (CLI) |
-| `host/espion-viewer/` | egui live view |
-| `host/espion-calib/` | Intrinsics + extrinsics calibration |
-| `host/espion-sync/` | Time-sync coordinator |
-| `host/poc-viewer/` | Live view and control of the `poc-p4-stream` camera, with a fake camera for working without the board |
-| `hardware/` | KiCad project (`espion-cam/`) and local libraries with their 3D models (`lib/`) |
+| `crates/espion-proto/` | `no_std` UDP wire format (v10, postcard) shared by firmware and host: camera stream, settings, raw/JPEG frames, tracked blobs with IDs, timing (`FrameSync`), PTP/PPS and IMU state |
+| `host/espion-server/` | Tracking pipeline library and CLI (`run`, `replay`, `calibrate`): discovery, frame grouping, 3D triangulation, tracking, `.esrec` recording/replay and truth scoring |
+| `host/espion-viewer/` | egui live/replay/simulated tracking console: 3D room view, per-camera 2D views, wand calibration UI and rig health panel |
+| `host/espion-calib/` | Camera model and rig calibration library: T-wand intrinsics/extrinsics bundle adjustment, world-frame alignment, online refinement and drift detection |
+| `host/espion-sim/` | Simulated camera board engine and multi-camera rig CLI (`run`, `record`) with synthetic scenes, wand sessions, lens distortion, PTP failover and link faults |
+| `host/espion-bringup/` | Bring-up host CLI (`find`, `ramp`, `soak`, `boost`) for testing `cam-p4` boards over IPv6 UDP echo and monitoring USB current |
+| `host/espion-sync/` | Time-sync coordinator (stub; not implemented yet) |
+
+### Firmware (`no_std`, ESP32-P4)
+
+| Path | Content |
+|---|---|
+| `firmware/cam-p4/` | Product firmware for `espion-cam`: currently boots into automated bring-up self-test mode ([README](firmware/cam-p4/README.md)); tracking mode next |
+| `firmware/espion-vision/` | `no_std` blob detector (threshold, 8-connected components, intensity-weighted centroids on RAW8/RAW10) and cross-frame blob ID tracking; host-tested |
+| `firmware/espion-core1/` | Bare-metal core 1 blob-detector runner, strip pipeline, lock-free result queue and core 0 watchdog handle |
+| `firmware/ov9281/` | `no_std` OV9281 sensor driver: mode solver (format, crop/binning, FPS or XVS trigger, STROBE) and async SCCB control |
+| `firmware/msa3s02/` | `no_std` MSA3S02 3-axis accelerometer driver over `embedded-hal-async` I2C |
+| `firmware/esp32p4-csi/` | `no_std` MIPI CSI-2 receiver driver for the P4 (PAC-based) |
+| `firmware/esp32p4-jpeg/` | `no_std` hardware greyscale JPEG encoder and 2D-DMA driver for the P4 |
+| `firmware/esp32p4-emac-ptp/` | `no_std` EMAC IEEE 1588 PTP clock driver with optional `statime::Clock` support |
+| `firmware/esp32p4-etm/` | `no_std` Event Task Matrix driver (GPIO/TIMG1/SYSTIMER hardware timing capture) |
+| `firmware/esp32p4-cache/` | `no_std` dual-core cache maintenance (shared spinlock) and prefetch setup |
+| `firmware/esp32p4-perf/` | `no_std` P4 performance counters and dedicated-IO logic-analyser marker pins |
+| `firmware/esp32p4-pie/` | `no_std` 128-bit PIE vector instruction encoders and dark-skip scan kernel on stable Rust |
+
+### Hardware & documentation
+
+| Path | Content |
+|---|---|
+| `hardware/espion-cam/` | KiCad 10 project for the camera board (schematic, PCB, custom DRC rules, `Order` BOM preset) |
+| `hardware/enclosure/` | 3D-printed enclosure and full board+camera assembly scripts in SolidCraft |
+| `hardware/lib/` | Project-local KLC-checked KiCad symbols, footprints and SolidCraft 3D models |
 | `docs/` | [architecture](docs/architecture.md), [protocol](docs/protocol.md), [timing](docs/timing.md), [board design](docs/hardware/README.md) |
+
+### Proofs of concept (Waveshare ESP32-P4-ETH dev board; not part of the product)
+
+| Path | Content |
+|---|---|
+| `firmware/poc-p4-eth/` | Early OV9281 CSI-2 and 120 fps blob-detector timing benchmark |
+| `firmware/poc-p4-stream/` | Live Ethernet camera stream (raw/JPEG + core 1 blob detection + hardware-timestamped PTP) |
+| `host/poc-viewer/` | Live viewer, camera control and screen-target accuracy check for `poc-p4-stream` (also runs with `--fake`) |
 
 ## Dev environment
 
-Needs Nix with flakes. The dev shell provides Rust 1.99.1 with the host and
-`riscv32imafc-unknown-none-elf` (P4) targets, espflash, probe-rs, KiCad 10 and SolidCraft
-(builds the library parts' 3D models).
+The reproducible dev shell uses **Nix with flakes** on Linux (`x86_64-linux`, `aarch64-linux`). It
+provides Rust 1.99.1 (host + `riscv32imafc-unknown-none-elf`), `espflash`, `probe-rs`, `linuxptp`,
+KiCad 10, and SolidCraft (for library 3D models and the enclosure):
 
 ```sh
 direnv allow        # or: nix develop
 ```
 
-Local overrides (e.g. `ESPFLASH_PORT`) go in `.envrc.local`, which is git-ignored.
+Local overrides (e.g. `ESPFLASH_PORT`) go in `.envrc.local` (git-ignored).
 
-Entering the dev shell installs the git hooks (`hk.pkl`): commit messages must follow
-[Conventional Commits](https://www.conventionalcommits.org/), with the scopes in
-`cog.toml`. See the Commits section of `AGENTS.md`.
+If you only want to build and run the host Rust crates (such as `espion-viewer --sim`) without Nix,
+any Rust 1.99+ toolchain with standard desktop graphics libraries works from the repository root.
 
 ## Build, flash, run
 
-Host workspace (repo root; includes `espion-proto`):
+### Host workspace (from repo root)
 
 ```sh
 cargo build --workspace
 cargo test --workspace
-cargo run -p espion-server   # TODO: stub, does nothing yet
-cargo run -p espion-viewer   # TODO: stub
-cargo run -p espion-calib    # TODO: stub
-cargo run -p espion-sync     # TODO: stub
-cargo run -p poc-viewer --release             # the ESP32-P4-ETH camera on eth0
-cargo run -p poc-viewer --release -- --fake   # the same against a fake camera, no board
+
+# Interactive 3D/2D viewer against the embedded 5-camera simulation:
+cargo run -p espion-viewer --release -- --sim
+
+# CLI tools (pass --help for subcommands and options):
+cargo run -p espion-server --release -- --help
+cargo run -p espion-sim --release -- --help
+cargo run -p espion-bringup --release -- --help
 ```
 
-Firmware (own target, runner and lockfile; run from its directory):
+### Firmware (each crate has its own target, runner and lockfile)
 
 ```sh
-cd firmware/cam-p4 && cargo build --release   # also builds firmware/esp32p4-csi
+cd firmware/cam-p4
+cargo build --release
 
-# TODO: untested (no board yet). The P4's USB Serial/JTAG shows up on the board's USB-C
-# port. Flashes and opens the monitor:
-cd firmware/cam-p4 && ESPFLASH_PORT=/dev/ttyACM0 cargo run --release
+# Flash and monitor over the board's USB-C port (USB Serial/JTAG):
+ESPFLASH_PORT=/dev/ttyACM0 cargo run --release
 ```
 
-Hardware:
+See [firmware/cam-p4/README.md](firmware/cam-p4/README.md) for the bring-up check sequence, D1
+status LED codes, `boost-test` build and Ethernet soak tests with `espion-bringup`.
+
+### Hardware & enclosure
 
 ```sh
 kicad hardware/espion-cam/espion-cam.kicad_pro
 kicad-cli sch erc hardware/espion-cam/espion-cam.kicad_sch
+kicad-cli pcb drc hardware/espion-cam/espion-cam.kicad_pcb
+kicad-cli sch export bom --preset Order -o espion-cam-bom.csv hardware/espion-cam/espion-cam.kicad_sch
 
 # Rebuild a library part's 3D model from its SolidCraft script:
 solidcraft-cli run hardware/lib/3d-src/<Footprint>.json --out hardware/lib/<Library>.3dshapes/<Footprint>.step
+
+# Rebuild the 3D-printed enclosure and assembly (after exporting the board STEP into hardware/espion-cam/fab/):
+hardware/enclosure/build.sh
 ```
 
-Library conventions and KLC checks: [hardware/lib/README.md](hardware/lib/README.md).
+Details: [hardware/espion-cam/README.md](hardware/espion-cam/README.md),
+[hardware/enclosure/README.md](hardware/enclosure/README.md),
+[hardware/lib/README.md](hardware/lib/README.md).
+
+## Contributing
+
+Entering the Nix dev shell installs the git hooks from `hk.pkl`: commit messages must follow
+[Conventional Commits](https://www.conventionalcommits.org/) using the scopes listed in `cog.toml`.
 
 ## License
 
