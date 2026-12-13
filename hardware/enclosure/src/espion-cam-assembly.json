@@ -35,19 +35,19 @@
       -1,
       0,
       0,
-      -2.3
+      0
      ],
      [
       0,
       -1,
       0,
-      1.7
+      0
      ],
      [
       0,
       0,
       1,
-      -4.0
+      0
      ],
      [
       0,
@@ -55,7 +55,21 @@
       0,
       1
      ]
-    ]
+    ],
+    "move_grounded": true
+   }
+  },
+  {
+   "command": "occurrence.move",
+   "params": {
+    "occurrence": "SZYTF_OV9281_WX-1M-9281-79:1",
+    "space": "world",
+    "translate": [
+     "lens_x",
+     "lens_y",
+     "-module_gap"
+    ],
+    "move_grounded": true
    }
   },
   {
@@ -70,21 +84,30 @@
    }
   },
   {
-   "command": "component.insert_design",
+   "command": "parameters.add",
    "params": {
-    "path": "../build/espion-cam-enclosure.sc",
-    "structure": true
+    "name": "ins_rec",
+    "expression": "0.2 mm",
+    "comment": "heat-set inserts pressed this far below the column face"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "cb_dep",
+    "expression": "3.5 mm",
+    "comment": "M3 counterbore depth in the back face (ClampHoles, ISO 4762 head + 0.5)"
    }
   },
   {
    "command": "solid.cylinder",
    "params": {
-    "diameter": 8.0,
-    "height": 1.0,
+    "diameter": "filter_d",
+    "height": "filter_t",
     "base": [
-     -2.3,
-     1.7,
-     1.8
+     "lens_x",
+     "lens_y",
+     "z_seat"
     ],
     "operation": "new",
     "body_name": "IRFilter_850nm_D8x1",
@@ -97,9 +120,9 @@
     "diameter": 4.5,
     "height": 6.0,
     "base": [
-     28.5,
-     28.5,
-     1.62
+     "hole_x",
+     "hole_x",
+     "z_cf + ins_rec"
     ],
     "operation": "new",
     "body_name": "HeatSetInsert_M3_1",
@@ -112,9 +135,9 @@
     "diameter": 3.0,
     "height": 6.2,
     "base": [
-     28.5,
-     28.5,
-     1.52
+     "hole_x",
+     "hole_x",
+     "z_cf + ins_rec - 0.1 mm"
     ],
     "operation": "cut",
     "targets": [
@@ -129,9 +152,9 @@
     "diameter": 4.5,
     "height": 6.0,
     "base": [
-     -28.5,
-     28.5,
-     1.62
+     "-hole_x",
+     "hole_x",
+     "z_cf + ins_rec"
     ],
     "operation": "new",
     "body_name": "HeatSetInsert_M3_2",
@@ -144,9 +167,9 @@
     "diameter": 3.0,
     "height": 6.2,
     "base": [
-     -28.5,
-     28.5,
-     1.52
+     "-hole_x",
+     "hole_x",
+     "z_cf + ins_rec - 0.1 mm"
     ],
     "operation": "cut",
     "targets": [
@@ -161,9 +184,9 @@
     "diameter": 4.5,
     "height": 6.0,
     "base": [
-     28.5,
-     -28.5,
-     1.62
+     "hole_x",
+     "-hole_x",
+     "z_cf + ins_rec"
     ],
     "operation": "new",
     "body_name": "HeatSetInsert_M3_3",
@@ -176,9 +199,9 @@
     "diameter": 3.0,
     "height": 6.2,
     "base": [
-     28.5,
-     -28.5,
-     1.52
+     "hole_x",
+     "-hole_x",
+     "z_cf + ins_rec - 0.1 mm"
     ],
     "operation": "cut",
     "targets": [
@@ -193,9 +216,9 @@
     "diameter": 4.5,
     "height": 6.0,
     "base": [
-     -28.5,
-     -28.5,
-     1.62
+     "-hole_x",
+     "-hole_x",
+     "z_cf + ins_rec"
     ],
     "operation": "new",
     "body_name": "HeatSetInsert_M3_4",
@@ -208,9 +231,9 @@
     "diameter": 3.0,
     "height": 6.2,
     "base": [
-     -28.5,
-     -28.5,
-     1.52
+     "-hole_x",
+     "-hole_x",
+     "z_cf + ins_rec - 0.1 mm"
     ],
     "operation": "cut",
     "targets": [
@@ -263,9 +286,9 @@
     "size": "M3",
     "length": 20,
     "point": [
-     28.5,
-     28.5,
-     -14.1
+     0,
+     0,
+     0
     ],
     "direction": [
      0,
@@ -276,15 +299,27 @@
    }
   },
   {
+   "command": "occurrence.move",
+   "params": {
+    "occurrence": "M3x20_SHCS_1:1",
+    "space": "world",
+    "translate": [
+     "hole_x",
+     "hole_x",
+     "z_bo + cb_dep"
+    ]
+   }
+  },
+  {
    "command": "parts.insert",
    "params": {
     "family": "socket_head_cap_screw",
     "size": "M3",
     "length": 20,
     "point": [
-     -28.5,
-     28.5,
-     -14.1
+     0,
+     0,
+     0
     ],
     "direction": [
      0,
@@ -295,15 +330,27 @@
    }
   },
   {
+   "command": "occurrence.move",
+   "params": {
+    "occurrence": "M3x20_SHCS_2:1",
+    "space": "world",
+    "translate": [
+     "-hole_x",
+     "hole_x",
+     "z_bo + cb_dep"
+    ]
+   }
+  },
+  {
    "command": "parts.insert",
    "params": {
     "family": "socket_head_cap_screw",
     "size": "M3",
     "length": 20,
     "point": [
-     28.5,
-     -28.5,
-     -14.1
+     0,
+     0,
+     0
     ],
     "direction": [
      0,
@@ -314,15 +361,27 @@
    }
   },
   {
+   "command": "occurrence.move",
+   "params": {
+    "occurrence": "M3x20_SHCS_3:1",
+    "space": "world",
+    "translate": [
+     "hole_x",
+     "-hole_x",
+     "z_bo + cb_dep"
+    ]
+   }
+  },
+  {
    "command": "parts.insert",
    "params": {
     "family": "socket_head_cap_screw",
     "size": "M3",
     "length": 20,
     "point": [
-     -28.5,
-     -28.5,
-     -14.1
+     0,
+     0,
+     0
     ],
     "direction": [
      0,
@@ -333,15 +392,27 @@
    }
   },
   {
+   "command": "occurrence.move",
+   "params": {
+    "occurrence": "M3x20_SHCS_4:1",
+    "space": "world",
+    "translate": [
+     "-hole_x",
+     "-hole_x",
+     "z_bo + cb_dep"
+    ]
+   }
+  },
+  {
    "command": "parts.insert",
    "params": {
     "family": "socket_head_cap_screw",
     "size": "M2",
     "length": 6,
     "point": [
-     -12.8,
-     -4.55,
-     -4.0
+     0,
+     0,
+     0
     ],
     "direction": [
      0,
@@ -352,15 +423,27 @@
    }
   },
   {
+   "command": "occurrence.move",
+   "params": {
+    "occurrence": "M2x6_1:1",
+    "space": "world",
+    "translate": [
+     "lens_x - cam_hx",
+     "lens_y - cam_hy",
+     "-module_gap"
+    ]
+   }
+  },
+  {
    "command": "parts.insert",
    "params": {
     "family": "socket_head_cap_screw",
     "size": "M2",
     "length": 6,
     "point": [
-     -12.8,
-     7.95,
-     -4.0
+     0,
+     0,
+     0
     ],
     "direction": [
      0,
@@ -371,15 +454,27 @@
    }
   },
   {
+   "command": "occurrence.move",
+   "params": {
+    "occurrence": "M2x6_2:1",
+    "space": "world",
+    "translate": [
+     "lens_x - cam_hx",
+     "lens_y + cam_hy",
+     "-module_gap"
+    ]
+   }
+  },
+  {
    "command": "parts.insert",
    "params": {
     "family": "socket_head_cap_screw",
     "size": "M2",
     "length": 6,
     "point": [
-     8.2,
-     -4.55,
-     -4.0
+     0,
+     0,
+     0
     ],
     "direction": [
      0,
@@ -390,15 +485,27 @@
    }
   },
   {
+   "command": "occurrence.move",
+   "params": {
+    "occurrence": "M2x6_3:1",
+    "space": "world",
+    "translate": [
+     "lens_x + cam_hx",
+     "lens_y - cam_hy",
+     "-module_gap"
+    ]
+   }
+  },
+  {
    "command": "parts.insert",
    "params": {
     "family": "socket_head_cap_screw",
     "size": "M2",
     "length": 6,
     "point": [
-     8.2,
-     7.95,
-     -4.0
+     0,
+     0,
+     0
     ],
     "direction": [
      0,
@@ -409,36 +516,266 @@
    }
   },
   {
-   "command": "solid.box",
+   "command": "occurrence.move",
    "params": {
-    "corner": [
-     -10.3,
-     14.0,
-     -2.9
-    ],
-    "length": 16.0,
-    "width": 5.5,
-    "height": 0.2999999999999998,
-    "operation": "new",
-    "body_name": "FFC_stand-in",
-    "name": "FfcA"
+    "occurrence": "M2x6_4:1",
+    "space": "world",
+    "translate": [
+     "lens_x + cam_hx",
+     "lens_y + cam_hy",
+     "-module_gap"
+    ]
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "ffc_t",
+    "expression": "0.3 mm",
+    "comment": "FFC stand-in thickness"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "ffc_w",
+    "expression": "16 mm",
+    "comment": "FFC width (15 contacts at 1.0 mm)"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "ffc_r",
+    "expression": "1.0 mm",
+    "comment": "FFC bend inner radius"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "ffc_rc",
+    "expression": "ffc_r + ffc_t/2",
+    "comment": "FFC bend centre-line radius"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "ffc_za",
+    "expression": "-module_gap + 1.25 mm",
+    "comment": "FFC centre leaving the module connector (2.5 mm tall)"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "ffc_ze",
+    "expression": "pcb_t + 0.64 mm",
+    "comment": "FFC centre entering J4"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "ffc_yc",
+    "expression": "brd_half - 3.7 mm",
+    "comment": "FFC bends' centre Y: the riser passes 0.3 mm north of the notch edge"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "ffc_y0",
+    "expression": "lens_y + 12.3 mm",
+    "comment": "FFC end inside the module connector"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "ffc_yj",
+    "expression": "24.5 mm",
+    "comment": "FFC end inside J4"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "ffc_x0",
+    "expression": "lens_x - ffc_w/2",
+    "comment": "FFC west edge"
    }
   },
   {
    "command": "solid.box",
    "params": {
     "corner": [
-     -10.3,
-     19.2,
-     -2.9
+     "ffc_x0",
+     "ffc_y0",
+     "ffc_za - ffc_t/2"
     ],
-    "length": 16.0,
-    "width": 0.3000000000000007,
-    "height": 2.41,
-    "operation": "join",
+    "length": "ffc_w",
+    "width": "ffc_yc - ffc_y0",
+    "height": "ffc_t",
+    "operation": "new",
+    "body_name": "FFC_stand-in",
+    "name": "FfcA"
+   }
+  },
+  {
+   "command": "solid.cylinder",
+   "params": {
+    "radius": "ffc_r + ffc_t",
+    "height": "ffc_w",
+    "base": [
+     "ffc_x0",
+     "ffc_yc",
+     "ffc_za + ffc_rc"
+    ],
+    "axis": "X",
+    "operation": "new",
+    "body_name": "FfcBend1",
+    "name": "FfcBend1"
+   }
+  },
+  {
+   "command": "solid.cylinder",
+   "params": {
+    "radius": "ffc_r",
+    "height": "ffc_w + 1 mm",
+    "base": [
+     "ffc_x0 - 0.5 mm",
+     "ffc_yc",
+     "ffc_za + ffc_rc"
+    ],
+    "axis": "X",
+    "operation": "cut",
     "targets": [
-     "FFC_stand-in"
+     "FfcBend1"
     ],
+    "name": "FfcBend1Inner"
+   }
+  },
+  {
+   "command": "solid.box",
+   "params": {
+    "corner": [
+     "ffc_x0 - 1 mm",
+     "ffc_yc - 3 mm",
+     "ffc_za + ffc_rc - 2 mm"
+    ],
+    "length": "ffc_w + 2 mm",
+    "width": "3 mm",
+    "height": "4 mm",
+    "operation": "cut",
+    "targets": [
+     "FfcBend1"
+    ],
+    "name": "FfcBend1South"
+   }
+  },
+  {
+   "command": "solid.box",
+   "params": {
+    "corner": [
+     "ffc_x0 - 1 mm",
+     "ffc_yc - 0.1 mm",
+     "ffc_za + ffc_rc"
+    ],
+    "length": "ffc_w + 2 mm",
+    "width": "2 mm",
+    "height": "2 mm",
+    "operation": "cut",
+    "targets": [
+     "FfcBend1"
+    ],
+    "name": "FfcBend1Top"
+   }
+  },
+  {
+   "command": "solid.cylinder",
+   "params": {
+    "radius": "ffc_r + ffc_t",
+    "height": "ffc_w",
+    "base": [
+     "ffc_x0",
+     "ffc_yc",
+     "ffc_ze - ffc_rc"
+    ],
+    "axis": "X",
+    "operation": "new",
+    "body_name": "FfcBend2",
+    "name": "FfcBend2"
+   }
+  },
+  {
+   "command": "solid.cylinder",
+   "params": {
+    "radius": "ffc_r",
+    "height": "ffc_w + 1 mm",
+    "base": [
+     "ffc_x0 - 0.5 mm",
+     "ffc_yc",
+     "ffc_ze - ffc_rc"
+    ],
+    "axis": "X",
+    "operation": "cut",
+    "targets": [
+     "FfcBend2"
+    ],
+    "name": "FfcBend2Inner"
+   }
+  },
+  {
+   "command": "solid.box",
+   "params": {
+    "corner": [
+     "ffc_x0 - 1 mm",
+     "ffc_yc - 3 mm",
+     "ffc_ze - ffc_rc - 2 mm"
+    ],
+    "length": "ffc_w + 2 mm",
+    "width": "3 mm",
+    "height": "4 mm",
+    "operation": "cut",
+    "targets": [
+     "FfcBend2"
+    ],
+    "name": "FfcBend2South"
+   }
+  },
+  {
+   "command": "solid.box",
+   "params": {
+    "corner": [
+     "ffc_x0 - 1 mm",
+     "ffc_yc - 0.1 mm",
+     "ffc_ze - ffc_rc - 2 mm"
+    ],
+    "length": "ffc_w + 2 mm",
+    "width": "2 mm",
+    "height": "2 mm",
+    "operation": "cut",
+    "targets": [
+     "FfcBend2"
+    ],
+    "name": "FfcBend2Bottom"
+   }
+  },
+  {
+   "command": "solid.box",
+   "params": {
+    "corner": [
+     "ffc_x0",
+     "ffc_yc + ffc_r",
+     "ffc_za + ffc_rc"
+    ],
+    "length": "ffc_w",
+    "width": "ffc_t",
+    "height": "ffc_ze - ffc_za - 2*ffc_rc",
+    "operation": "new",
+    "body_name": "FfcRiser",
     "name": "FfcB"
    }
   },
@@ -446,87 +783,15 @@
    "command": "solid.box",
    "params": {
     "corner": [
-     -10.3,
-     19.2,
-     -0.79
+     "ffc_x0",
+     "ffc_yj",
+     "ffc_ze - ffc_t/2"
     ],
-    "length": 16.0,
-    "width": 9.8,
-    "height": 0.30000000000000004,
-    "operation": "join",
-    "targets": [
-     "FFC_stand-in"
-    ],
-    "name": "FfcC"
-   }
-  },
-  {
-   "command": "solid.cylinder",
-   "params": {
-    "radius": 1.6,
-    "height": 16,
-    "base": [
-     -10.3,
-     29.0,
-     0.81
-    ],
-    "axis": "X",
+    "length": "ffc_w",
+    "width": "ffc_yc - ffc_yj",
+    "height": "ffc_t",
     "operation": "new",
-    "body_name": "FfcLoop",
-    "name": "FfcLoopOuter"
-   }
-  },
-  {
-   "command": "solid.cylinder",
-   "params": {
-    "radius": 1.3,
-    "height": 17,
-    "base": [
-     -10.8,
-     29.0,
-     0.81
-    ],
-    "axis": "X",
-    "operation": "cut",
-    "targets": [
-     "FfcLoop"
-    ],
-    "name": "FfcLoopInner"
-   }
-  },
-  {
-   "command": "solid.box",
-   "params": {
-    "corner": [
-     -11.3,
-     26.0,
-     -1.0
-    ],
-    "length": 18.0,
-    "width": 3.0,
-    "height": 4.0,
-    "operation": "cut",
-    "targets": [
-     "FfcLoop"
-    ],
-    "name": "FfcLoopHalf"
-   }
-  },
-  {
-   "command": "solid.box",
-   "params": {
-    "corner": [
-     -10.3,
-     24.5,
-     2.11
-    ],
-    "length": 16.0,
-    "width": 4.5,
-    "height": 0.30000000000000027,
-    "operation": "join",
-    "targets": [
-     "FfcLoop"
-    ],
+    "body_name": "FfcTop",
     "name": "FfcE"
    }
   },
@@ -535,152 +800,909 @@
    "params": {
     "target": "FFC_stand-in",
     "tools": [
-     "FfcLoop"
+     "FfcBend1",
+     "FfcRiser",
+     "FfcBend2",
+     "FfcTop"
     ],
     "operation": "join",
     "name": "FfcJoin"
    }
   },
   {
+   "command": "parameters.add",
+   "params": {
+    "name": "w_d",
+    "expression": "0.8 mm",
+    "comment": "TRIG wire diameter over the insulation (README: 0.8 at most)"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "w_zb",
+    "expression": "z_mb - w_d/2 - 0.07 mm",
+    "comment": "wires behind the module, along its back"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "w_z1",
+    "expression": "-w_d/2 - 0.1 mm",
+    "comment": "GND wire under the board"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "w_z2",
+    "expression": "w_z1 - w_d - 0.05 mm",
+    "comment": "STROBE wire under the board"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "w_z3",
+    "expression": "w_z2 - w_d - 0.05 mm",
+    "comment": "XVS wire under the board"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "w_zt",
+    "expression": "pcb_t + w_d/2 + 0.05 mm",
+    "comment": "wires over the board"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "w_x",
+    "expression": "lens_x + notch_hw - 0.5 mm",
+    "comment": "wire lane: between the FFC and the notch's east edge"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "w_ym",
+    "expression": "lens_y + 15.56 mm + 0.65 mm",
+    "comment": "GND wire leaves the module's back past its FFC edge"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "w_yn",
+    "expression": "brd_half - 2.5 mm",
+    "comment": "first wire up through the notch"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "w_p",
+    "expression": "w_d + 0.1 mm",
+    "comment": "wire pitch"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "pad_sy",
+    "expression": "lens_y - 6.7 mm",
+    "comment": "module back pads XVS and STROBE, Y (module model)"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "pad_xx",
+    "expression": "lens_x - 4.5 mm",
+    "comment": "module back pad XVS, X"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "pad_sx",
+    "expression": "lens_x - 1.5 mm",
+    "comment": "module back pad STROBE, X"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "pad_gy",
+    "expression": "lens_y + 9.65 mm",
+    "comment": "module back pad GND, Y"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "j3_y",
+    "expression": "26.4 mm",
+    "comment": "J3 pad row Y: pin 1 XVS at j3_x + 1.5, pin 3 STROBE at j3_x - 0.5, pin 4 GND at j3_x - 1.5"
+   }
+  },
+  {
    "command": "solid.cylinder",
    "params": {
-    "radius": 0.45,
-    "height": 2.85,
+    "radius": "w_d/2",
+    "height": "(z_mb) - (w_zb)",
     "base": [
-     13.4,
-     27.0,
-     2.2
+     "w_x",
+     "pad_gy",
+     "w_zb"
     ],
     "axis": "Z",
     "operation": "new",
-    "body_name": "TRIG_pigtail_stand-in",
-    "name": "Pigtail0"
+    "body_name": "TRIG_GND",
+    "name": "TRIG_GND_0"
    }
   },
   {
    "command": "solid.cylinder",
    "params": {
-    "radius": 0.45,
-    "height": 8.1,
+    "radius": "w_d/2",
+    "height": "(w_ym) - (pad_gy)",
     "base": [
-     5.75,
-     27.0,
-     4.6
-    ],
-    "axis": "X",
-    "operation": "join",
-    "targets": [
-     "TRIG_pigtail_stand-in"
-    ],
-    "name": "Pigtail1"
-   }
-  },
-  {
-   "command": "solid.cylinder",
-   "params": {
-    "radius": 0.45,
-    "height": 3.5,
-    "base": [
-     6.2,
-     26.55,
-     4.6
+     "w_x",
+     "pad_gy",
+     "w_zb"
     ],
     "axis": "Y",
     "operation": "join",
     "targets": [
-     "TRIG_pigtail_stand-in"
+     "TRIG_GND"
     ],
-    "name": "Pigtail2"
+    "name": "TRIG_GND_1"
    }
   },
   {
    "command": "solid.cylinder",
    "params": {
-    "radius": 0.45,
-    "height": 7.5,
+    "radius": "w_d/2",
+    "height": "(w_z1) - (w_zb)",
     "base": [
-     6.2,
-     29.6,
-     -2.45
+     "w_x",
+     "w_ym",
+     "w_zb"
     ],
     "axis": "Z",
     "operation": "join",
     "targets": [
-     "TRIG_pigtail_stand-in"
+     "TRIG_GND"
     ],
-    "name": "Pigtail3"
+    "name": "TRIG_GND_2"
    }
   },
   {
    "command": "solid.cylinder",
    "params": {
-    "radius": 0.45,
-    "height": 12.0,
+    "radius": "w_d/2",
+    "height": "(w_yn) - (w_ym)",
     "base": [
-     6.2,
-     18.05,
-     -2.0
+     "w_x",
+     "w_ym",
+     "w_z1"
     ],
     "axis": "Y",
     "operation": "join",
     "targets": [
-     "TRIG_pigtail_stand-in"
+     "TRIG_GND"
     ],
-    "name": "Pigtail4"
+    "name": "TRIG_GND_3"
    }
   },
   {
    "command": "solid.cylinder",
    "params": {
-    "radius": 0.45,
-    "height": 5.7,
+    "radius": "w_d/2",
+    "height": "(w_zt) - (w_z1)",
     "base": [
-     6.2,
-     18.5,
-     -7.25
+     "w_x",
+     "w_yn",
+     "w_z1"
     ],
     "axis": "Z",
     "operation": "join",
     "targets": [
-     "TRIG_pigtail_stand-in"
+     "TRIG_GND"
     ],
-    "name": "Pigtail5"
+    "name": "TRIG_GND_4"
    }
   },
   {
    "command": "solid.cylinder",
    "params": {
-    "radius": 0.45,
-    "height": 10.1,
+    "radius": "w_d/2",
+    "height": "(j3_x - 1.5 mm) - (w_x)",
     "base": [
-     -3.45,
-     18.5,
-     -6.8
+     "w_x",
+     "w_yn",
+     "w_zt"
     ],
     "axis": "X",
     "operation": "join",
     "targets": [
-     "TRIG_pigtail_stand-in"
+     "TRIG_GND"
     ],
-    "name": "Pigtail6"
+    "name": "TRIG_GND_5"
    }
   },
   {
    "command": "solid.cylinder",
    "params": {
-    "radius": 0.45,
-    "height": 23.95,
+    "radius": "w_d/2",
+    "height": "(w_yn) - (j3_y)",
     "base": [
-     -3.0,
-     -5.45,
-     -6.8
+     "j3_x - 1.5 mm",
+     "j3_y",
+     "w_zt"
     ],
     "axis": "Y",
     "operation": "join",
     "targets": [
-     "TRIG_pigtail_stand-in"
+     "TRIG_GND"
     ],
-    "name": "Pigtail7"
+    "name": "TRIG_GND_6"
+   }
+  },
+  {
+   "command": "solid.sphere",
+   "params": {
+    "radius": "w_d/2",
+    "center": [
+     "w_x",
+     "pad_gy",
+     "w_zb"
+    ],
+    "operation": "join",
+    "targets": [
+     "TRIG_GND"
+    ],
+    "name": "TRIG_GND_j1"
+   }
+  },
+  {
+   "command": "solid.sphere",
+   "params": {
+    "radius": "w_d/2",
+    "center": [
+     "w_x",
+     "w_ym",
+     "w_zb"
+    ],
+    "operation": "join",
+    "targets": [
+     "TRIG_GND"
+    ],
+    "name": "TRIG_GND_j2"
+   }
+  },
+  {
+   "command": "solid.sphere",
+   "params": {
+    "radius": "w_d/2",
+    "center": [
+     "w_x",
+     "w_ym",
+     "w_z1"
+    ],
+    "operation": "join",
+    "targets": [
+     "TRIG_GND"
+    ],
+    "name": "TRIG_GND_j3"
+   }
+  },
+  {
+   "command": "solid.sphere",
+   "params": {
+    "radius": "w_d/2",
+    "center": [
+     "w_x",
+     "w_yn",
+     "w_z1"
+    ],
+    "operation": "join",
+    "targets": [
+     "TRIG_GND"
+    ],
+    "name": "TRIG_GND_j4"
+   }
+  },
+  {
+   "command": "solid.sphere",
+   "params": {
+    "radius": "w_d/2",
+    "center": [
+     "w_x",
+     "w_yn",
+     "w_zt"
+    ],
+    "operation": "join",
+    "targets": [
+     "TRIG_GND"
+    ],
+    "name": "TRIG_GND_j5"
+   }
+  },
+  {
+   "command": "solid.sphere",
+   "params": {
+    "radius": "w_d/2",
+    "center": [
+     "j3_x - 1.5 mm",
+     "w_yn",
+     "w_zt"
+    ],
+    "operation": "join",
+    "targets": [
+     "TRIG_GND"
+    ],
+    "name": "TRIG_GND_j6"
+   }
+  },
+  {
+   "command": "solid.sphere",
+   "params": {
+    "radius": "w_d/2",
+    "center": [
+     "j3_x - 1.5 mm",
+     "j3_y",
+     "w_zt"
+    ],
+    "operation": "join",
+    "targets": [
+     "TRIG_GND"
+    ],
+    "name": "TRIG_GND_j7"
+   }
+  },
+  {
+   "command": "solid.cylinder",
+   "params": {
+    "radius": "w_d/2",
+    "height": "(z_mb) - (w_zb)",
+    "base": [
+     "pad_sx",
+     "pad_sy",
+     "w_zb"
+    ],
+    "axis": "Z",
+    "operation": "new",
+    "body_name": "TRIG_STROBE",
+    "name": "TRIG_STROBE_0"
+   }
+  },
+  {
+   "command": "solid.cylinder",
+   "params": {
+    "radius": "w_d/2",
+    "height": "(w_ym + w_p) - (pad_sy)",
+    "base": [
+     "pad_sx",
+     "pad_sy",
+     "w_zb"
+    ],
+    "axis": "Y",
+    "operation": "join",
+    "targets": [
+     "TRIG_STROBE"
+    ],
+    "name": "TRIG_STROBE_1"
+   }
+  },
+  {
+   "command": "solid.cylinder",
+   "params": {
+    "radius": "w_d/2",
+    "height": "(w_x) - (pad_sx)",
+    "base": [
+     "pad_sx",
+     "w_ym + w_p",
+     "w_zb"
+    ],
+    "axis": "X",
+    "operation": "join",
+    "targets": [
+     "TRIG_STROBE"
+    ],
+    "name": "TRIG_STROBE_2"
+   }
+  },
+  {
+   "command": "solid.cylinder",
+   "params": {
+    "radius": "w_d/2",
+    "height": "(w_z2) - (w_zb)",
+    "base": [
+     "w_x",
+     "w_ym + w_p",
+     "w_zb"
+    ],
+    "axis": "Z",
+    "operation": "join",
+    "targets": [
+     "TRIG_STROBE"
+    ],
+    "name": "TRIG_STROBE_3"
+   }
+  },
+  {
+   "command": "solid.cylinder",
+   "params": {
+    "radius": "w_d/2",
+    "height": "(w_yn + w_p) - (w_ym + w_p)",
+    "base": [
+     "w_x",
+     "w_ym + w_p",
+     "w_z2"
+    ],
+    "axis": "Y",
+    "operation": "join",
+    "targets": [
+     "TRIG_STROBE"
+    ],
+    "name": "TRIG_STROBE_4"
+   }
+  },
+  {
+   "command": "solid.cylinder",
+   "params": {
+    "radius": "w_d/2",
+    "height": "(w_zt) - (w_z2)",
+    "base": [
+     "w_x",
+     "w_yn + w_p",
+     "w_z2"
+    ],
+    "axis": "Z",
+    "operation": "join",
+    "targets": [
+     "TRIG_STROBE"
+    ],
+    "name": "TRIG_STROBE_5"
+   }
+  },
+  {
+   "command": "solid.cylinder",
+   "params": {
+    "radius": "w_d/2",
+    "height": "(j3_x - 0.5 mm) - (w_x)",
+    "base": [
+     "w_x",
+     "w_yn + w_p",
+     "w_zt"
+    ],
+    "axis": "X",
+    "operation": "join",
+    "targets": [
+     "TRIG_STROBE"
+    ],
+    "name": "TRIG_STROBE_6"
+   }
+  },
+  {
+   "command": "solid.cylinder",
+   "params": {
+    "radius": "w_d/2",
+    "height": "(w_yn + w_p) - (j3_y)",
+    "base": [
+     "j3_x - 0.5 mm",
+     "j3_y",
+     "w_zt"
+    ],
+    "axis": "Y",
+    "operation": "join",
+    "targets": [
+     "TRIG_STROBE"
+    ],
+    "name": "TRIG_STROBE_7"
+   }
+  },
+  {
+   "command": "solid.sphere",
+   "params": {
+    "radius": "w_d/2",
+    "center": [
+     "pad_sx",
+     "pad_sy",
+     "w_zb"
+    ],
+    "operation": "join",
+    "targets": [
+     "TRIG_STROBE"
+    ],
+    "name": "TRIG_STROBE_j1"
+   }
+  },
+  {
+   "command": "solid.sphere",
+   "params": {
+    "radius": "w_d/2",
+    "center": [
+     "pad_sx",
+     "w_ym + w_p",
+     "w_zb"
+    ],
+    "operation": "join",
+    "targets": [
+     "TRIG_STROBE"
+    ],
+    "name": "TRIG_STROBE_j2"
+   }
+  },
+  {
+   "command": "solid.sphere",
+   "params": {
+    "radius": "w_d/2",
+    "center": [
+     "w_x",
+     "w_ym + w_p",
+     "w_zb"
+    ],
+    "operation": "join",
+    "targets": [
+     "TRIG_STROBE"
+    ],
+    "name": "TRIG_STROBE_j3"
+   }
+  },
+  {
+   "command": "solid.sphere",
+   "params": {
+    "radius": "w_d/2",
+    "center": [
+     "w_x",
+     "w_ym + w_p",
+     "w_z2"
+    ],
+    "operation": "join",
+    "targets": [
+     "TRIG_STROBE"
+    ],
+    "name": "TRIG_STROBE_j4"
+   }
+  },
+  {
+   "command": "solid.sphere",
+   "params": {
+    "radius": "w_d/2",
+    "center": [
+     "w_x",
+     "w_yn + w_p",
+     "w_z2"
+    ],
+    "operation": "join",
+    "targets": [
+     "TRIG_STROBE"
+    ],
+    "name": "TRIG_STROBE_j5"
+   }
+  },
+  {
+   "command": "solid.sphere",
+   "params": {
+    "radius": "w_d/2",
+    "center": [
+     "w_x",
+     "w_yn + w_p",
+     "w_zt"
+    ],
+    "operation": "join",
+    "targets": [
+     "TRIG_STROBE"
+    ],
+    "name": "TRIG_STROBE_j6"
+   }
+  },
+  {
+   "command": "solid.sphere",
+   "params": {
+    "radius": "w_d/2",
+    "center": [
+     "j3_x - 0.5 mm",
+     "w_yn + w_p",
+     "w_zt"
+    ],
+    "operation": "join",
+    "targets": [
+     "TRIG_STROBE"
+    ],
+    "name": "TRIG_STROBE_j7"
+   }
+  },
+  {
+   "command": "solid.sphere",
+   "params": {
+    "radius": "w_d/2",
+    "center": [
+     "j3_x - 0.5 mm",
+     "j3_y",
+     "w_zt"
+    ],
+    "operation": "join",
+    "targets": [
+     "TRIG_STROBE"
+    ],
+    "name": "TRIG_STROBE_j8"
+   }
+  },
+  {
+   "command": "solid.cylinder",
+   "params": {
+    "radius": "w_d/2",
+    "height": "(z_mb) - (w_zb)",
+    "base": [
+     "pad_xx",
+     "pad_sy",
+     "w_zb"
+    ],
+    "axis": "Z",
+    "operation": "new",
+    "body_name": "TRIG_XVS",
+    "name": "TRIG_XVS_0"
+   }
+  },
+  {
+   "command": "solid.cylinder",
+   "params": {
+    "radius": "w_d/2",
+    "height": "(w_ym + 2*w_p) - (pad_sy)",
+    "base": [
+     "pad_xx",
+     "pad_sy",
+     "w_zb"
+    ],
+    "axis": "Y",
+    "operation": "join",
+    "targets": [
+     "TRIG_XVS"
+    ],
+    "name": "TRIG_XVS_1"
+   }
+  },
+  {
+   "command": "solid.cylinder",
+   "params": {
+    "radius": "w_d/2",
+    "height": "(w_x) - (pad_xx)",
+    "base": [
+     "pad_xx",
+     "w_ym + 2*w_p",
+     "w_zb"
+    ],
+    "axis": "X",
+    "operation": "join",
+    "targets": [
+     "TRIG_XVS"
+    ],
+    "name": "TRIG_XVS_2"
+   }
+  },
+  {
+   "command": "solid.cylinder",
+   "params": {
+    "radius": "w_d/2",
+    "height": "(w_z3) - (w_zb)",
+    "base": [
+     "w_x",
+     "w_ym + 2*w_p",
+     "w_zb"
+    ],
+    "axis": "Z",
+    "operation": "join",
+    "targets": [
+     "TRIG_XVS"
+    ],
+    "name": "TRIG_XVS_3"
+   }
+  },
+  {
+   "command": "solid.cylinder",
+   "params": {
+    "radius": "w_d/2",
+    "height": "(w_yn + 2*w_p) - (w_ym + 2*w_p)",
+    "base": [
+     "w_x",
+     "w_ym + 2*w_p",
+     "w_z3"
+    ],
+    "axis": "Y",
+    "operation": "join",
+    "targets": [
+     "TRIG_XVS"
+    ],
+    "name": "TRIG_XVS_4"
+   }
+  },
+  {
+   "command": "solid.cylinder",
+   "params": {
+    "radius": "w_d/2",
+    "height": "(w_zt) - (w_z3)",
+    "base": [
+     "w_x",
+     "w_yn + 2*w_p",
+     "w_z3"
+    ],
+    "axis": "Z",
+    "operation": "join",
+    "targets": [
+     "TRIG_XVS"
+    ],
+    "name": "TRIG_XVS_5"
+   }
+  },
+  {
+   "command": "solid.cylinder",
+   "params": {
+    "radius": "w_d/2",
+    "height": "(j3_x + 1.5 mm) - (w_x)",
+    "base": [
+     "w_x",
+     "w_yn + 2*w_p",
+     "w_zt"
+    ],
+    "axis": "X",
+    "operation": "join",
+    "targets": [
+     "TRIG_XVS"
+    ],
+    "name": "TRIG_XVS_6"
+   }
+  },
+  {
+   "command": "solid.cylinder",
+   "params": {
+    "radius": "w_d/2",
+    "height": "(w_yn + 2*w_p) - (j3_y)",
+    "base": [
+     "j3_x + 1.5 mm",
+     "j3_y",
+     "w_zt"
+    ],
+    "axis": "Y",
+    "operation": "join",
+    "targets": [
+     "TRIG_XVS"
+    ],
+    "name": "TRIG_XVS_7"
+   }
+  },
+  {
+   "command": "solid.sphere",
+   "params": {
+    "radius": "w_d/2",
+    "center": [
+     "pad_xx",
+     "pad_sy",
+     "w_zb"
+    ],
+    "operation": "join",
+    "targets": [
+     "TRIG_XVS"
+    ],
+    "name": "TRIG_XVS_j1"
+   }
+  },
+  {
+   "command": "solid.sphere",
+   "params": {
+    "radius": "w_d/2",
+    "center": [
+     "pad_xx",
+     "w_ym + 2*w_p",
+     "w_zb"
+    ],
+    "operation": "join",
+    "targets": [
+     "TRIG_XVS"
+    ],
+    "name": "TRIG_XVS_j2"
+   }
+  },
+  {
+   "command": "solid.sphere",
+   "params": {
+    "radius": "w_d/2",
+    "center": [
+     "w_x",
+     "w_ym + 2*w_p",
+     "w_zb"
+    ],
+    "operation": "join",
+    "targets": [
+     "TRIG_XVS"
+    ],
+    "name": "TRIG_XVS_j3"
+   }
+  },
+  {
+   "command": "solid.sphere",
+   "params": {
+    "radius": "w_d/2",
+    "center": [
+     "w_x",
+     "w_ym + 2*w_p",
+     "w_z3"
+    ],
+    "operation": "join",
+    "targets": [
+     "TRIG_XVS"
+    ],
+    "name": "TRIG_XVS_j4"
+   }
+  },
+  {
+   "command": "solid.sphere",
+   "params": {
+    "radius": "w_d/2",
+    "center": [
+     "w_x",
+     "w_yn + 2*w_p",
+     "w_z3"
+    ],
+    "operation": "join",
+    "targets": [
+     "TRIG_XVS"
+    ],
+    "name": "TRIG_XVS_j5"
+   }
+  },
+  {
+   "command": "solid.sphere",
+   "params": {
+    "radius": "w_d/2",
+    "center": [
+     "w_x",
+     "w_yn + 2*w_p",
+     "w_zt"
+    ],
+    "operation": "join",
+    "targets": [
+     "TRIG_XVS"
+    ],
+    "name": "TRIG_XVS_j6"
+   }
+  },
+  {
+   "command": "solid.sphere",
+   "params": {
+    "radius": "w_d/2",
+    "center": [
+     "j3_x + 1.5 mm",
+     "w_yn + 2*w_p",
+     "w_zt"
+    ],
+    "operation": "join",
+    "targets": [
+     "TRIG_XVS"
+    ],
+    "name": "TRIG_XVS_j7"
+   }
+  },
+  {
+   "command": "solid.sphere",
+   "params": {
+    "radius": "w_d/2",
+    "center": [
+     "j3_x + 1.5 mm",
+     "j3_y",
+     "w_zt"
+    ],
+    "operation": "join",
+    "targets": [
+     "TRIG_XVS"
+    ],
+    "name": "TRIG_XVS_j8"
    }
   },
   {
@@ -696,7 +1718,9 @@
    "params": {
     "bodies": [
      "FFC_stand-in",
-     "TRIG_pigtail_stand-in"
+     "TRIG_GND",
+     "TRIG_STROBE",
+     "TRIG_XVS"
     ],
     "component": "CableStandIns"
    }
@@ -704,14 +1728,14 @@
   {
    "command": "solid.cone",
    "params": {
-    "radius": 2.5,
-    "top_radius": 50.981,
+    "radius": "lens_r",
+    "top_radius": "lens_r + tfov*(60 mm - z_tip)",
     "base": [
-     -2.3,
-     1.7,
-     1.5
+     "lens_x",
+     "lens_y",
+     "z_tip"
     ],
-    "height": 58.5,
+    "height": "60 mm - z_tip",
     "operation": "new",
     "body_name": "CameraFoV_79.3deg",
     "name": "CameraFoV"
@@ -720,14 +1744,14 @@
   {
    "command": "solid.cone",
    "params": {
-    "radius": 1.38,
-    "top_radius": 57.46,
+    "radius": "dome_r",
+    "top_radius": "dome_r + 60 mm - z_led",
     "base": [
-     8.808,
-     4.676,
-     3.92
+     "lens_x + led_r*cos(15 deg)",
+     "lens_y + led_r*sin(15 deg)",
+     "z_led"
     ],
-    "height": 56.08,
+    "height": "60 mm - z_led",
     "operation": "new",
     "body_name": "LedBeam_90deg",
     "name": "LedBeam"
@@ -741,9 +1765,9 @@
     ],
     "axis": {
      "origin": [
-      -2.3,
-      1.7,
-      0
+      "lens_x",
+      "lens_y",
+      "0 mm"
      ],
      "dir": [
       0,

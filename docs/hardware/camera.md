@@ -27,8 +27,9 @@ redraw and not to scale.
 | Item | Value (drawing) |
 |---|---|
 | Module PCB | 25 ± 0.2 × 23.86 ± 0.2 mm, 1.6 mm thick |
-| Lens | Ø5 mm, tip 5.5 ± 0.2 mm above the module's front (lens) face; 6.5 × 6.5 mm holder |
-| Lens position | Centred on the 25 mm width, 15.8 mm from the FFC edge |
+| Lens | Ø5 mm, tip 5.5 ± 0.2 mm above the module's front (lens) face; 6.5 × 6.5 mm holder; EFL 2.85 mm |
+| View angle | 79.3°, the diagonal: the EFL and the 1280 × 800 array (3 µm pixels) give about 77° diagonal and 68° horizontal |
+| Lens position | Centred on the 25 mm width. Its distance from the FFC edge is not dimensioned (below) |
 | Mounting holes | 4 × Ø2.2 mm on a 21 × 12.5 mm rectangle, 6.25 mm each side of the lens centre line |
 | FFC connector | 15 pins at 1.0 mm, on the front (lens) face, at the FFC edge; 2.1 mm tall and 2.5 mm from the edge (the drawing can also be read as 2.5 mm tall and 2.1 mm deep) |
 | Supplies | DVDD, AVDD and DOVDD are listed as "NC": the module makes them from its 3.3 V input |
@@ -52,7 +53,10 @@ FFC pin table (drawing), which J4 copies one to one:
 
 - The module sits behind the board, on the bottom side, with its lens looking out through the Ø16 mm
   board cutout. The lens axis is the cutout centre, (129.7, 130.3) in board coordinates.
-- The FFC edge of the module faces north, 15.8 mm from the lens axis.
+- The FFC edge of the module faces north. The drawing does not dimension the lens's distance from
+  it. The bottom keep-out assumes 15.8 mm. The module's 3D model, scaled from the drawing and the
+  photo, puts it at 15.56 mm, which moves the module's far (south) edge about 0.25 mm past the keep-out;
+  the enclosure assembly finds no bottom-side part there. Measure it on the first module (check 7).
 - A bottom keep-out keeps the module outline free: 25 × 23.86 mm around the lens axis. The neighbours
   on the bottom side are the PoE module U2 to the west and the RJ45 J1 to the east. Both gaps are
   small, and the module's ±0.2 mm size tolerance shrinks each of them (`kicad_query distance`).
@@ -72,7 +76,7 @@ Distances are measured from the board's bottom face, toward the back of the prod
 - So the enclosure must place the module's front face 2.1–9.3 mm behind the bottom face. At 2.1 mm
   the lens tip stands 1.8 mm above the top face, inside the cutout.
 - **The enclosure sets the front face 4.0 mm behind the board** (user decision, 2026-12-01), inside
-  that range: the lens tip then sits 0.1 mm below the top face. A ring pressed into the lens cutout
+  that range: the lens tip then sits 0.1 mm below the top face. A ring snapped into the lens cutout
   holds an 850 nm band-pass filter just in front of the tip and shields the lens from the LED ring
   ([enclosure](../../hardware/enclosure/README.md#decisions)).
 - The lens cone for parts on the top side assumes the worst case, the tip 5.4 mm down. A part h mm
@@ -433,7 +437,8 @@ up whenever the firmware runs), and starts triggers only after an SCCB ACK
    efficiency at that load (SLVSDG1C p.1 efficiency curve). The board has no shunt position (no link in
    the camera supply, user decision 2026-11-11). Compare with the camera budget in
    [+3V3 loads](power.md#3v3-loads).
-7. **Mechanics.** Measure the module connector's real height (2.1 or 2.5 mm). Check the enclosure
-   puts the module's front face 2.1–9.3 mm behind the board, with the lens tip no more than 5.4 mm
-   below the top face. Measure J4's insertion depth and the cable's stiffener, and check the FFC loop
-   against the north edge and the enclosure.
+7. **Mechanics.** Measure the module connector's real height (2.1 or 2.5 mm) and the lens axis's
+   distance from the FFC edge (not dimensioned on the drawing). Check the enclosure puts the module's
+   front face 2.1–9.3 mm behind the board, with the lens tip no more than 5.4 mm below the top face.
+   Measure J4's insertion depth and the cable's stiffener, and check the FFC loop against the north
+   edge and the enclosure.

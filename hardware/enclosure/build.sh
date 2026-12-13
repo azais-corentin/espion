@@ -16,11 +16,13 @@ cp "$board_step" build/espion-cam-board.step
 echo "board STEP: $board_step"
 
 # Parts: build/espion-cam-enclosure.{sc,step} and one 3MF per part, laid on its print face.
+# Any --param NAME=EXPR given to this script goes here.
 solidcraft-cli run src/espion-cam-enclosure.json --script-relative --param-check strict \
   --save build/espion-cam-enclosure.sc --quiet "$@"
 
-# Assembly: board, OV9281 module, enclosure, filter, fasteners and cable stand-ins.
+# Assembly: board, OV9281 module, filter, fasteners and cable stand-ins, added to the enclosure
+# design, so they are placed by the enclosure's parameters (the --param values included).
 solidcraft-cli run src/espion-cam-assembly.json --script-relative --param-check strict \
-  --save build/espion-cam-assembly.sc --quiet
+  --in build/espion-cam-enclosure.sc --save build/espion-cam-assembly.sc --quiet
 
 ls -l build
