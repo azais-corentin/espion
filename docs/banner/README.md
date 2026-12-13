@@ -1,6 +1,6 @@
 # README banner
 
-The banner at the top of the repository's README is an animated SVG of espion-cam in a 17 s loop:
+The banner at the top of the repository's README is an animated SVG of espion-cam in a 25 s loop:
 
 1. The board's KiCad layers (every copper layer, the front silkscreen and the outline), laid on the board's plane, with every hole cut out.
 2. A ring opens from the lens and the assembled 3D board appears behind it. The reveal is measured on the 3D surfaces, so each part appears as the ring reaches its own footprint.
@@ -11,7 +11,7 @@ One fixed orthographic camera sees every state, so the board stays in the same p
 
 | File | What |
 |---|---|
-| `banner.svg` | The banner (committed). The layers are vector; the renders and depth/radius maps are embedded as AVIF `data:` images, the top-face mask as lossless WebP. The animation is CSS keyframes on masks, transforms and filters. |
+| `banner.svg` | The banner (committed). The layers are vector; the renders and depth maps are embedded as AVIF `data:` images, the radius and top-face masks as lossless WebP. The animation is CSS keyframes on masks, transforms and filters. |
 | `scene.py` | Blender scene, run headless. Imports the board's GLB (KiCad's model, with copper, mask and silkscreen) and the enclosure assembly's bodies (SolidCraft snapshot), sets materials, lights and the camera, and writes the stills to `build/stills/` with `view.json` (the board plane's projection and the data maps' scales). |
 | `compose.py` | Compositor (uv script). Outlines the text (Space Grotesk, SIL OFL 1.1), projects the layers onto the board plane (minified with svgo, `svgo.config.mjs`), and builds `banner.svg`. |
 | `build.sh` | The whole pipeline. Intermediates go to `build/` (gitignored). |
@@ -40,6 +40,6 @@ After a change to the board or the enclosure, from the dev shell:
 ## Checks
 
 - **Registration.** The layers are placed through the board plane's projection from `view.json`, so the copper sits on the 3D board's pads. After changing the camera, compare the layers and `board.png` mid-iris.
-- **Occlusion.** Step through the rear shell's slide (about 6 to 9 s): the RJ45 shows only through its opening, and the board's edges stay in front of the shell's rim until it closes.
+- **Occlusion.** Step through the rear shell's slide (about 9.5 to 14 s): the RJ45 shows only through its opening, and the board's edges stay in front of the shell's rim until it closes.
 - **GitHub.** The SVG must play inside `<img>`: no scripts, no external references, text as paths, images as `data:` URIs. Check it in Chromium and Firefox, in light and dark, at the README's column width (830 px).
 - **Size.** Keep `banner.svg` under 1 MB.

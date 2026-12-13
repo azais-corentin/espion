@@ -13,6 +13,7 @@ DIR holds stills/ from scene.py (with its view.json). Needs svgo and avifenc on 
 import argparse
 import base64
 import io
+import itertools
 import json
 import math
 import re
@@ -41,7 +42,7 @@ COPPER = {"B.Cu", "In2.Cu", "In1.Cu", "F.Cu"}
 POUR_SIMPLIFY_MM = 0.05  # Douglas-Peucker tolerance on copper zone pours (~0.28 logical px)
 TRACK_SIMPLIFY_MM = 0.02  # sub-pixel tolerance on copper tracks/pads (~0.11 logical px)
 GRID = 1.27  # mm, the dots of the canvas
-IRIS_CONTRAST = 60  # sharpness of the iris edge: the radius map's thresholding (CSS contrast)
+IRIS_CONTRAST = 2000  # sharpness of the iris edge: hard step at the iris radius (CSS contrast)
 GLOW = "#9be7ff"  # the iris ring
 DEPTH_GAIN = 40  # sharpness of the depth test's edge
 MAP_AVIF_Q = 85  # monochrome AVIF quality for smooth radius/depth data maps
@@ -556,20 +557,24 @@ def depth_test(s: Svg, cls: str, rest_to_start: tuple[float, float]) -> None:
     )
 
 
-def top_face(s: Svg) -> np.ndarray:
-    """Where the board's top face is in sight in board.png (logical size, 0..1): its pixels whose
-    radius map value is the radius of the board plane's own point."""
-    v = s.view
-    big = data_map(s.stills / "radius.png") * v["radius_max_m"] * 1000
-    alpha = np.asarray(Image.open(s.stills / "board.png").getchannel("A"), dtype=np.float32) / 255
-    h, w = big.shape
+def plane_radius(s: Svg, shape: tuple[int, int]) -> np.ndarray:
+    """Distance (mm) from the lens axis on the board's top plane, for every pixel of `shape`."""
+    h, w = shape
     k = w / s.W
     ys, xs = np.mgrid[0:h, 0:w].astype(np.float32)
-    a, b, c, d, e, f = v["kicad_to_px"]
+    a, b, c, d, e, f = s.view["kicad_to_px"]
     u, t = (xs + 0.5) / k - e, (ys + 0.5) / k - f
     det = a * d - b * c
     x, y = (d * u - c * t) / det, (a * t - b * u) / det
-    plane = np.hypot(x - s.art.lens[0], y - s.art.lens[1])
+    return np.hypot(x - s.art.lens[0], y - s.art.lens[1])
+
+
+def top_face(s: Svg) -> np.ndarray:
+    """Where the board's top face is in sight in board.png (logical size, 0..1): its pixels whose
+    radius map value is the radius of the board plane's own point."""
+    big = data_map(s.stills / "radius.png") * s.view["radius_max_m"] * 1000
+    alpha = s.alphas["board"].astype(np.float32) / 255
+    plane = plane_radius(s, big.shape)
     face = (np.abs(big - plane) < 0.35) & (alpha > 0.75) & (plane > s.art.lens_r + 0.3)
     return s.logical(face.astype(np.float32))
 
@@ -580,34 +585,73 @@ def iris_assemble(s: Svg) -> str:
     appears as the ring reaches its own position. Then the enclosure's halves slide in from
     outside the banner, the front shell from above and the rear shell from below, and its
     assembled render takes over at rest; then all of it in reverse."""
-    loop = 17.0
+    loop = 25.0
     rmax = s.view["radius_max_m"] * 1000
     closed, end, still = -3.0, 95.0, 24.0  # mm: nothing shown; everything; the reduced-motion picture
-    opening, closing = (1.2, 4.7), (14.5, 16.5)
+    opening, closing = (1.2, 8.2), (20.5, 24.5)
 
     def radius(t: float) -> float:
         # how open the iris is, 0..1, eased in and out
         u = max(0, min(1, (t - opening[0]) / (opening[1] - opening[0]), (closing[1] - t) / (closing[1] - closing[0])))
         return closed + (end - closed) * u * u * (3 - 2 * u)
 
-    times = sorted({0.0, loop, *opening, *closing, *(opening[0] + i * 0.25 for i in range(15)), *(closing[0] + i * 0.25 for i in range(9))})
+    # Render-resolution radius map with anti-aliased board edges filled from interior neighbours
+    # (so the sky never bleeds a small radius into silhouettes) and empty pixels set to the board
+    # plane's own radius (so holes clear cleanly as the iris crosses them). Mapped tightly to the
+    # board's radius span and stored lossless so the hard threshold lands right on the iris ring.
+    k_s = s.view["render_scale"]
+    rad = data_map(s.stills / "radius.png") * rmax
+    alpha = s.alphas["board"]
+    known = alpha == 255
+    d = np.where(known, rad, 0.0)
+    for _ in range(4):
+        n = box3(known.astype(np.float32))
+        grow = ~known & (n > 0)
+        d = np.where(grow, box3(d) / np.maximum(n, 1), d)
+        known |= grow
+    valid = known & (alpha > 0)
+    plane = plane_radius(s, rad.shape)
+    r_clean = np.where(valid, d, plane)
+    r_lo = math.floor(float(d[valid].min())) - 1.0
+    r_hi = math.ceil(float(d[valid].max())) + 8.0
+    span = r_hi - r_lo
+
+    def brightness(r: float) -> float:
+        re = max(r_lo - 1.0, min(r_hi - 2.0, r))
+        return 0.5 / (1 - (re - r_lo) / span)
 
     def threshold(r: float, outside: bool) -> str:
-        # brightness b then contrast C: the map's g = 1 - r/rmax turns white where g*b > 1/2
-        b = 0.5 / (1 - r / rmax)
-        return f"filter:brightness({b:.4f}) contrast({IRIS_CONTRAST})" + (" invert(1)" if outside else "")
+        # brightness b then contrast C: the map's g = 1 - (r - r_lo)/span turns white where g*b > 1/2
+        return f"filter:brightness({brightness(r):.4f}) contrast({IRIS_CONTRAST})" + (" invert(1)" if outside else "")
+
+    # Subdivide stops across the board's radius span so linear interpolation of brightness(r) stays
+    # locked to the ring's linear scale(r) to within 0.03 mm (~0.2 px) at every frame.
+    times = sorted({0.0, loop, *opening, *closing, *(opening[0] + i * 0.5 for i in range(15)), *(closing[0] + i * 0.5 for i in range(9))})
+    for _ in range(8):
+        added = []
+        for t0, t1 in itertools.pairwise(times):
+            r0, r1 = radius(t0), radius(t1)
+            if max(r0, r1) < r_lo or min(r0, r1) > r_hi - 6.0:
+                continue
+            tm = 0.5 * (t0 + t1)
+            r_lin = 0.5 * (r0 + r1)
+            b_lin = 0.5 * (brightness(r0) + brightness(r1))
+            r_mask = r_lo + span * (1 - 0.5 / b_lin)
+            if abs(r_mask - r_lin) > 0.03 or abs(radius(tm) - r_lin) > 0.08:
+                added.append(tm)
+        if not added:
+            break
+        times = sorted(set(times + added))
 
     def masked(cls: str, outside: bool) -> str:
         s.css += anim(cls, loop, [(t, threshold(radius(t), outside)) for t in times], default_ease="linear")
         return f'<use href="#rmap" class="{cls}" style="{threshold(still, outside)}"/>'
 
-    # the radius map inverted (bright on the axis, dark at radius_max), cropped to the board's box
-    k_s = s.view["render_scale"]
-    bx0, by0, bx1, by1 = bbox_of(s.alphas["board"] > 0, pad=8)
-    lx0, ly0 = max(0, math.floor(bx0 / k_s)), max(0, math.floor(by0 / k_s))
-    lx1, ly1 = min(s.W, math.ceil(bx1 / k_s)), min(s.H, math.ceil(by1 / k_s))
-    rmap = 1 - s.logical(data_map(s.stills / "radius.png"))
-    s.defs.append(f'<image id="rmap" x="{lx0}" y="{ly0}" width="{lx1 - lx0}" height="{ly1 - ly0}" href="{gray_avif_uri(rmap[ly0:ly1, lx0:lx1])}"/>')
+    bx0, by0, bx1, by1 = bbox_of(alpha > 0, pad=8)
+    rmap = np.clip(1 - (r_clean[by0:by1, bx0:bx1] - r_lo) / span, 0.0, 1.0)
+    s.defs.append(
+        f'<image id="rmap" x="{bx0 / k_s}" y="{by0 / k_s}" width="{(bx1 - bx0) / k_s}" height="{(by1 - by0) / k_s}" href="{webp_ll_uri(rmap)}"/>'
+    )
     s.mask("in", masked("ti", False))
     s.mask("out", masked("to", True))
     # the ring of light: a circle on the board's top face, drawn only where that face is in sight
@@ -638,11 +682,11 @@ def iris_assemble(s: Svg) -> str:
     # the board again over the rear shell, where it is nearer the camera
     depth_test(s, "rr", out_r)
     for cls, off in (("fr", out_f), ("rr", out_r)):
-        s.css += anim(cls, loop, [(0, at(*off)), (6, at(*off), ARRIVE), (9, at(*z)), (12.4, at(*z), LEAVE), (14.4, at(*off)), (loop, at(*off))])
+        s.css += anim(cls, loop, [(0, at(*off)), (9.5, at(*off), ARRIVE), (14.0, at(*z)), (17.4, at(*z), LEAVE), (20.4, at(*off)), (loop, at(*off))])
     # at rest, the assembled render itself: its enclosure is the halves' pixels, so only what the
     # layers cannot show changes (the funnel's shade on the board, the RJ45 in its opening, the
     # floor's shadow)
-    s.css += anim("cs", loop, [(t, f"opacity:{o}") for t, o in ((0, 0), (9, 0), (9.4, 1), (12, 1), (12.4, 0), (loop, 0))])
+    s.css += anim("cs", loop, [(t, f"opacity:{o}") for t, o in ((0, 0), (14.0, 0), (14.4, 1), (17.0, 1), (17.4, 0), (loop, 0))])
     # the board, the rear shell over it, then the board again where it is nearer the camera than the
     # shell (the depth test): each hides the other where it is in front
     return (
