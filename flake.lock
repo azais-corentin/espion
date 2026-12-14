@@ -6,11 +6,11 @@
         "rust-overlay": "rust-overlay"
       },
       "locked": {
-        "lastModified": 1797194754,
-        "narHash": "sha256-Q1+lwPAt12n4qM1dOyVuPa057KU6jqWi/hOAZHm02Nw=",
+        "lastModified": 1797203089,
+        "narHash": "sha256-l85LPj/agNPpeQq5uEG3ttv7/uMoDY8hpprYhF18lQc=",
         "owner": "azais-corentin",
         "repo": "ferrite",
-        "rev": "077e4dbffaac930cebc08657383be1479a7f4124",
+        "rev": "b69b9d46e71498eb8f8129722f505ada39a75e07",
         "type": "github"
       },
       "original": {
