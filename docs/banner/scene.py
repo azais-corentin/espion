@@ -3,8 +3,9 @@ snapshot), seen by one fixed orthographic camera.
 
 Run headless:  blender -b -P scene.py -- --glb BOARD.glb --snapshot ASM.json --layers DIR --out DIR [...]
 
-Writes board.png (the board alone, no floor), case.png (the board in its enclosure),
-front.png and rear.png (the enclosure's halves, each alone), radius.png (the
+Writes board.png (board with filter, no floor), case.png (the board in its enclosure),
+front.png and rear.png (the enclosure's halves), board_shaded.png and rear_shaded.png
+(with closed-case shadows), radius.png (the
 board's distance from the lens axis), board_depth.png and rear_depth.png (their view depth), plus
 view.json (what compose.py needs to place things on them).
 
@@ -44,8 +45,10 @@ INSIDE_BODIES = (
     "IRFilter_850nm_D8x1", "HeatSetInsert_M3_", "Body", "FFC_stand-in", "TRIG_", "ModulePCB", "MountPlating", "SmallPlating",
     "PadXVS", "PadSTROBE", "PadIL_PWM", "PadGPIO2", "Pad3V3", "PadGND", "Lens", "Latch", "Housing", "Contact", "Silk",
 )
-# The SVG's assembly drops these in with the front shell; the rest of the snapshot rises with the rear shell.
-FRONT_PIECE = ("FrontShell", "FilterRing", "IRFilter_850nm_D8x1", "HeatSetInsert_M3_")
+# The SVG's assembly drops these in with the front shell; the camera module rises with the rear shell.
+FRONT_PIECE = ("FrontShell", "HeatSetInsert_M3_")
+# The filter snaps into the PCB. The lens itself stays on the rear camera module.
+BOARD_PIECE = ("FilterRing", "IRFilter_850nm_D8x1")
 
 
 def args():
@@ -331,7 +334,8 @@ def build(a):
         scn.eevee.taa_render_samples = a.samples
         scn.eevee.use_raytracing = True
     front = [o for o in snap if matches(o.name, FRONT_PIECE)]
-    groups = {"board": board, "front": front, "rear": [o for o in snap if o not in front], "floor": [floor]}
+    optics = [o for o in snap if matches(o.name, BOARD_PIECE)]
+    groups = {"board": board + optics, "front": front, "rear": [o for o in snap if o not in front + optics], "floor": [floor]}
     return scn, cam, board_centre_mm, board_top, groups
 
 
@@ -428,13 +432,16 @@ def main():
     for o in assembly:
         o.hide_render = False
     render(scn, out / "case.png")
-    # Keep the assembled lighting on the front. Light the open rear tray directly
-    # so the lid and PCB don't cast their closed-case shadows into it as it rises.
-    for o in groups["board"] + groups["rear"]:
-        o.visible_camera = False
-    render(scn, out / "front.png")
-    for o in groups["board"] + groups["rear"]:
+    # Isolate each layer with the other two still casting their contact shadows.
+    # These passes follow the moving parts during the last few mm of closure.
+    for layer, name in (("front", "front"), ("board", "board_shaded"), ("rear", "rear_shaded")):
+        for group in ("board", "front", "rear"):
+            for o in groups[group]:
+                o.visible_camera = group == layer
+        render(scn, out / f"{name}.png")
+    for o in groups["board"] + assembly:
         o.visible_camera = True
+    # The open tray is directly lit.
     for o in groups["board"] + groups["front"]:
         o.hide_render = True
     render(scn, out / "rear.png")

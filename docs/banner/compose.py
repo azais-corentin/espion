@@ -33,7 +33,7 @@ WORDMARK = "espion"
 TAGLINE = "Multi-camera IR marker tracking"
 TITLE = "espion: multi-camera IR marker tracking. The espion-cam board as KiCad layers, as an assembled 3D board and in its enclosure."
 WORD = {"size": 116, "wght": 700, "x": 54, "y": 222, "fill": "#848d97"}
-TAG = {"size": 28, "wght": 500, "x": 59, "y": 273, "fill": "#768390"}
+TAG = {"size": 33, "wght": 550, "x": 59, "y": 273, "fill": "#657482"}
 
 CANVAS = "#001023"  # KiCad's board canvas
 # layer: opacity, bottom first, as pcbnew draws them
@@ -42,14 +42,14 @@ COPPER = {"B.Cu", "In2.Cu", "In1.Cu", "F.Cu"}
 POUR_SIMPLIFY_MM = 0.05  # Douglas-Peucker tolerance on copper zone pours (~0.28 logical px)
 TRACK_SIMPLIFY_MM = 0.02  # sub-pixel tolerance on copper tracks/pads (~0.11 logical px)
 GRID = 1.27  # mm, the dots of the canvas
-IRIS_CONTRAST = 2000  # sharpness of the iris edge: hard step at the iris radius (CSS contrast)
-GLOW = "#9be7ff"  # the iris ring
+IRIS_WIDTH = 1.0  # mm across the transition, about two to three displayed pixels
+GLOW = "#bcf6ff"  # the iris ring
 DEPTH_GAIN = 40  # sharpness of the depth test's edge
 MAP_AVIF_Q = 85  # monochrome AVIF quality for smooth radius/depth data maps
 
 EASE = "cubic-bezier(.45,0,.55,1)"  # in and out
-ARRIVE = "cubic-bezier(.16,.84,.44,1)"  # fast, then slowing down to rest
-LEAVE = "cubic-bezier(.56,0,.84,.16)"  # slow, then faster away
+ARRIVE = "cubic-bezier(.24,.62,.42,1)"  # fast, then slowing down to rest
+LEAVE = "cubic-bezier(.5,0,.68,.78)"  # ease away, slowing at the crop
 
 
 # ---- text ------------------------------------------------------------------------------------------
@@ -306,7 +306,7 @@ class Art:
         edge = files["Edge.Cuts"].read_text()
         # the lens cutout: the outline's largest circle
         x, y, r = max(((float(a), float(b), float(c)) for a, b, c in re.findall(r'<circle cx="([\d.]+)" cy="([\d.]+)" r="([\d.]+)"', edge)), key=lambda c: c[2])
-        self.lens, self.lens_r = (x, y), r
+        self.lens = (x, y)
         outline = f"{outline_path(edge)} M{x - r} {y}A{r} {r} 0 1 0 {x + r} {y}A{r} {r} 0 1 0 {x - r} {y}Z"
         canvas = f'<path d="{outline}" fill-rule="evenodd" fill="{CANVAS}" fill-opacity="0.94"/><path d="{outline}" fill-rule="evenodd" fill="url(#dots)"/>'
 
@@ -453,7 +453,7 @@ class Svg:
         self.defs = [art.defs]
         self.boxes = {}  # render: its box in logical px
         self.alphas = {}  # render: cleaned alpha at render resolution
-        for r in ("board", "front", "rear", "case"):
+        for r in ("board", "front", "rear", "case", "board_shaded", "rear_shaded"):
             self.avif_image(r)
         self.css = ""
 
@@ -461,7 +461,7 @@ class Svg:
         """A render as an <image> for <defs>, AVIF (with alpha) cropped to its non-transparent box."""
         png = self.stills / f"{name}.png"
         im = Image.open(png)
-        alpha, (x0, y0, x1, y1) = clean_alpha(png, strip_border_noise=name in ("front", "rear"))
+        alpha, (x0, y0, x1, y1) = clean_alpha(png, strip_border_noise=name.startswith(("front", "rear")))
         self.alphas[name] = alpha
         crop, out = png.with_suffix(".crop.png"), png.with_suffix(".avif")
         im.crop((x0, y0, x1, y1)).save(crop)
@@ -470,10 +470,6 @@ class Svg:
         box = self.boxes[name] = (x0 / k, y0 / k, x1 / k, y1 / k)
         data = base64.b64encode(out.read_bytes()).decode()
         self.defs.append(f'<image id="{name}" x="{box[0]}" y="{box[1]}" width="{box[2] - box[0]}" height="{box[3] - box[1]}" href="data:image/avif;base64,{data}"/>')
-
-    def logical(self, v: np.ndarray) -> np.ndarray:
-        """A render-resolution float map averaged down to the banner's logical size."""
-        return np.asarray(Image.fromarray(v, "F").resize((self.W, self.H), Image.Resampling.BOX))
 
     def mask(self, mid: str, content: str, box: tuple[float, float, float, float] | None = None) -> None:
         x, y, w, h = box if box else (0, 0, self.W, self.H)
@@ -569,30 +565,19 @@ def plane_radius(s: Svg, shape: tuple[int, int]) -> np.ndarray:
     return np.hypot(x - s.art.lens[0], y - s.art.lens[1])
 
 
-def top_face(s: Svg) -> np.ndarray:
-    """Where the board's top face is in sight in board.png (logical size, 0..1): its pixels whose
-    radius map value is the radius of the board plane's own point."""
-    big = data_map(s.stills / "radius.png") * s.view["radius_max_m"] * 1000
-    alpha = s.alphas["board"].astype(np.float32) / 255
-    plane = plane_radius(s, big.shape)
-    face = (np.abs(big - plane) < 0.35) & (alpha > 0.75) & (plane > s.art.lens_r + 0.3)
-    return s.logical(face.astype(np.float32))
-
-
 def iris_assemble(s: Svg) -> str:
     """The iris reveals the 3D board from the lens out, following the surfaces above the PCB
     and the projected board plane below its near edge. Then the enclosure's halves slide in from
     outside the banner, the front shell from above and the rear shell from below, and its
     assembled render takes over at rest; then all of it in reverse."""
-    loop = 20.0
+    loop = 14.0
     rmax = s.view["radius_max_m"] * 1000
-    still = 24.0  # mm, the reduced-motion picture
-    opening, closing = (0.5, 5.0), (16.0, 19.5)
+    opening, closing = (0.5, 2.8), (12.2, 13.7)
 
     # Render-resolution radius map with anti-aliased board edges filled from interior neighbours
     # (so the sky never bleeds a small radius into silhouettes) and empty pixels set to the board
     # plane's own radius (so holes clear cleanly as the iris crosses them). Mapped tightly to the
-    # board's radius span and stored lossless so the hard threshold lands right on the iris ring.
+    # board's radius span and stored losslessly to keep the highlight smooth.
     k_s = s.view["render_scale"]
     rad = data_map(s.stills / "radius.png") * rmax
     alpha = s.alphas["board"]
@@ -621,7 +606,7 @@ def iris_assemble(s: Svg) -> str:
     def radius(t: float) -> float:
         # how open the iris is, 0..1, eased in and out
         u = max(0, min(1, (t - opening[0]) / (opening[1] - opening[0]), (closing[1] - t) / (closing[1] - closing[0])))
-        return end * u * u * (3 - 2 * u)
+        return r_lo + (end - r_lo) * u * u * (3 - 2 * u)
 
     def brightness(r: float) -> float:
         re = max(r_lo - 1.0, min(r_hi - 2.0, r))
@@ -629,16 +614,17 @@ def iris_assemble(s: Svg) -> str:
 
     def threshold(r: float, outside: bool) -> str:
         # brightness b then contrast C: the map's g = 1 - (r - r_lo)/span turns white where g*b > 1/2
-        return f"filter:brightness({brightness(r):.4f}) contrast({IRIS_CONTRAST})" + (" invert(1)" if outside else "")
+        # Compensate for brightness so the feather stays the same width throughout.
+        b = brightness(r)
+        return f"filter:brightness({b:.4f}) contrast({span / (b * IRIS_WIDTH):.2f})" + (" invert(1)" if outside else "")
 
-    # Subdivide stops across the board's radius span so linear interpolation of brightness(r) stays
-    # locked to the ring's linear scale(r) to within 0.03 mm (~0.2 px) at every frame.
+    # Subdivide until linear interpolation of brightness tracks the target radius.
     times = [0.0, *np.linspace(*opening, 11), *np.linspace(*closing, 11), loop]
     for _ in range(8):
         added = []
         for t0, t1 in itertools.pairwise(times):
             r0, r1 = radius(t0), radius(t1)
-            if max(r0, r1) < r_lo or r0 == r1:
+            if r0 == r1:
                 continue
             tm = 0.5 * (t0 + t1)
             r_lin = 0.5 * (r0 + r1)
@@ -652,7 +638,7 @@ def iris_assemble(s: Svg) -> str:
 
     def masked(cls: str, outside: bool) -> str:
         s.css += anim(cls, loop, [(t, threshold(radius(t), outside)) for t in times], default_ease="linear")
-        return f'<use href="#rmap" class="{cls}" style="{threshold(still, outside)}"/>'
+        return f'<use href="#rmap" class="{cls}" style="{threshold(end, outside)}"/>'
 
     bx0, by0, bx1, by1 = bbox_of(alpha > 0, pad=8)
     rmap = np.clip(1 - (r_clean[by0:by1, bx0:bx1] - r_lo) / span, 0.0, 1.0)
@@ -661,22 +647,16 @@ def iris_assemble(s: Svg) -> str:
     )
     s.mask("in", masked("ti", False))
     s.mask("out", masked("to", True))
-    # the ring of light: a circle on the board's top face, drawn only where that face is in sight
-    # (not over the parts standing on it, not in the lens cutout, not past the board)
-    s.css += anim("ir", loop, [(t, f"transform:scale({fmt(max(radius(t), 0.01), 3)})") for t in times], default_ease="linear")
-    top = top_face(s)
-    tx0, ty0, tx1, ty1 = bbox_of(top > 0, pad=1)
-    s.defs.append(f'<image id="topmask" x="{tx0}" y="{ty0}" width="{tx1 - tx0}" height="{ty1 - ty0}" href="{webp_ll_uri(top[ty0:ty1, tx0:tx1])}"/>')
-    s.mask("top", '<use href="#topmask"/>')
-    s.defs.append('<filter id="soft" x="-10%" y="-10%" width="120%" height="120%"><feGaussianBlur stdDeviation="2"/></filter>')
-
-    def line(w, o):
-        return (
-            f'<g transform="{s.art.matrix}"><g transform="translate({lx} {ly})"><g class="ir" transform="scale({still})"><circle r="1" fill="none" stroke="{GLOW}" '
-            f'stroke-width="{w}" stroke-opacity="{o}" vector-effect="non-scaling-stroke"/></g></g></g>'
-        )
-
-    ring = f'<g mask="url(#top)"><g filter="url(#soft)">{line(5, 0.5)}</g>{line(1.2, 0.9)}</g>'
+    # Pick out the middle of the feather on the actual 3D surfaces, including raised parts.
+    # Both ends of the transfer curve are black, so the highlight disappears at rest.
+    curve = "".join(f'<feFunc{c} type="table" tableValues="0 0.85 1 0.85 0"/>' for c in "RGB")
+    s.defs.append(f'<filter id="band" color-interpolation-filters="sRGB"><feComponentTransfer>{curve}</feComponentTransfer></filter>')
+    s.mask("edge", '<g filter="url(#band)"><use href="#rmap" class="ti"/></g>')
+    s.defs.append('<mask id="silhouette" mask-type="alpha"><use href="#board"/></mask>')
+    ring = (
+        f'<g mask="url(#silhouette)"><rect class="sweep" width="{s.W}" height="{s.H}" '
+        f'fill="{GLOW}" mask="url(#edge)"/></g>'
+    )
 
     # each half starts just outside the banner, moving along the board's vertical
     ux, uy = s.view["up_px_per_mm"]
@@ -687,20 +667,48 @@ def iris_assemble(s: Svg) -> str:
     out_f, out_r, z = (ux * d_front, uy * d_front), (-ux * d_rear, -uy * d_rear), (0, 0)
     # the board again over the rear shell, where it is nearer the camera
     depth_test(s, "rr", out_r)
-    for cls, off in (("fr", out_f), ("rr", out_r)):
-        s.css += anim(cls, loop, [(0, at(*off)), (6.0, at(*off), ARRIVE), (10.0, at(*z)), (12.8, at(*z), LEAVE), (15.5, at(*off)), (loop, at(*off))])
-    # At rest blend in the closed-case lighting inside the funnel and Ethernet opening.
-    s.css += anim("cs", loop, [(t, f"opacity:{o}") for t, o in ((0, 0), (10.0, 0), (10.4, 1), (12.4, 1), (12.8, 0), (loop, 0))])
-    # the board, the rear shell over it, then the board again where it is nearer the camera than the
-    # shell (the depth test): each hides the other where it is in front
+    # Gaps are in mm along the board normal, positive towards the front.
+    # Pause with the module and ribbon visible. The tray leads the lid in and follows it out.
+    for cls, off, gap, enter, pause, seat, leave in (
+        ("rr", out_r, -36, 4.0, 5.05, 7.8, 10.95),
+        ("fr", out_f, 50, 4.15, 5.2, 8.0, 10.8),
+    ):
+        apart = at(ux * gap * n, uy * gap * n)
+        s.css += anim(cls, loop, [
+            (0, at(*off)), (enter, at(*off), ARRIVE), (pause, apart), (6.6, apart),
+            (seat, at(*z)), (leave, at(*z), LEAVE), (12.2, at(*off)), (loop, at(*off)),
+        ])
+
+    # Fade in the shadows in each part's own coordinates. Hand off to the still only
+    # in the last fraction of a pixel, while the shells are seating.
+    def fade(cls, start, full, release, gone):
+        stops = ((0, 0), (start, 0), (full, 1), (release, 1), (gone, 0), (loop, 0))
+        s.css += anim(cls, loop, [(t, f"opacity:{o}") for t, o in stops])
+
+    fade("trayShadow", 6.85, 7.8, 10.95, 11.6)
+    fade("lidShadow", 7.0, 8.0, 10.8, 11.5)
+    fade("cs", 7.94, 8.0, 10.8, 10.88)
+    # A single soft reflection crosses the filter while the finished camera is still.
+    fade("glint", 8.45, 8.95, 9.1, 9.65)
+    s.css += anim("shine", loop, [(0, at(-18, 0)), (8.45, at(-18, 0)), (9.65, at(18, 0)), (loop, at(18, 0))])
+    s.defs.append(
+        '<radialGradient id="reflection"><stop stop-color="white" stop-opacity=".32"/>'
+        '<stop offset="1" stop-color="white" stop-opacity="0"/></radialGradient>'
+        '<clipPath id="glass"><ellipse rx="17" ry="9"/></clipPath>'
+    )
+    a, b, c, d, x, y = s.view["kicad_to_px"]
+    cx, cy = a * lx + c * ly + x, b * lx + d * ly + y - n * 2
+    board = '<use href="#board"/><use class="lidShadow" opacity="0" href="#board_shaded"/>'
     return (
         '<g mask="url(#out)"><use href="#art"/></g>'
-        '<g mask="url(#in)"><use href="#board"/></g>'
-        f'<g class="rr" style="{at(*out_r)}"><use href="#rear"/></g>'
-        '<g mask="url(#in)"><g mask="url(#infront)"><use href="#board"/></g></g>'
+        f'<g mask="url(#in)">{board}</g>'
+        f'<g class="rr" style="{at(*out_r)}"><use href="#rear"/><use class="trayShadow" opacity="0" href="#rear_shaded"/></g>'
+        f'<g mask="url(#in)"><g mask="url(#infront)">{board}</g></g>'
         + ring
         + f'<g class="fr" style="{at(*out_f)}"><use href="#front"/></g>'
         '<g class="cs" opacity="0"><use href="#case"/></g>'
+        f'<g class="glint" opacity="0" transform="translate({cx:.2f} {cy:.2f})" clip-path="url(#glass)">'
+        '<g class="shine"><ellipse rx="7" ry="16" transform="rotate(30)" fill="url(#reflection)"/></g></g>'
     )
 
 
@@ -716,8 +724,13 @@ def main():
     s = Svg(stills, view, Art(a.layers, view))
     body = iris_assemble(s)
     glyphs = Glyphs(a.font)
-    text = glyphs.run(WORDMARK, **WORD) + glyphs.run(TAGLINE, **TAG)  # before svg_defs(): shaping it stores the glyphs
-    css = s.css + "@media (prefers-reduced-motion:reduce){*{animation:none!important}}"
+    # Shape both runs before svg_defs() collects the glyphs.
+    text = glyphs.run(WORDMARK, **WORD) + f'<g class="tag">{glyphs.run(TAGLINE, **TAG)}</g>'
+    css = (
+        s.css
+        + "@media (prefers-color-scheme:dark){.tag>g{fill:#a4b1bf}}"
+        + "@media (prefers-reduced-motion:reduce){*{animation:none!important}.sweep{display:none}}"
+    )
     a.out.write_text(
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {s.W} {s.H}" width="{s.W}" height="{s.H}" role="img" aria-labelledby="t">'
         f'<title id="t">{TITLE}</title><style>{css}</style><defs>{glyphs.svg_defs()}{"".join(s.defs)}</defs>{body}{text}</svg>\n'
