@@ -95,8 +95,8 @@
    "command": "parameters.add",
    "params": {
     "name": "cb_dep",
-    "expression": "3.5 mm",
-    "comment": "M3 counterbore depth in the back face (ClampHoles, ISO 4762 head + 0.5)"
+    "expression": "3.3 mm",
+    "comment": "M3 counterbore depth in the back face (ClampHoles, ISO 4762 head + head_gap 0.3)"
    }
   },
   {

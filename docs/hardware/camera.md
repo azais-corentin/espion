@@ -127,8 +127,9 @@ the J4 end, the opposite-face contacts face down, onto J4's lower contacts.
   the cable goes far enough into J4. A stiffener about 4 mm long, as on the cable in the vendor photo,
   would make the loop stick out past the board edge (`kicad_query` gives J4's position against the
   outline).
-- Not known: J4's insertion depth, the supplied cable's stiffener length and thickness, and its
-  minimum bend radius. The enclosure must allow for the loop.
+- J4's insertion depth is 3.8 mm (JUSHUO AFA07 drawing section A-A). Not known: the supplied
+  cable's stiffener length and thickness, and its minimum bend radius. The enclosure must allow
+  for the loop.
 
 ## CSI-2 link
 
@@ -440,5 +441,5 @@ up whenever the firmware runs), and starts triggers only after an SCCB ACK
 7. **Mechanics.** Measure the module connector's real height (2.1 or 2.5 mm) and the lens axis's
    distance from the FFC edge (not dimensioned on the drawing). Check the enclosure puts the module's
    front face 2.1–9.3 mm behind the board, with the lens tip no more than 5.4 mm below the top face.
-   Measure J4's insertion depth and the cable's stiffener, and check the FFC loop against the north
-   edge and the enclosure.
+   Verify J4's insertion depth and measure the cable's stiffener, and check the FFC loop against
+   the north edge and the enclosure.

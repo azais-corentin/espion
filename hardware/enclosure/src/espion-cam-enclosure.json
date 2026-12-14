@@ -228,7 +228,7 @@
    "command": "parameters.add",
    "params": {
     "name": "tri_minor",
-    "expression": "5.25 mm",
+    "expression": "5.225 mm",
     "comment": "minor diameter of the printed 1/4-20 (thread 'Custom 6.6x1.27x60': +0.25 on the major for PLA)"
    }
   },
@@ -276,16 +276,16 @@
    "command": "parameters.add",
    "params": {
     "name": "bump_d",
-    "expression": "1.0 mm",
-    "comment": "crush bump diameter"
+    "expression": "0.8 mm",
+    "comment": "crush bump diameter (2 nozzle widths)"
    }
   },
   {
    "command": "parameters.add",
    "params": {
     "name": "bump_r",
-    "expression": "2.9 mm",
-    "comment": "crush bumps from the hole axis, inside the board's r 3.8 copper keep-out"
+    "expression": "3.25 mm",
+    "comment": "crush bumps from the hole axis: 0.6 mm clear of the 4.5 mm insert OD, inside the r 3.8 keep-out"
    }
   },
   {
@@ -931,6 +931,7 @@
     "sketch": "SkRearHoles",
     "clearance": "M3",
     "head": "ISO 4762",
+    "head_gap": "0.3 mm",
     "bridge": "0.2 mm",
     "targets": [
      "RearShell"
@@ -1311,6 +1312,8 @@
     "depth": "tri_depth",
     "type": "drilled",
     "tip_angle": 90,
+    "thread": "Custom 6.6x1.27x60",
+    "modeled": true,
     "targets": [
      "RearShell"
     ],
@@ -1318,16 +1321,21 @@
    }
   },
   {
-   "command": "solid.thread",
+   "command": "solid.cone",
    "params": {
-    "face": [
-     0.325,
-     1.7,
-     -14.6
+    "base": [
+     "lens_x",
+     "lens_y",
+     "z_bo - 0.1 mm"
     ],
-    "designation": "Custom 6.6x1.27x60",
-    "modeled": true,
-    "name": "TripodThread"
+    "radius": "3.3 mm + 0.8 mm + 0.1 mm",
+    "top_radius": "tri_minor/2",
+    "height": "(3.3 mm + 0.8 mm + 0.1 mm) - tri_minor/2",
+    "operation": "cut",
+    "targets": [
+     "RearShell"
+    ],
+    "name": "TripodChamfer"
    }
   },
   {
@@ -1463,8 +1471,8 @@
    "command": "parameters.add",
    "params": {
     "name": "tg2_root",
-    "expression": "-17.5 mm",
-    "comment": "SW2 tongue root (Y), north, clear of the opening and the corner column"
+    "expression": "-18.8 mm",
+    "comment": "SW2 tongue root (Y), north: 10 mm lever like SW1, clears FrontOpening and Funnel up to top_h 11"
    }
   },
   {
@@ -1479,15 +1487,15 @@
    "command": "parameters.add",
    "params": {
     "name": "stem_gap",
-    "expression": "0.2 mm",
-    "comment": "stem to actuator gap at rest"
+    "expression": "0.4 mm",
+    "comment": "stem to actuator gap at rest: clears +pcb_tol, switch height tolerance and solder fillet"
    }
   },
   {
    "command": "parameters.add",
    "params": {
     "name": "txt_h",
-    "expression": "2.5 mm",
+    "expression": "3.0 mm",
     "comment": "label height"
    }
   },
@@ -1686,8 +1694,8 @@
    "params": {
     "text": "RST",
     "at": [
-     "sw1_x",
-     "sw_y + tg_w/2 + tg_slot + 1.2 mm"
+     "tg1_root + 5.5 mm",
+     "sw_y - txt_h/2"
     ],
     "height": "txt_h",
     "align": "center"
@@ -1698,7 +1706,7 @@
    "params": {
     "text": "BOOT",
     "at": [
-     "sw2_x - tg_w/2 - tg_slot - 1.2 mm",
+     "sw2_x - tg_w/2 - tg_slot - txt_h/2 - 0.8 mm",
      "sw_y + 2.5 mm"
     ],
     "height": "txt_h",
@@ -1790,17 +1798,9 @@
   {
    "command": "parameters.add",
    "params": {
-    "name": "rec_top",
-    "expression": "4.86 mm",
-    "comment": "J2 shell top (board STEP)"
-   }
-  },
-  {
-   "command": "parameters.add",
-   "params": {
     "name": "usb_clr",
-    "expression": "0.1 mm",
-    "comment": "clearance round the J2 shell in the opening"
+    "expression": "0.3 mm",
+    "comment": "clearance round the J2 shell in the opening: clears +-pcb_tol and M3 hole play"
    }
   },
   {
@@ -1960,6 +1960,166 @@
    }
   },
   {
+   "command": "parameters.add",
+   "params": {
+    "name": "svent_z0",
+    "expression": "3.5 mm",
+    "comment": "side vent slot bottom Z"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "svent_z1",
+    "expression": "min(10.0 mm, z_fi - 1.5 mm)",
+    "comment": "side vent slot top Z"
+   }
+  },
+  {
+   "command": "sketch.create",
+   "params": {
+    "plane": "YZ",
+    "offset": "-(xo + 0.5 mm)",
+    "name": "SkSideVentW"
+   }
+  },
+  {
+   "command": "sketch.line",
+   "params": {
+    "points": [
+     [
+      "-18 mm",
+      "svent_z0"
+     ],
+     [
+      "-18 mm + vent_w/2",
+      "svent_z0 + vent_w/2"
+     ],
+     [
+      "-18 mm + vent_w/2",
+      "svent_z1 - vent_w/2"
+     ],
+     [
+      "-18 mm",
+      "svent_z1"
+     ],
+     [
+      "-18 mm - vent_w/2",
+      "svent_z1 - vent_w/2"
+     ],
+     [
+      "-18 mm - vent_w/2",
+      "svent_z0 + vent_w/2"
+     ]
+    ],
+    "closed": true
+   }
+  },
+  {
+   "command": "sketch.finish",
+   "params": {}
+  },
+  {
+   "command": "solid.extrude",
+   "params": {
+    "sketch": "SkSideVentW",
+    "distance": "wall + 1 mm",
+    "operation": "cut",
+    "targets": [
+     "FrontShell"
+    ],
+    "name": "SideVentW"
+   }
+  },
+  {
+   "command": "solid.pattern.rectangular",
+   "params": {
+    "features": [
+     "SideVentW"
+    ],
+    "dir1": [
+     0,
+     1,
+     0
+    ],
+    "count1": 6,
+    "spacing1": "vent_p",
+    "name": "SideVentsW"
+   }
+  },
+  {
+   "command": "sketch.create",
+   "params": {
+    "plane": "YZ",
+    "offset": "xi - 0.5 mm",
+    "name": "SkSideVentE"
+   }
+  },
+  {
+   "command": "sketch.line",
+   "params": {
+    "points": [
+     [
+      "-18 mm",
+      "svent_z0"
+     ],
+     [
+      "-18 mm + vent_w/2",
+      "svent_z0 + vent_w/2"
+     ],
+     [
+      "-18 mm + vent_w/2",
+      "svent_z1 - vent_w/2"
+     ],
+     [
+      "-18 mm",
+      "svent_z1"
+     ],
+     [
+      "-18 mm - vent_w/2",
+      "svent_z1 - vent_w/2"
+     ],
+     [
+      "-18 mm - vent_w/2",
+      "svent_z0 + vent_w/2"
+     ]
+    ],
+    "closed": true
+   }
+  },
+  {
+   "command": "sketch.finish",
+   "params": {}
+  },
+  {
+   "command": "solid.extrude",
+   "params": {
+    "sketch": "SkSideVentE",
+    "distance": "wall + 1 mm",
+    "operation": "cut",
+    "targets": [
+     "FrontShell"
+    ],
+    "name": "SideVentE"
+   }
+  },
+  {
+   "command": "solid.pattern.rectangular",
+   "params": {
+    "features": [
+     "SideVentE"
+    ],
+    "dir1": [
+     0,
+     1,
+     0
+    ],
+    "count1": 6,
+    "spacing1": "vent_p",
+    "name": "SideVentsE"
+   }
+  },
+  {
    "command": "solid.box",
    "params": {
     "corner": [
@@ -1996,6 +2156,50 @@
    }
   },
   {
+   "command": "sketch.create",
+   "params": {
+    "plane": "XZ",
+    "offset": "rj_y0",
+    "name": "SkRj45Relief"
+   }
+  },
+  {
+   "command": "sketch.line",
+   "params": {
+    "points": [
+     [
+      "xo - 1.4 mm",
+      "0.1 mm"
+     ],
+     [
+      "xo + 0.2 mm",
+      "0.1 mm"
+     ],
+     [
+      "xo + 0.2 mm",
+      "-1.5 mm"
+     ]
+    ],
+    "closed": true
+   }
+  },
+  {
+   "command": "sketch.finish",
+   "params": {}
+  },
+  {
+   "command": "solid.extrude",
+   "params": {
+    "sketch": "SkRj45Relief",
+    "distance": "rj_y1 - rj_y0",
+    "operation": "cut",
+    "targets": [
+     "FrontShell"
+    ],
+    "name": "Rj45LatchRelief"
+   }
+  },
+  {
    "command": "solid.box",
    "params": {
     "corner": [
@@ -2017,13 +2221,13 @@
    "command": "solid.box",
    "params": {
     "corner": [
-     "-xi",
+     "-(xi - lip_clr)",
      "n_in",
      "-lip_h - 0.1 mm"
     ],
-    "length": "2*xi",
+    "length": "2*(xi - lip_clr)",
     "width": "wall",
-    "height": "lip_h + 0.1 mm",
+    "height": "lip_h + 0.1 mm - 0.4 mm",
     "operation": "join",
     "targets": [
      "RearShell"
@@ -2032,16 +2236,24 @@
    }
   },
   {
+   "command": "parameters.add",
+   "params": {
+    "name": "ffc_bot",
+    "expression": "min(-module_gap + 0.5 mm, -lip_h - 1.3 mm)",
+    "comment": "FFC pocket floor on the rear shell: below the module FFC exit and lowest TRIG wire"
+   }
+  },
+  {
    "command": "solid.box",
    "params": {
     "corner": [
      "lens_x - notch_hw",
      "n_in - 0.1 mm",
-     "-lip_h"
+     "ffc_bot"
     ],
     "length": "2*notch_hw",
     "width": "ffc_wall - n_in + 0.1 mm",
-    "height": "pcb_t + lip_h + 1.6 mm",
+    "height": "pcb_t + 1.6 mm - ffc_bot",
     "operation": "cut",
     "targets": [
      "FrontShell",
@@ -2054,12 +2266,12 @@
    "command": "solid.box",
    "params": {
     "corner": [
-     "c31_x - 0.8 mm",
+     "c31_x - 1.0 mm",
      "n_in - 0.1 mm",
      "pcb_t - 0.1 mm"
     ],
-    "length": "1.6 mm",
-    "width": "c31_y + 0.8 mm - n_in + 0.1 mm",
+    "length": "2.0 mm",
+    "width": "c31_y + 1.0 mm - n_in + 0.1 mm",
     "height": "1.0 mm",
     "operation": "cut",
     "targets": [
@@ -2084,24 +2296,6 @@
      "FrontShell"
     ],
     "name": "TrigPocket"
-   }
-  },
-  {
-   "command": "solid.box",
-   "params": {
-    "corner": [
-     "lens_x + notch_hw - 1 mm",
-     "n_in - 0.1 mm",
-     "-lip_h - 1.3 mm"
-    ],
-    "length": "1 mm",
-    "width": "ffc_wall - n_in + 0.1 mm",
-    "height": "1.4 mm",
-    "operation": "cut",
-    "targets": [
-     "RearShell"
-    ],
-    "name": "TrigLane"
    }
   },
   {
@@ -2203,11 +2397,11 @@
    "params": {
     "corner": [
      "-(xo + 1 mm)",
-     "ffc_wall",
+     "ffc_wall - lip_clr",
      "-lip_h - 0.2 mm"
     ],
     "length": "2*xo + 2 mm",
-    "width": "usb_face + 1 mm - ffc_wall",
+    "width": "usb_face + 1 mm - (ffc_wall - lip_clr)",
     "height": "z_seam + lip_h + 0.2 mm",
     "operation": "cut",
     "targets": [
@@ -2345,30 +2539,12 @@
    "params": {
     "corner": [
      "usb_x - rec_w/2 - usb_clr",
-     "ffc_wall",
-     "pcb_t - 0.1 mm"
-    ],
-    "length": "rec_w + 2*usb_clr",
-    "width": "usb_face - ffc_wall",
-    "height": "usb_z - pcb_t + 0.1 mm",
-    "operation": "join",
-    "targets": [
-     "RearShell"
-    ],
-    "name": "UsbCusps"
-   }
-  },
-  {
-   "command": "solid.box",
-   "params": {
-    "corner": [
-     "usb_x - rec_w/2 - usb_clr",
      "n_in - 0.1 mm",
-     "pcb_t - 0.1 mm"
+     "z_seam - 0.1 mm"
     ],
     "length": "rec_w + 2*usb_clr",
     "width": "usb_face + 0.2 mm - n_in",
-    "height": "usb_z - pcb_t + 0.1 mm",
+    "height": "usb_z - z_seam + 0.1 mm",
     "operation": "cut",
     "targets": [
      "FrontShell"
@@ -2550,8 +2726,8 @@
    "command": "parameters.add",
    "params": {
     "name": "filter_gap",
-    "expression": "0.6 mm",
-    "comment": "filter underside above the lens tip: lens tip (+-0.2), board (+-0.16) and print tolerance"
+    "expression": "0.8 mm",
+    "comment": "filter underside above the lens tip: clears lens tip (+-0.2), board (+-0.16), cutout and print tolerance"
    }
   },
   {
@@ -2566,24 +2742,16 @@
    "command": "parameters.add",
    "params": {
     "name": "pocket_d",
-    "expression": "8.15 mm",
-    "comment": "filter pocket (crush ribs hold the filter)"
+    "expression": "8.4 mm",
+    "comment": "filter pocket (0.2 mm radial clearance; crush ribs hold the filter)"
    }
   },
   {
    "command": "parameters.add",
    "params": {
     "name": "pocket_h",
-    "expression": "1.2 mm",
-    "comment": "filter pocket depth"
-   }
-  },
-  {
-   "command": "parameters.add",
-   "params": {
-    "name": "ledge_r",
-    "expression": "3.2 mm",
-    "comment": "bottom of the 45 deg filter seat: clears the lens barrel"
+    "expression": "1.0 mm",
+    "comment": "filter pocket depth (matches filter_t; RingViewCone flares above)"
    }
   },
   {
@@ -2598,8 +2766,8 @@
    "command": "parameters.add",
    "params": {
     "name": "skirt_r",
-    "expression": "7.4 mm",
-    "comment": "ring skirt and fingers below the shoulder: 0.4 mm inside the cutout"
+    "expression": "7.7 mm",
+    "comment": "ring skirt and fingers below the shoulder: clears cutout and keeps finger roots outside FoV at module_gap 6"
    }
   },
   {
@@ -2613,25 +2781,9 @@
   {
    "command": "parameters.add",
    "params": {
-    "name": "ring_bot",
-    "expression": "z_blk + 0.1 mm",
-    "comment": "inner body underside at uc_r; it rises at 45 deg, 0.5 mm over the lens-holder corners"
-   }
-  },
-  {
-   "command": "parameters.add",
-   "params": {
-    "name": "uc_r",
-    "expression": "5.0 mm",
-    "comment": "bore under the inner body: clears the lens-holder corners (r 4.6)"
-   }
-  },
-  {
-   "command": "parameters.add",
-   "params": {
     "name": "ring_top",
-    "expression": "max(z_led + 0.3 mm, z_seat + pocket_h)",
-    "comment": "flare shield top, above the LED domes"
+    "expression": "max(z_led + 0.5 mm, z_seat + pocket_h)",
+    "comment": "flare shield top: above max-height (2.55 mm) LED domes, clear of FoV at module_gap 6"
    }
   },
   {
@@ -2654,8 +2806,8 @@
    "command": "parameters.add",
    "params": {
     "name": "rib_t",
-    "expression": "0.6 mm",
-    "comment": "crush rib width"
+    "expression": "0.8 mm",
+    "comment": "crush rib width (2 nozzle widths)"
    }
   },
   {
@@ -2670,32 +2822,32 @@
    "command": "parameters.add",
    "params": {
     "name": "fin_w",
-    "expression": "3.6 mm",
-    "comment": "snap finger width"
+    "expression": "2.8 mm",
+    "comment": "snap finger width (outer corners r 7.83 inside a tight cutout)"
    }
   },
   {
    "command": "parameters.add",
    "params": {
     "name": "fin_slot",
-    "expression": "0.5 mm",
-    "comment": "slots round each finger"
+    "expression": "0.6 mm",
+    "comment": "slots round each finger: clears full inward deflection"
    }
   },
   {
    "command": "parameters.add",
    "params": {
     "name": "hk_r",
-    "expression": "cut_r + 0.3 mm",
-    "comment": "snap hook outer radius: catches under the cutout's bottom edge"
+    "expression": "cut_r + 0.25 mm",
+    "comment": "snap hook outer radius: catches under the cutout's bottom edge with low Z-layer strain"
    }
   },
   {
    "command": "parameters.add",
    "params": {
     "name": "hk_play",
-    "expression": "0.4 mm",
-    "comment": "hook top below the board's bottom face: board thickness and cutout tolerance"
+    "expression": "0.3 mm",
+    "comment": "hook outer tip below the board's bottom face; wedge ramp above preloads the shoulder"
    }
   },
   {
@@ -2703,7 +2855,7 @@
    "params": {
     "name": "hk_land",
     "expression": "0.2 mm",
-    "comment": "straight part of the hook below its catch face"
+    "comment": "straight part of the hook below its wedge face"
    }
   },
   {
@@ -2711,7 +2863,7 @@
    "params": {
     "name": "z_hk",
     "expression": "-hk_play",
-    "comment": "hook catch face"
+    "comment": "hook outer tip top"
    }
   },
   {
@@ -2725,8 +2877,32 @@
   {
    "command": "parameters.add",
    "params": {
+    "name": "ring_bot",
+    "expression": "max(z_ft + 0.1 mm, z_blk + 0.3 mm)",
+    "comment": "inner body underside at uc_r; rises at 45 deg to the flat filter seat at z_seat"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "uc_r",
+    "expression": "5.0 mm",
+    "comment": "bore under the inner body: clears the lens-holder corners (r 4.6)"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "ledge_r",
+    "expression": "uc_r - (z_seat - ring_bot)",
+    "comment": "inner radius of the flat filter seat at z_seat (exact 45 deg bore from uc_r at ring_bot; clears FoV)"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
     "name": "z_fr",
-    "expression": "ring_top - 0.4 mm",
+    "expression": "ring_top - 0.5 mm",
     "comment": "finger root"
    }
   },
@@ -2807,30 +2983,12 @@
      "lens_y",
      "ring_bot"
     ],
-    "height": "uc_r - ledge_r",
+    "height": "z_seat - ring_bot + 0.05 mm",
     "operation": "cut",
     "targets": [
      "FilterRing"
     ],
     "name": "RingUnderside"
-   }
-  },
-  {
-   "command": "solid.cone",
-   "params": {
-    "radius": "ledge_r",
-    "top_radius": "filter_d/2",
-    "base": [
-     "lens_x",
-     "lens_y",
-     "z_seat - (filter_d/2 - ledge_r)"
-    ],
-    "height": "filter_d/2 - ledge_r",
-    "operation": "cut",
-    "targets": [
-     "FilterRing"
-    ],
-    "name": "FilterSeat"
    }
   },
   {
@@ -2842,7 +3000,7 @@
      "lens_y",
      "z_seat"
     ],
-    "height": "pocket_h",
+    "height": "pocket_h + 0.1 mm",
     "operation": "cut",
     "targets": [
      "FilterRing"
@@ -2854,13 +3012,13 @@
    "command": "solid.box",
    "params": {
     "corner": [
-     "lens_x + filter_d/2 - 0.03 mm",
+     "lens_x + filter_d/2 - 0.1 mm",
      "lens_y - rib_t/2",
-     "z_seat - 0.1 mm"
+     "z_seat - 0.05 mm"
     ],
-    "length": "pocket_d/2 - filter_d/2 + 0.03 mm + 0.1 mm",
+    "length": "pocket_d/2 - filter_d/2 + 0.1 mm + 0.1 mm",
     "width": "rib_t",
-    "height": "pocket_h + 0.1 mm",
+    "height": "filter_t - 0.2 mm + 0.05 mm",
     "operation": "join",
     "targets": [
      "FilterRing"
@@ -2953,10 +3111,18 @@
      ],
      [
       "skirt_r",
-      "z_hk"
+      "0.3 mm"
      ],
      [
       "skirt_r",
+      "z_fr - 0.4 mm"
+     ],
+     [
+      "skirt_r + 0.4 mm",
+      "z_fr"
+     ],
+     [
+      "skirt_r + 0.4 mm",
       "z_fr + 0.1 mm"
      ],
      [
@@ -3054,14 +3220,14 @@
   {
    "command": "solid.cone",
    "params": {
-    "radius": "lens_r + tfov*filter_gap + fov_m",
+    "radius": "max(pocket_d/2, lens_r + tfov*(filter_gap + filter_t) + fov_m)",
     "top_radius": "lens_r + tfov*(ring_top + 0.1 mm - z_tip) + fov_m",
     "base": [
      "lens_x",
      "lens_y",
-     "z_seat"
+     "z_seat + filter_t"
     ],
-    "height": "ring_top + 0.1 mm - z_seat",
+    "height": "ring_top + 0.1 mm - (z_seat + filter_t)",
     "operation": "cut",
     "targets": [
      "FilterRing"
