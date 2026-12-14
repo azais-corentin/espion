@@ -580,20 +580,14 @@ def top_face(s: Svg) -> np.ndarray:
 
 
 def iris_assemble(s: Svg) -> str:
-    """The 3D board grows out of the lens through the layers: everything nearer the lens axis than
-    a growing radius, measured on the 3D surfaces themselves (scene.py's radius.png), so each part
-    appears as the ring reaches its own position. Then the enclosure's halves slide in from
+    """The iris reveals the 3D board from the lens out, following the surfaces above the PCB
+    and the projected board plane below its near edge. Then the enclosure's halves slide in from
     outside the banner, the front shell from above and the rear shell from below, and its
     assembled render takes over at rest; then all of it in reverse."""
-    loop = 25.0
+    loop = 20.0
     rmax = s.view["radius_max_m"] * 1000
-    closed, end, still = -3.0, 95.0, 24.0  # mm: nothing shown; everything; the reduced-motion picture
-    opening, closing = (1.2, 8.2), (20.5, 24.5)
-
-    def radius(t: float) -> float:
-        # how open the iris is, 0..1, eased in and out
-        u = max(0, min(1, (t - opening[0]) / (opening[1] - opening[0]), (closing[1] - t) / (closing[1] - closing[0])))
-        return closed + (end - closed) * u * u * (3 - 2 * u)
+    still = 24.0  # mm, the reduced-motion picture
+    opening, closing = (0.5, 5.0), (16.0, 19.5)
 
     # Render-resolution radius map with anti-aliased board edges filled from interior neighbours
     # (so the sky never bleeds a small radius into silhouettes) and empty pixels set to the board
@@ -611,10 +605,23 @@ def iris_assemble(s: Svg) -> str:
         known |= grow
     valid = known & (alpha > 0)
     plane = plane_radius(s, rad.shape)
+    # On the near side the underside projects below its footprint. Sweep down
+    # from the PCB edge with the plane's radius, or the RJ45 appears in midair.
+    # Raised components still use their own (larger) surface radius.
+    lx, ly = s.art.lens
+    yx, yy, y0 = s.view["kicad_to_px"][1::2]
+    lens_row = round((yx * lx + yy * ly + y0) * k_s)
+    d[lens_row:] = np.maximum(d[lens_row:], plane[lens_row:])
     r_clean = np.where(valid, d, plane)
     r_lo = math.floor(float(d[valid].min())) - 1.0
-    r_hi = math.ceil(float(d[valid].max())) + 8.0
+    end = math.ceil(float(d[valid].max())) + 2.0  # clear even the furthest edge
+    r_hi = end + 6.0
     span = r_hi - r_lo
+
+    def radius(t: float) -> float:
+        # how open the iris is, 0..1, eased in and out
+        u = max(0, min(1, (t - opening[0]) / (opening[1] - opening[0]), (closing[1] - t) / (closing[1] - closing[0])))
+        return end * u * u * (3 - 2 * u)
 
     def brightness(r: float) -> float:
         re = max(r_lo - 1.0, min(r_hi - 2.0, r))
@@ -626,12 +633,12 @@ def iris_assemble(s: Svg) -> str:
 
     # Subdivide stops across the board's radius span so linear interpolation of brightness(r) stays
     # locked to the ring's linear scale(r) to within 0.03 mm (~0.2 px) at every frame.
-    times = sorted({0.0, loop, *opening, *closing, *(opening[0] + i * 0.5 for i in range(15)), *(closing[0] + i * 0.5 for i in range(9))})
+    times = [0.0, *np.linspace(*opening, 11), *np.linspace(*closing, 11), loop]
     for _ in range(8):
         added = []
         for t0, t1 in itertools.pairwise(times):
             r0, r1 = radius(t0), radius(t1)
-            if max(r0, r1) < r_lo or min(r0, r1) > r_hi - 6.0:
+            if max(r0, r1) < r_lo or r0 == r1:
                 continue
             tm = 0.5 * (t0 + t1)
             r_lin = 0.5 * (r0 + r1)
@@ -656,7 +663,6 @@ def iris_assemble(s: Svg) -> str:
     s.mask("out", masked("to", True))
     # the ring of light: a circle on the board's top face, drawn only where that face is in sight
     # (not over the parts standing on it, not in the lens cutout, not past the board)
-    lx, ly = s.art.lens
     s.css += anim("ir", loop, [(t, f"transform:scale({fmt(max(radius(t), 0.01), 3)})") for t in times], default_ease="linear")
     top = top_face(s)
     tx0, ty0, tx1, ty1 = bbox_of(top > 0, pad=1)
@@ -682,11 +688,9 @@ def iris_assemble(s: Svg) -> str:
     # the board again over the rear shell, where it is nearer the camera
     depth_test(s, "rr", out_r)
     for cls, off in (("fr", out_f), ("rr", out_r)):
-        s.css += anim(cls, loop, [(0, at(*off)), (9.5, at(*off), ARRIVE), (14.0, at(*z)), (17.4, at(*z), LEAVE), (20.4, at(*off)), (loop, at(*off))])
-    # at rest, the assembled render itself: its enclosure is the halves' pixels, so only what the
-    # layers cannot show changes (the funnel's shade on the board, the RJ45 in its opening, the
-    # floor's shadow)
-    s.css += anim("cs", loop, [(t, f"opacity:{o}") for t, o in ((0, 0), (14.0, 0), (14.4, 1), (17.0, 1), (17.4, 0), (loop, 0))])
+        s.css += anim(cls, loop, [(0, at(*off)), (6.0, at(*off), ARRIVE), (10.0, at(*z)), (12.8, at(*z), LEAVE), (15.5, at(*off)), (loop, at(*off))])
+    # At rest blend in the closed-case lighting inside the funnel and Ethernet opening.
+    s.css += anim("cs", loop, [(t, f"opacity:{o}") for t, o in ((0, 0), (10.0, 0), (10.4, 1), (12.4, 1), (12.8, 0), (loop, 0))])
     # the board, the rear shell over it, then the board again where it is nearer the camera than the
     # shell (the depth test): each hides the other where it is in front
     return (

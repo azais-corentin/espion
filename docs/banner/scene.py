@@ -3,8 +3,8 @@ snapshot), seen by one fixed orthographic camera.
 
 Run headless:  blender -b -P scene.py -- --glb BOARD.glb --snapshot ASM.json --layers DIR --out DIR [...]
 
-Writes board.png (the board alone, no floor), case.png (the board in its enclosure, on the floor),
-front.png and rear.png (the enclosure's halves, each alone but lit as in case.png), radius.png (the
+Writes board.png (the board alone, no floor), case.png (the board in its enclosure),
+front.png and rear.png (the enclosure's halves, each alone), radius.png (the
 board's distance from the lens axis), board_depth.png and rear_depth.png (their view depth), plus
 view.json (what compose.py needs to place things on them).
 
@@ -31,8 +31,8 @@ WIDTH, HEIGHT = 1280, 400  # logical banner size; rendered at RENDER_SCALE times
 RENDER_SCALE = 2
 CAM_AZIMUTH = -50.0  # degrees, from +x towards +y, of the direction from the target to the camera
 CAM_ELEVATION = 34.0  # degrees above the horizon
-PX_PER_MM = 6.6  # logical pixels per millimetre
-BOARD_AT = (870.0, 210.0)  # logical pixel of the board centre (top face)
+PX_PER_MM = 4.65  # logical pixels per millimetre
+BOARD_AT = (870.0, 186.5)  # logical pixel of the board centre (top face)
 RADIUS_MAX = 0.110  # metres: radius.png's full scale
 
 SHIELDED = ("RJ45_",)  # board models with a metal shield, finished in build()
@@ -317,11 +317,9 @@ def build(a):
         v = direction(az, el)
         add_object(scn, name, li, v * 0.35, -v)
 
-    # contact shadow under the case
+    # Background for the radius data pass only. Keep the beauty renders transparent.
     bpy.ops.mesh.primitive_plane_add(size=1.0, location=(0, 0, bbox(case)[0].z))
     floor = bpy.context.object
-    floor.is_shadow_catcher = True
-    floor.data.materials.append(principled("Floor", (0.0, 0.0, 0.0), rough=1.0))  # catches shadows, bounces no light
 
     scn.render.engine = a.engine
     if a.engine == "CYCLES":
@@ -332,7 +330,6 @@ def build(a):
     else:
         scn.eevee.taa_render_samples = a.samples
         scn.eevee.use_raytracing = True
-        floor.hide_render = True
     front = [o for o in snap if matches(o.name, FRONT_PIECE)]
     groups = {"board": board, "front": front, "rear": [o for o in snap if o not in front], "floor": [floor]}
     return scn, cam, board_centre_mm, board_top, groups
@@ -430,18 +427,17 @@ def main():
     render(scn, out / "board.png")
     for o in assembly:
         o.hide_render = False
-    floor.hide_render = a.engine != "CYCLES"
     render(scn, out / "case.png")
-    # the enclosure's halves for the SVG's assembly, each whole. Everything else stays in the
-    # scene, unseen by the camera, so the light, shadows and reflections on each half are those
-    # of case.png, which the SVG shows at rest
-    everything = [o for objs in groups.values() for o in objs]
-    for name in ("front", "rear"):
-        for o in everything:
-            o.visible_camera = o in groups[name]
-        render(scn, out / f"{name}.png")
-    for o in everything:
+    # Keep the assembled lighting on the front. Light the open rear tray directly
+    # so the lid and PCB don't cast their closed-case shadows into it as it rises.
+    for o in groups["board"] + groups["rear"]:
+        o.visible_camera = False
+    render(scn, out / "front.png")
+    for o in groups["board"] + groups["rear"]:
         o.visible_camera = True
+    for o in groups["board"] + groups["front"]:
+        o.hide_render = True
+    render(scn, out / "rear.png")
 
     lens = lens_centre(a.layers, centre_mm)
 

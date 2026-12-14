@@ -1,9 +1,9 @@
 # README banner
 
-The banner at the top of the repository's README is an animated SVG of espion-cam in a 25 s loop:
+The banner at the top of the repository's README is an animated SVG of espion-cam in a 20 s loop:
 
 1. The board's KiCad layers (every copper layer, the front silkscreen and the outline), laid on the board's plane, with every hole cut out.
-2. A ring opens from the lens and the assembled 3D board appears behind it. The reveal is measured on the 3D surfaces, so each part appears as the ring reaches its own footprint.
+2. A ring opens from the lens and the assembled 3D board appears behind it. The reveal follows the 3D surfaces. Below the near edge it follows the projected board plane so the Ethernet jack grows out of the board.
 3. The enclosure's halves slide in from outside the banner, the front shell from above and the rear shell from below. At rest the assembled render takes over.
 4. Then all of it in reverse.
 
@@ -21,8 +21,8 @@ One fixed orthographic camera sees every state, so the board stays in the same p
 | Still | Used for |
 |---|---|
 | `board.png` | The bare 3D board, without floor or enclosure. |
-| `case.png` | The board in its enclosure, on a shadow-catching floor: the picture at rest. |
-| `front.png`, `rear.png` | Each enclosure half alone. The rest of the scene stays in place but unseen by the camera, so each half is lit exactly as in `case.png`, and the crossfade to `case.png` changes only what the halves cannot show (the board's shade inside the funnel, the RJ45 in its opening, the floor's shadow). |
+| `case.png` | The board in its enclosure at rest, with a transparent background so the lighting never changes behind the text. |
+| `front.png`, `rear.png` | The front keeps the assembled lighting. The open rear shell is lit without the board or front shell above it so its interior stays visible during the slide. |
 | `radius.png` | Each pixel's distance from the lens axis, measured on the visible 3D surface. The iris thresholds it (CSS `brightness` and `contrast` on the map inside a mask). |
 | `board_depth.png`, `rear_depth.png` | View depth of the board and of the rear shell. While the rear shell slides, an SVG filter compares them per pixel, so the board and the shell each hide the other where it is nearer the camera (see `depth_test` in `compose.py`). |
 
@@ -40,6 +40,8 @@ After a change to the board or the enclosure, from the dev shell:
 ## Checks
 
 - **Registration.** The layers are placed through the board plane's projection from `view.json`, so the copper sits on the 3D board's pads. After changing the camera, compare the layers and `board.png` mid-iris.
-- **Occlusion.** Step through the rear shell's slide (about 9.5 to 14 s): the RJ45 shows only through its opening, and the board's edges stay in front of the shell's rim until it closes.
+- **Reveal.** During the opening (0.5 to 5 s) and closing (16 to 19.5 s), check that the Ethernet jack stays attached to the near edge.
+- **Framing.** At rest (11 s), check the clearance above and below the case and the background behind the tagline.
+- **Occlusion.** Step through the rear shell's slide (6 to 10 s): the RJ45 shows only through its opening, and the board's edges stay in front of the shell's rim until it closes.
 - **GitHub.** The SVG must play inside `<img>`: no scripts, no external references, text as paths, images as `data:` URIs. Check it in Chromium and Firefox, in light and dark, at the README's column width (830 px).
 - **Size.** Keep `banner.svg` under 1 MB.
