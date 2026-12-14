@@ -35,6 +35,18 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      # Both ferrite-web (web-release with fat LTO) and ferrite-cli compile Solidcore;
+      # solidcore-kernel alone peaks past 11 GiB RSS, so a 16 GiB runner needs swap headroom
+      # and bounded build concurrency to avoid OOM-killing the runner mid-build.
+      - name: Free disk space and add swap
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost
+          sudo fallocate -l 16G /var/swap.nix
+          sudo chmod 600 /var/swap.nix
+          sudo mkswap /var/swap.nix
+          sudo swapon /var/swap.nix
+          free -h
+          df -h /
       - uses: cachix/install-nix-action@v31
         with:
           extra_nix_config: |
@@ -47,7 +59,9 @@ jobs:
           gc-max-store-size-linux: 5G
       - name: Build the site
         run: |
-          nix build .#espion-cam-viewer --print-build-logs
+          # Build ferrite-web and ferrite-cli sequentially and cap per-derivation Cargo
+          # parallelism so peak RSS stays within the runner's memory budget.
+          nix build .#espion-cam-viewer --max-jobs 1 --cores 2 --print-build-logs
           cp -rL result site
           chmod -R u+w site
       - uses: actions/upload-pages-artifact@v5
