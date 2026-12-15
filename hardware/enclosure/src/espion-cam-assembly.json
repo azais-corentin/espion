@@ -92,14 +92,6 @@
    }
   },
   {
-   "command": "parameters.add",
-   "params": {
-    "name": "cb_dep",
-    "expression": "3.3 mm",
-    "comment": "M3 counterbore depth in the back face (ClampHoles, ISO 4762 head + head_gap 0.3)"
-   }
-  },
-  {
    "command": "solid.cylinder",
    "params": {
     "diameter": "filter_d",
@@ -1844,6 +1836,18 @@
     "color": "#ff5a1f",
     "opacity": 0.15
    }
+  },
+  {
+   "command": "inspect.section",
+   "params": {"plane": "XZ", "at": "lens_y - cam_hy", "save": "PoE transformer and west M2 pilot"}
+  },
+  {
+   "command": "inspect.section",
+   "params": {"plane": "YZ", "at": "usb_x", "save": "USB-C recess and rear strip"}
+  },
+  {
+   "command": "inspect.section",
+   "params": {"clear": true}
   },
   {
    "command": "file.export_step",

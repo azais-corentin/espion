@@ -68,14 +68,14 @@
    "command": "component.set_link_parameters",
    "params": {
     "component": "J3 TRIG",
-    "parameters": {"lead_out": "1 mm"}
+    "parameters": {"lead_out": "2 mm"}
    }
   },
   {
    "command": "parameters.add",
    "params": {
     "name": "loop_y",
-    "expression": "j3_back + 6.25 mm + 1 mm",
+    "expression": "j3_back + 6.25 mm + 2 mm",
     "comment": "Turn at the ends of the linked leads: JST mated depth plus lead_out."
    }
   },

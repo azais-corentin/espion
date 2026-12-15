@@ -28,15 +28,15 @@
    "command": "parameters.add",
    "params": {
     "name": "wall",
-    "expression": "2.4 mm",
-    "comment": "side walls: 6 perimeters of 0.4"
+    "expression": "3.2 mm",
+    "comment": "side walls; add thickness outside the board and cable clearances"
    }
   },
   {
    "command": "parameters.add",
    "params": {
     "name": "t_front",
-    "expression": "2.0 mm",
+    "expression": "2.4 mm",
     "comment": "front wall"
    }
   },
@@ -44,7 +44,7 @@
    "command": "parameters.add",
    "params": {
     "name": "t_back",
-    "expression": "2.5 mm",
+    "expression": "2.9 mm",
     "comment": "back wall"
    }
   },
@@ -84,8 +84,8 @@
    "command": "parameters.add",
    "params": {
     "name": "skin_t",
-    "expression": "0.8 mm",
-    "comment": "north wall in front of the board edge: 2 perimeters (user decision 2026-12-01: hide the board)"
+    "expression": "wall - 1.6 mm",
+    "comment": "north skin over the board edge; grow outward with the sides, leaving the inside and FFC bend fixed"
    }
   },
   {
@@ -93,7 +93,7 @@
    "params": {
     "name": "usb_face",
     "expression": "brd_half + edge_clr + skin_t",
-    "comment": "flat north face; J2's USB-C mouth (32.49) sits about 0.5 mm behind it"
+    "comment": "flat north face; J2 mouth at Y 32.49, plug shoulder seats in the recess"
    }
   },
   {
@@ -297,6 +297,14 @@
    }
   },
   {
+   "command": "parameters.add",
+   "params": {
+    "name": "ffc_wall",
+    "expression": "brd_half + edge_clr",
+    "comment": "north wall inner face over the FFC notch: room for the FFC loop and the TRIG wires, skin_t in front"
+   }
+  },
+  {
    "command": "sketch.create",
    "params": {
     "plane": "XY",
@@ -452,9 +460,52 @@
     "sketch": "SkOuter",
     "direction": "negative",
     "distance": "-z_bo",
+    "distance2": "z_seam - 0.1 mm",
     "operation": "new",
     "body_name": "RearShell",
     "name": "RearBlock"
+   }
+  },
+  {
+   "command": "solid.fillet",
+   "params": {
+    "edges": [
+     [
+      -35.7,
+      -35.7,
+      -8.0
+     ],
+     [
+      35.7,
+      -35.7,
+      -8.0
+     ],
+     [
+      35.7,
+      33.8,
+      -8.0
+     ],
+     [
+      -35.7,
+      33.8,
+      -8.0
+     ]
+    ],
+    "radius": "r_out",
+    "body": "RearShell",
+    "name": "RearCorners"
+   }
+  },
+  {
+   "command": "solid.box",
+   "params": {
+    "corner": ["-(xo + 1 mm)", "-(xo + 1 mm)", "0 mm"],
+    "length": "2*xo + 2 mm",
+    "width": "xo + 1 mm + ffc_wall",
+    "height": "z_seam",
+    "operation": "cut",
+    "targets": ["RearShell"],
+    "name": "NorthStripTrim"
    }
   },
   {
@@ -542,59 +593,29 @@
    "params": {
     "edges": [
      [
-      -34.9,
-      -34.9,
+      -35.7,
+      -35.7,
       7.0
      ],
      [
-      34.9,
-      -34.9,
+      35.7,
+      -35.7,
       7.0
      ],
      [
-      34.9,
-      33.0,
+      35.7,
+      33.8,
       7.0
      ],
      [
-      -34.9,
-      33.0,
+      -35.7,
+      33.8,
       7.0
      ]
     ],
     "radius": "r_out",
     "body": "FrontShell",
     "name": "FrontCorners"
-   }
-  },
-  {
-   "command": "solid.fillet",
-   "params": {
-    "edges": [
-     [
-      -34.9,
-      -34.9,
-      -8.0
-     ],
-     [
-      34.9,
-      -34.9,
-      -8.0
-     ],
-     [
-      34.9,
-      33.0,
-      -8.0
-     ],
-     [
-      -34.9,
-      33.0,
-      -8.0
-     ]
-    ],
-    "radius": "r_out",
-    "body": "RearShell",
-    "name": "RearCorners"
    }
   },
   {
@@ -926,12 +947,21 @@
    "params": {}
   },
   {
+   "command": "parameters.add",
+   "params": {
+    "name": "cb_dep",
+    "expression": "t_back + 0.9 mm",
+    "comment": "M3 head seat relative to the back face: keep the screw engagement as the back thickens"
+   }
+  },
+  {
    "command": "solid.hole",
    "params": {
     "sketch": "SkRearHoles",
     "clearance": "M3",
     "head": "ISO 4762",
     "head_gap": "0.3 mm",
+    "cb_depth": "cb_dep",
     "bridge": "0.2 mm",
     "targets": [
      "RearShell"
@@ -1036,7 +1066,7 @@
    "params": {
     "name": "rib_o",
     "expression": "2.1 mm",
-    "comment": "cradle rib, pilot axis to its outer face: 0.4 mm from U2 and J1"
+    "comment": "cradle rib, pilot axis to outer face before the west-side PoE relief"
    }
   },
   {
@@ -1052,7 +1082,7 @@
    "params": {
     "name": "boss_d",
     "expression": "4.2 mm",
-    "comment": "cradle boss: 1.25 mm round the pilot"
+    "comment": "cradle boss before relieving the two beside the transformer"
    }
   },
   {
@@ -1091,8 +1121,8 @@
    "command": "parameters.add",
    "params": {
     "name": "pilot_h",
-    "expression": "6.0 mm",
-    "comment": "pilot depth"
+    "expression": "5.0 mm",
+    "comment": "blind pilot for M2 x 6 through the module; leave solid plastic between its end and the PoE relief"
    }
   },
   {
@@ -1238,6 +1268,58 @@
     "count2": 2,
     "spacing2": "2*cam_hy",
     "name": "CamBosses"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "poe_land",
+    "expression": "lens_x - cam_hx - m2_pilot/2 - 0.85 mm",
+    "comment": "west flat on both pads, bosses and rib; keep 0.85 mm of PLA outside each pilot"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "poe_knee",
+    "expression": "-z_mb + pilot_h + 0.4 mm",
+    "comment": "depth below the main board where the rib recedes at 45 degrees, beyond the blind pilots"
+   }
+  },
+  {
+   "command": "sketch.create",
+   "params": {
+    "plane": "XZ",
+    "offset": "lens_y - cam_hy - boss_d/2 - 0.2 mm",
+    "name": "SkPoeRelief"
+   }
+  },
+  {
+   "command": "sketch.line",
+   "params": {
+    "points": [
+     ["lens_x - cam_hx - rib_o - 0.2 mm", "-z_mb - 0.1 mm"],
+     ["poe_land", "-z_mb - 0.1 mm"],
+     ["poe_land", "poe_knee"],
+     ["poe_land + 2 mm", "poe_knee + 2 mm"],
+     ["poe_land + 2 mm", "-z_bi"],
+     ["lens_x - cam_hx - rib_o - 0.2 mm", "-z_bi"]
+    ],
+    "closed": true
+   }
+  },
+  {
+   "command": "sketch.finish",
+   "params": {}
+  },
+  {
+   "command": "solid.extrude",
+   "params": {
+    "sketch": "SkPoeRelief",
+    "distance": "2*cam_hy + boss_d + 0.4 mm",
+    "operation": "cut",
+    "targets": ["RearShell"],
+    "name": "PoeTransformerRelief"
    }
   },
   {
@@ -1766,14 +1848,6 @@
   {
    "command": "parameters.add",
    "params": {
-    "name": "ffc_wall",
-    "expression": "brd_half + edge_clr",
-    "comment": "north wall inner face over the FFC notch: room for the FFC loop and the TRIG wires, skin_t in front"
-   }
-  },
-  {
-   "command": "parameters.add",
-   "params": {
     "name": "c31_x",
     "expression": "22.28 mm",
     "comment": "C31 (0402, under the north wall) centre X"
@@ -2168,7 +2242,7 @@
    "params": {
     "points": [
      [
-      "xo - 1.4 mm",
+      "xi + 1 mm",
       "0.1 mm"
      ],
      [
@@ -2177,7 +2251,7 @@
      ],
      [
       "xo + 0.2 mm",
-      "-1.5 mm"
+      "0.9 mm - wall"
      ]
     ],
     "closed": true
@@ -2333,66 +2407,6 @@
    }
   },
   {
-   "command": "solid.extrude",
-   "params": {
-    "sketch": "SkOuter",
-    "distance": "z_seam",
-    "start_offset": "-0.1 mm",
-    "operation": "new",
-    "body_name": "NorthStrip",
-    "name": "NorthStripBlock"
-   }
-  },
-  {
-   "command": "solid.fillet",
-   "params": {
-    "edges": [
-     [
-      34.9,
-      33.0,
-      0.8
-     ],
-     [
-      -34.9,
-      33.0,
-      0.8
-     ]
-    ],
-    "radius": "r_out",
-    "body": "NorthStrip",
-    "name": "NorthStripCorners"
-   }
-  },
-  {
-   "command": "solid.box",
-   "params": {
-    "corner": [
-     "-(xo + 1 mm)",
-     "-(xo + 1 mm)",
-     "-1 mm"
-    ],
-    "length": "2*xo + 2 mm",
-    "width": "xo + 1 mm + ffc_wall",
-    "height": "pcb_t + 2 mm",
-    "operation": "cut",
-    "targets": [
-     "NorthStrip"
-    ],
-    "name": "NorthStripTrim"
-   }
-  },
-  {
-   "command": "solid.combine",
-   "params": {
-    "target": "RearShell",
-    "tools": [
-     "NorthStrip"
-    ],
-    "operation": "join",
-    "name": "NorthStripJoin"
-   }
-  },
-  {
    "command": "solid.box",
    "params": {
     "corner": [
@@ -2522,7 +2536,7 @@
    "command": "parameters.add",
    "params": {
     "name": "usb_om_clr",
-    "expression": "0.15 mm",
+    "expression": "0.3 mm",
     "comment": "recess clearance round the overmould"
    }
   },
@@ -2530,8 +2544,8 @@
    "command": "parameters.add",
    "params": {
     "name": "usb_rec",
-    "expression": "0.4 mm",
-    "comment": "overmould recess depth in the north face (user decision 2026-12-13)"
+    "expression": "skin_t - 0.8 mm",
+    "comment": "leave two 0.4 mm lines in the rear strip under J2, independent of the outer wall thickness"
    }
   },
   {
@@ -3255,7 +3269,7 @@
     "edges": [
      [
       0,
-      -34.9,
+      -35.7,
       0
      ]
     ],
@@ -3309,7 +3323,7 @@
     "edges": [
      [
       0,
-      -34.9,
+      -35.7,
       0
      ]
     ],

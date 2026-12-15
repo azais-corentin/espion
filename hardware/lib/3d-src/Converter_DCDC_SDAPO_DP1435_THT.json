@@ -1,6 +1,6 @@
 [
  {"command":"parameters.add","params":{"name":"L","expression":"35.6 mm","comment":"datasheet body length 35.6 (front view)"}},
- {"command":"parameters.add","params":{"name":"W","expression":"16.2 mm","comment":"datasheet overall depth 16.2 (side view / top view)"}},
+ {"command":"parameters.add","params":{"name":"Treach","expression":"7.7 mm","comment":"Fitted transformer face from pin row toward camera; drawing 7.5. Use 9.8 for the observed 19 mm board-edge reject envelope, not a loose-part dimension."}},
  {"command":"parameters.add","params":{"name":"H","expression":"14.0 mm","comment":"datasheet body height 14.0 above the bottom edge (seated on PCB top)"}},
  {"command":"parameters.add","params":{"name":"xl","expression":"-1.29 mm","comment":"body left edge X rel. pin 1 (footprint F.Fab; pin row placement along the body provisional)"}},
  {"command":"parameters.add","params":{"name":"Tpcb","expression":"1.6 mm","comment":"datasheet p.3: module PCB thickness 1.6"}},
@@ -17,7 +17,7 @@
  {"command":"parameters.add","params":{"name":"Tz","expression":"0.5 mm","comment":"magnetics block bottom above body bottom (scaled from drawing, approx.)"}},
 
  {"command":"solid.box","params":{"length":"L","width":"Tpcb","height":"H","center":["xl + L/2","Dp + Tpcb/2","H/2"],"operation":"new","body_name":"ModulePCB","name":"ModulePCB"}},
- {"command":"solid.box","params":{"length":"Tw","width":"W - Dl - Tpcb","height":"H - Tz","center":["xl + Tx0 + Tw/2","Dp - (W - Dl - Tpcb)/2","(H + Tz)/2"],"operation":"new","body_name":"Magnetics","name":"Magnetics"}},
+ {"command":"solid.box","params":{"length":"Tw","width":"Dp + Treach","height":"H - Tz","center":["xl + Tx0 + Tw/2","(Dp - Treach)/2","(H + Tz)/2"],"operation":"new","body_name":"Magnetics","name":"Magnetics"}},
  {"command":"solid.box","params":{"length":"Tx0 - 1 mm","width":"2.5 mm","height":"H - Hh - 1.5 mm","center":["xl + Tx0/2","Dp - 1.25 mm","(H + Hh - 0.5 mm)/2"],"operation":"new","body_name":"Components","name":"FrontPartsLeft"}},
  {"command":"solid.box","params":{"length":"L - Tx0 - Tw - 1 mm","width":"2.5 mm","height":"H - Hh - 1.5 mm","center":["xl + (L + Tx0 + Tw)/2","Dp - 1.25 mm","(H + Hh - 0.5 mm)/2"],"operation":"new","body_name":"ComponentsR","name":"FrontPartsRight"}},
  {"command":"solid.box","params":{"length":"L - 2 mm","width":"Dl","height":"H - 3 mm","center":["xl + L/2","Dp + Tpcb + Dl/2","(H + 1 mm)/2"],"operation":"new","body_name":"ComponentsB","name":"BackParts"}},

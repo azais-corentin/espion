@@ -59,7 +59,9 @@ FFC pin table (drawing), which J4 copies one to one:
   the enclosure assembly finds no bottom-side part there. Measure it on the first module (check 7).
 - A bottom keep-out keeps the module outline free: 25 × 23.86 mm around the lens axis. The neighbours
   on the bottom side are the PoE module U2 to the west and the RJ45 J1 to the east. Both gaps are
-  small, and the module's ±0.2 mm size tolerance shrinks each of them (`kicad_query distance`).
+  small, and the module's ±0.2 mm size tolerance shrinks each of them. The keep-out cannot catch a
+  hand-soldered U2 leaning into it. Check the transformer at camera height and at its free end
+  [before finishing the joints](layout.md#assembly).
 - The board has no fixing for the module. The enclosure holds it by its four Ø2.2 mm holes
   ([enclosure](../../hardware/enclosure/README.md)).
 

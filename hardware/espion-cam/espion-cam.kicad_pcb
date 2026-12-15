@@ -30754,7 +30754,7 @@
 		(layer "B.Cu")
 		(uuid "08342e78-4b46-4b8b-bec1-e08c90e89386")
 		(at 109.2 111.66 -90)
-		(descr "SDAPO DP1435 IEEE 802.3af PoE PD module (DP1435-5V, DP1435-12V), SIP-6 vertical, 35.6x16.2x14.0mm, 0.64mm square pins, pin row position along the body provisional (centred, not dimensioned), https://datasheet.lcsc.com/datasheet/pdf/7fde657788cd634288cd65d78c25cb31.pdf")
+		(descr "SDAPO DP1435 IEEE 802.3af PoE PD module (DP1435-5V, DP1435-12V), SIP-6 vertical, 35.6x16.2x14.0mm nominal, 0.64mm square pins, pin span centred (provisional); transformer reach from pin row 7.7mm fitted, 9.8mm reject envelope on Dwgs.User, https://datasheet.lcsc.com/datasheet/pdf/7fde657788cd634288cd65d78c25cb31.pdf")
 		(tags "PoE IEEE 802.3af PD module DCDC converter isolated SIP-6 SDAPO DP1435")
 		(property "Reference" "U2"
 			(at 0 0 90)
@@ -30852,27 +30852,58 @@
 		(duplicate_pad_numbers_are_jumpers no)
 		(fp_poly
 			(pts
-				(xy -1.649999 0) (xy -2.249999 0.4) (xy -2.249999 -0.4)
+				(xy -1.65 0) (xy -2.25 0.4) (xy -2.25 -0.4)
 			)
 			(stroke
 				(width 0.15)
-				(type default)
+				(type solid)
 			)
 			(fill yes)
 			(layer "B.SilkS")
-			(uuid "e03c8748-8c92-4fbd-92de-a5302dfda605")
+			(uuid "2f9ad282-e243-46a0-83b7-a1e81c84e274")
 		)
 		(fp_poly
 			(pts
-				(xy -1.399999 8.809999) (xy 34.42 8.809999) (xy 34.42 -7.61) (xy -1.399999 -7.61)
+				(xy -1.4 8.81) (xy 34.42 8.81) (xy 34.42 -1.81) (xy 25.52 -1.81) (xy 25.52 -7.81) (xy 11.8 -7.81)
+				(xy 11.8 -1.81) (xy -1.4 -1.81)
 			)
 			(stroke
 				(width 0.15)
-				(type default)
+				(type solid)
 			)
 			(fill no)
 			(layer "B.SilkS")
-			(uuid "657da304-2792-497c-95bf-900c3d704f77")
+			(uuid "44c03d11-3b4d-465b-8269-5fd06addb9c0")
+		)
+		(fp_line
+			(start 11.91 -9.8)
+			(end 25.41 -9.8)
+			(stroke
+				(width 0.1)
+				(type solid)
+			)
+			(layer "Dwgs.User")
+			(uuid "768fcb10-2682-4de0-8a1a-e5751512c226")
+		)
+		(fp_line
+			(start 11.91 -9.8)
+			(end 11.91 -11.1)
+			(stroke
+				(width 0.1)
+				(type solid)
+			)
+			(layer "Dwgs.User")
+			(uuid "ee09076c-277d-4c0d-a903-4da41dc691f0")
+		)
+		(fp_line
+			(start 25.41 -9.8)
+			(end 25.41 -11.1)
+			(stroke
+				(width 0.1)
+				(type solid)
+			)
+			(layer "Dwgs.User")
+			(uuid "2234ead4-ea5a-4f64-8008-410ae4ccfe9b")
 		)
 		(fp_poly
 			(pts
@@ -30884,44 +30915,56 @@
 			)
 			(fill no)
 			(layer "B.CrtYd")
-			(uuid "45365a35-6500-407d-bcb6-c7fc31bc4289")
+			(uuid "388f52dd-84e9-4dcc-a074-2afd728fc953")
 		)
 		(fp_line
-			(start -1.289999 6.1)
+			(start -1.29 6.1)
 			(end 34.31 6.1)
 			(stroke
 				(width 0.1)
-				(type default)
+				(type solid)
 			)
 			(layer "B.Fab")
-			(uuid "0b91984d-54bc-4770-869a-25a486a5bdc9")
+			(uuid "28e88932-6f26-44d0-8b1b-46a5bd0c8c25")
 		)
 		(fp_line
-			(start -1.289999 4.5)
+			(start -1.29 4.5)
 			(end 34.31 4.5)
 			(stroke
 				(width 0.1)
-				(type default)
+				(type solid)
 			)
 			(layer "B.Fab")
-			(uuid "b295359b-125f-417f-854b-cda547ba4490")
+			(uuid "edac8b24-eb35-4eef-925e-efa24dbce04a")
 		)
 		(fp_poly
 			(pts
-				(xy -1.289999 8.7) (xy 34.31 8.7) (xy 34.31 -7.5) (xy -0.289999 -7.5) (xy -1.289999 -6.5)
+				(xy -1.29 8.7) (xy 34.31 8.7) (xy 34.31 -1.7) (xy 25.41 -1.7) (xy 25.41 -7.7) (xy 11.91 -7.7) (xy 11.91 -1.7)
+				(xy -0.29 -1.7) (xy -1.29 -0.7)
 			)
 			(stroke
 				(width 0.1)
-				(type default)
+				(type solid)
 			)
 			(fill no)
 			(layer "B.Fab")
-			(uuid "7922c627-d18c-45f9-8eb0-97dba0e17900")
+			(uuid "bfcd1d66-c558-4ecf-8b52-e38bce3dcfc8")
+		)
+		(fp_text user "REJECT +9.8"
+			(at 18.66 -10.7 90)
+			(layer "Dwgs.User")
+			(uuid "de997a4d-d887-4fb8-ac2f-b8e594ef042b")
+			(effects
+				(font
+					(size 0.8 0.8)
+					(thickness 0.12)
+				)
+			)
 		)
 		(fp_text user "${REFERENCE}"
 			(at 16.51 1.5 90)
 			(layer "B.Fab")
-			(uuid "a8a3514e-4a37-4987-84ed-146c63536fa9")
+			(uuid "fe46732c-184b-44a4-83ae-e807accbf3fb")
 			(effects
 				(font
 					(size 1 1)
@@ -30940,7 +30983,7 @@
 			(pinfunction "VA1_1")
 			(pintype "power_in")
 			(thermal_bridge_angle 45)
-			(uuid "9e09aae8-19e5-496e-8dea-c7f2e4bc4e61")
+			(uuid "9372da85-fb3d-4701-86de-c464778734df")
 		)
 		(pad "2" thru_hole circle
 			(at 2.54 0 270)
@@ -30951,7 +30994,7 @@
 			(net "/Ethernet/POE_VA2")
 			(pinfunction "VA2_2")
 			(pintype "power_in")
-			(uuid "42b7bcce-5ff0-4742-8659-54973318492a")
+			(uuid "969f7b51-5c9e-4cbd-ae33-d24979bddfdd")
 		)
 		(pad "3" thru_hole circle
 			(at 5.08 0 270)
@@ -30962,7 +31005,7 @@
 			(net "/Ethernet/POE_VB1")
 			(pinfunction "VB1_3")
 			(pintype "power_in")
-			(uuid "4e54f45d-7b0f-4099-9362-2a5aed55d10f")
+			(uuid "1e7a7df6-c33d-4f40-9f03-f1317416988f")
 		)
 		(pad "4" thru_hole circle
 			(at 7.62 0 270)
@@ -30973,7 +31016,7 @@
 			(net "/Ethernet/POE_VB2")
 			(pinfunction "VB2_4")
 			(pintype "power_in")
-			(uuid "79527afe-b193-4406-b3b1-fba3ac77446d")
+			(uuid "f225d754-b939-4f39-86e8-a2eb5553cfc4")
 		)
 		(pad "5" thru_hole circle
 			(at 30.48 0 270)
@@ -30984,7 +31027,7 @@
 			(net "GND")
 			(pinfunction "GND_5")
 			(pintype "power_in")
-			(uuid "842ecd1a-4963-41ca-8d20-f98106279074")
+			(uuid "fe764cf0-e304-4011-8ee3-777cdb4deabc")
 		)
 		(pad "6" thru_hole circle
 			(at 33.02 0 270)
@@ -30995,7 +31038,7 @@
 			(net "/Power/+5V_POE")
 			(pinfunction "VOUT_6")
 			(pintype "power_out")
-			(uuid "267e3ad8-0d75-473a-a99e-04231bbdef80")
+			(uuid "4a8a3896-8c57-4683-9b66-c646ab811fe4")
 		)
 		(embedded_fonts no)
 		(model "${KIPRJMOD}/../lib/Converter_DCDC_SDAPO.3dshapes/Converter_DCDC_SDAPO_DP1435_THT.step"

@@ -156,8 +156,18 @@ hand-soldered).
   project; CERN-OHL-P-2.0.
 - VA1/VA2 (centre taps) and VB1/VB2 (spare pairs) are not polarity-sensitive. GND is
   `power_in`, so the output GND net needs a PWR_FLAG.
-- **Provisional:** where the body sits along the pin row isn't dimensioned; the pin span is
-  centred in the 35.6 mm body. Check against a real module before ordering boards.
+- The pin span is centred in the 35.6 mm body (not dimensioned along the row). The pin
+  row, upright PCB and rear components follow the drawing. The transformer outline is
+  approximate along the row; **its fitted reach is an assembly limit**, not a new
+  manufacturer's dimension. The drawing gives 12 − 4.5 = 7.5 mm past the pins. On the
+  soldered prototypes the face reached about 17–19 mm from the main board's west edge at
+  camera height and 18–19 mm at the free end. Those readings include any lean.
+- The STEP and Fab show `Treach` = 7.7 mm from the pin row (16.9 mm from that board edge).
+  The silk steps out around the transformer. The courtyard is for a **correctly seated**
+  part; the outline on `Dwgs.User` shows the rejected extreme, not space to allocate.
+  Rebuild with `--param Treach="9.8 mm"` to model its 19 mm reach as a bounding box.
+  Don't use that envelope as the fitted STEP: it intersects the camera PCB. See the
+  [soldering check](../enclosure/README.md#poe-fit) before fitting U2.
 - 3D model: `Converter_DCDC_SDAPO.3dshapes/`, from `3d-src/`.
 
 ### `Connector_HanRun:HR871150C`, `Connector_RJ_HanRun:RJ45_HanRun_HR871150C_Horizontal`

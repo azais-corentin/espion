@@ -3,7 +3,7 @@
 	(generator "pcbnew")
 	(generator_version "10.0")
 	(layer "F.Cu")
-	(descr "SDAPO DP1435 IEEE 802.3af PoE PD module (DP1435-5V, DP1435-12V), SIP-6 vertical, 35.6x16.2x14.0mm, 0.64mm square pins, pin row position along the body provisional (centred, not dimensioned), https://datasheet.lcsc.com/datasheet/pdf/7fde657788cd634288cd65d78c25cb31.pdf")
+	(descr "SDAPO DP1435 IEEE 802.3af PoE PD module (DP1435-5V, DP1435-12V), SIP-6 vertical, 35.6x16.2x14.0mm nominal, 0.64mm square pins, pin span centred (provisional); transformer reach from pin row 7.7mm fitted, 9.8mm reject envelope on Dwgs.User, https://datasheet.lcsc.com/datasheet/pdf/7fde657788cd634288cd65d78c25cb31.pdf")
 	(tags "PoE IEEE 802.3af PD module DCDC converter isolated SIP-6 SDAPO DP1435")
 	(property "Reference" "REF**"
 		(at 16.51 -10.2 0)
@@ -53,27 +53,58 @@
 	(duplicate_pad_numbers_are_jumpers no)
 	(fp_poly
 		(pts
-			(xy -1.649999 0) (xy -2.249999 -0.4) (xy -2.249999 0.4)
+			(xy -1.65 0) (xy -2.25 -0.4) (xy -2.25 0.4)
 		)
 		(stroke
 			(width 0.12)
-			(type default)
+			(type solid)
 		)
 		(fill yes)
 		(layer "F.SilkS")
-		(uuid "c0d11913-f511-4184-b51e-e4a3e861ce6f")
+		(uuid "43597a60-115e-49f1-8c0d-1617ac9f875d")
 	)
 	(fp_poly
 		(pts
-			(xy -1.399999 -8.809999) (xy 34.42 -8.809999) (xy 34.42 7.61) (xy -1.399999 7.61)
+			(xy -1.4 -8.81) (xy 34.42 -8.81) (xy 34.42 1.81) (xy 25.52 1.81) (xy 25.52 7.81) (xy 11.8 7.81) (xy 11.8 1.81)
+			(xy -1.4 1.81)
 		)
 		(stroke
 			(width 0.12)
-			(type default)
+			(type solid)
 		)
 		(fill no)
 		(layer "F.SilkS")
-		(uuid "3cd2a70b-5b5d-402e-8e27-f764263830a7")
+		(uuid "fc638d8a-a631-4b56-b141-115ad6035358")
+	)
+	(fp_line
+		(start 11.91 9.8)
+		(end 11.91 11.1)
+		(stroke
+			(width 0.1)
+			(type solid)
+		)
+		(layer "Dwgs.User")
+		(uuid "c47dfff9-04ea-420e-8170-a18656110c7a")
+	)
+	(fp_line
+		(start 11.91 9.8)
+		(end 25.41 9.8)
+		(stroke
+			(width 0.1)
+			(type solid)
+		)
+		(layer "Dwgs.User")
+		(uuid "980056d5-56cf-49e8-9d87-d1e70bcdff33")
+	)
+	(fp_line
+		(start 25.41 9.8)
+		(end 25.41 11.1)
+		(stroke
+			(width 0.1)
+			(type solid)
+		)
+		(layer "Dwgs.User")
+		(uuid "196e580d-0f70-4726-9cee-5d6decb94951")
 	)
 	(fp_poly
 		(pts
@@ -88,41 +119,53 @@
 		(uuid "147dfbb4-c4bc-44b8-9f4e-1bb461fa7bbc")
 	)
 	(fp_line
-		(start -1.289999 -6.1)
+		(start -1.29 -6.1)
 		(end 34.31 -6.1)
 		(stroke
 			(width 0.1)
-			(type default)
+			(type solid)
 		)
 		(layer "F.Fab")
-		(uuid "62efa456-8d8f-44c7-a81f-f2caf3e69edc")
+		(uuid "3e4f30ca-62eb-44b6-a48e-3377e4b7cb61")
 	)
 	(fp_line
-		(start -1.289999 -4.5)
+		(start -1.29 -4.5)
 		(end 34.31 -4.5)
 		(stroke
 			(width 0.1)
-			(type default)
+			(type solid)
 		)
 		(layer "F.Fab")
-		(uuid "45bb075c-e8a0-4003-998c-cec5038a601e")
+		(uuid "913308d1-35d7-40ad-b59b-79cfa8574829")
 	)
 	(fp_poly
 		(pts
-			(xy -1.289999 -8.7) (xy 34.31 -8.7) (xy 34.31 7.5) (xy -0.289999 7.5) (xy -1.289999 6.5)
+			(xy -1.29 -8.7) (xy 34.31 -8.7) (xy 34.31 1.7) (xy 25.41 1.7) (xy 25.41 7.7) (xy 11.91 7.7) (xy 11.91 1.7)
+			(xy -0.29 1.7) (xy -1.29 0.7)
 		)
 		(stroke
 			(width 0.1)
-			(type default)
+			(type solid)
 		)
 		(fill no)
 		(layer "F.Fab")
-		(uuid "3f82c742-bfca-4500-bb3d-26fef7f788cb")
+		(uuid "5444cd4f-a2c8-49e2-a837-6c911602629f")
+	)
+	(fp_text user "REJECT +9.8"
+		(at 18.66 10.7 0)
+		(layer "Dwgs.User")
+		(uuid "7e0838ff-7d16-463c-b456-8dd53ccb154c")
+		(effects
+			(font
+				(size 0.8 0.8)
+				(thickness 0.12)
+			)
+		)
 	)
 	(fp_text user "${REFERENCE}"
 		(at 16.51 -1.5 0)
 		(layer "F.Fab")
-		(uuid "a755c8f9-6fa7-4def-85db-c93e7c2f8cb3")
+		(uuid "a495f285-b3d9-46dc-b5a2-7e4b39fa5a63")
 		(effects
 			(font
 				(size 1 1)

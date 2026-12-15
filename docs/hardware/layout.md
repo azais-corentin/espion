@@ -484,7 +484,7 @@ Rule areas in the board file (`kicad_query` lists them with their regions):
 
 | Rule area | Layers | Keeps out | Reason |
 |---|---|---|---|
-| Camera module | B.Cu | Footprints | Module 25 ± 0.2 × 23.86 ± 0.2 mm around the lens axis, FFC edge toward the notch (module drawing WX-1M-9281-79). U2's body face sits close to the module's west edge (it fits at the module tolerance); J1's body starts beyond its east edge |
+| Camera module | B.Cu | Footprints | Module 25 ± 0.2 × 23.86 ± 0.2 mm around the lens axis, FFC edge toward the notch (module drawing WX-1M-9281-79). Keep the full module clear between U2 and J1. U2's courtyard assumes the fitted transformer envelope; check its actual reach before soldering (see [Assembly](#assembly)) |
 | FFC lane | B.Cu | Footprints | The cable's path from the notch to the module edge (16 mm cable; width assumed, not on the drawing) |
 | FFC notch | F.Cu, B.Cu | Tracks, vias, pours | Cable wrap at the edge |
 | FFC notch inner | In1, In2 | Tracks, vias | Same; the In1/In2 GND pours run to the board-edge clearance (user decision 2026-11-01: "Pull planes to 0.3 mm") |
@@ -946,6 +946,9 @@ else lower the LED current or duty, or pull the B.Cu zone's east edge back from 
     nearest, then C16.2; `kicad_query distance`). Pads 1–4 have no SMD part nearby since the
     filter's aluminium can beside pad 4 was removed (user decision 2026-11-11). Use a conical tip ≤ 1 mm and Kapton over
     C11 and C16, then inspect both for bridges and shifted parts.
+    Tack one pin first. A transformer projecting past the fitted outline can hit the camera PCB itself, not just
+    the printed cradle. Check both ends of its face against the [enclosure fit limit](../../hardware/enclosure/README.md#poe-fit)
+    before finishing the row. The wider outline on `Dwgs.User` shows the rejected reach seen on prototypes.
 - Tooling holes TOOL1–TOOL3: 1.152 mm round NPTH with 0.148 mm mask expansion, far apart in three corners, each with a
   copper/footprint keep-out ring (JLCPCB "How to add tooling holes for PCB assembly order",
   https://jlcpcb.com/help/article/How-to-add-tooling-holes-for-PCB-assembly-order, read 2026-10-31: "For Economic PCBA

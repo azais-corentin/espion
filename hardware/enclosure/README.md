@@ -51,9 +51,8 @@ User decisions, 2026-12-13 (assembly review):
 - **North seam.** Below the north seam (`z_seam`, at the front column faces) the wall in front of
   the board's north edge belongs to the rear shell, so the front shell goes straight down past
   J2's mouth. The north face stays flat and shows no board.
-- **USB-C overmould recess.** A 0.4 mm deep recess (`usb_rec`) round the USB-C opening, sized for
-  the largest overmould the USB Type-C specification allows (12.35 × 6.5 mm), lets a plug seat
-  0.4 mm deeper. It leaves the wall round the opening one perimeter thick.
+- **USB-C overmould recess.** Keep a pocket around the USB-C opening so the overmould
+  can enter the wall. The original single-line web under the socket disappeared in print.
 - **Filter ring.** It snaps into the board's Ø16 lens cutout from the top: three fingers with
   wedge-ramped hooks catch under the cutout's bottom edge to preload the ring against a 45°
   shoulder resting on the cutout's top edge, which centres it and sets its height. It holds the
@@ -70,6 +69,10 @@ User decisions, 2026-12-13 (assembly review):
 
 ## Geometry
 
+The shells grow outwards: 3.2 mm sides, 2.4 mm front and 2.9 mm back, for 71.4 × 69.5 ×
+33.02 mm overall at the default settings. Print both halves together as a matched pair;
+the tongue and rabbet moved with the outside walls.
+
 Frame: origin at the board centre on the board's bottom face. X points east, Y north, Z toward
 the scene (the board's top side). A board point (x, y) in KiCad is at (x − 132, 132 − y). The
 script's parameters name every size. The board values come from the board STEP
@@ -84,11 +87,10 @@ script's parameters name every size. The board values come from the board STEP
 
 The camera module comes from `../lib/Module_SZYTF.3dshapes/` (its drawing is not to scale).
 
-- **North face, flat, no board in sight** (user decisions 2026-12-01). A 0.8 mm wall (`skin_t`)
-  covers the board's north edge, `edge_clr` = 0.2 mm in front of it (the board's outline
-  tolerance), so the face sits at `usb_face`. J2's USB-C mouth is about 0.5 mm behind the face,
-  in a rounded opening that follows its shell with 0.3 mm clearance (`rec_w`, `rec_h`, `usb_clr`),
-  inside the overmould recess. The front shell has the opening's top half and a U-slot down to
+- **North face.** A 1.6 mm wall (`skin_t`) covers the board's north edge, `edge_clr` =
+  0.2 mm in front of it. The recess (`usb_rec`) leaves 0.8 mm of plastic in the rear strip
+  below J2. The opening follows the connector shell with 0.3 mm clearance (`rec_w`, `rec_h`,
+  `usb_clr`) inside the overmould recess. The front shell has the opening's top half and a U-slot down to
   the seam through the whole wall; the rear shell's strip has its bottom half (no thin knife-edge
   cusps). Behind the wall a pocket (`ffc_wall`, `notch_hw`, down to `ffc_bot`) leaves room for the
   FFC and the TRIG wires over and below the board's FFC notch, a pocket over the board's north
@@ -107,15 +109,15 @@ The camera module comes from `../lib/Module_SZYTF.3dshapes/` (its drawing is not
   `bump_r` = 3.25 mm, 0.6 mm clear of the insert OD, `bump_h` = 0.4 mm) reach a board at its
   thinnest, so every board within ±0.16 mm is clamped.
 - **RJ45 opening.** A U-shaped slot, open at the parting line, so it prints without bridges, with
-  a 1.4 mm 45° chamfer along the front shell's east bottom edge over the jack for thumb clearance
+  a 45° chamfer starting 1 mm out from the inner face over the jack for thumb clearance
   on the RJ45 plug's release latch.
 - **RESET / BOOT flexures.** Both tongues share the same 10 mm lever length (`tg2_root` = −18.8 mm,
   clear of the front opening up to `top_h` = 11 mm) with `stem_gap` = 0.4 mm above the nominal
   switch actuators so a thick board or high-tolerance switch never pre-presses a button. Labels
   are 3.0 mm tall (`txt_h`), placed clear of both flexure slots.
-- **Cradle.** Two ribs under the module's hole pairs, with bosses round the pilots (1.25 mm of
-  wall). Only the boss tops, inside the module's hole rings, touch the module back. The ribs stay
-  0.4 mm from U2 and J1.
+- **Cradle.** Two ribs support the four mounting pads inside the module's hole rings. The
+  [PoE relief](#poe-fit) trims the west rib and **both** west bosses, not the camera or
+  its mounting centres. The east rib is unchanged.
 - **Tripod.** The thread is `tri_depth` = 6.0 mm deep, its drill tip 0.8 mm under the boss top,
   and the boss top `tri_gap` behind the module back, which leaves room for the TRIG wires and
   their joints. When the module moves back far enough, the rear floor goes deeper to keep this
@@ -124,17 +126,40 @@ The camera module comes from `../lib/Module_SZYTF.3dshapes/` (its drawing is not
   the lens holder comes up into the cutout and the ring has no room; above it the view cone
   reaches the fingers.
 
+## PoE fit
+
+Measure perpendicular to U2's pin row, from the **west edge of the main PCB** to the
+transformer face nearest the lens. This is not the loose module's thickness. Tack one pin
+and check both ends of that face at camera height (4–6 mm above the board) and again at
+the free end. **Aim for 16.9 mm or less over the entire height** so the board can drop in
+straight past the camera. Check the upright module and the far side of the transformer
+against the shell as well. Finish soldering only after a dry fit, then check again.
+
+The nominal camera PCB starts at 17.2 mm (17.1 mm at maximum centred width). The west
+boss flats start at 17.5 mm, leaving 0.85 mm around the Ø1.7 pilots on that side. Beyond
+the blind pilots the rib slopes away at 45° to 19.5 mm at the floor. That helps a leaning
+module **once seated**; it does not make an oversized transformer pass through the camera
+PCB during insertion. Even a face that reaches 17 mm at 5 mm above the board but leans
+out to 18 or 19 mm at the tip fouls the cradle. If the parts touch, reseat U2 or select
+another module. Don't pull the board down with the case screws.
+
+The [footprint and STEP](../lib/README.md#converter_dcdc_sdapodp1435-5v-converter_dcdc_sdapoconverter_dcdc_sdapo_dp1435_tht)
+show the fitted limit. Use the **PoE transformer and west M2 pilot** and **USB-C recess and
+rear strip** sections in `espion-cam-assembly.sc` to inspect the two fits.
+
 ## Hardware
 
 | Qty | Part | Where |
 |---|---|---|
-| 4 | M3 × 20 socket head (ISO 4762) | from the back, through the rear shell (Ø6.1 × 3.3 mm counterbores, `head_gap` = 0.3 mm) and the PCB; about 4.1 mm into the insert at the default size (a deeper rear shell needs a longer screw) |
+| 4 | M3 × 20 socket head (ISO 4762) | from the back, through the rear shell (Ø6.1 × 3.8 mm counterbores at the default size) and the PCB; about 3.8 mm into the insert (a deeper cavity needs a longer screw) |
 | 4 | M3 heat-set insert, 4.5 mm OD × 6 mm | front-shell columns (Ø4.0 holes), pressed from the PCB side to 0.2 mm below the column face |
-| 4 | M2 × 6 thread-forming screw for plastics, head ≤ 2.0 mm tall | module holes into the cradle (Ø1.7 pilots); the head sits in the 4 mm gap between module and board |
+| 4 | M2 × 6 thread-forming screw for plastics, head ≤ Ø3.8 × 2.0 mm | through the module into Ø1.7 × 5 mm blind pilots; about 4.4 mm of engagement; the head sits in the 4 mm gap between module and board |
 | 1 | 850 nm band-pass filter, Ø8 × 1.0 mm | filter ring |
 | 3 | thin wire, ≤ 0.8 mm over the insulation | TRIG: module XVS, STROBE and GND back pads to J3 pads 1, 3 and 4 |
 
 ## Assembly order
+
+Check [U2's fit](#poe-fit) first, for either set of shells.
 
 1. Press the 4 inserts into the front shell with a soldering iron, 0.2 mm below the column faces,
    and press the filter into the ring.
@@ -229,7 +254,7 @@ Print `front-shell-j3.3mf`, `rear-shell-j3.3mf` and `filter-ring.3mf`. Follow th
 
 ## Checks
 
-Run on this design (2026-12-14, board STEP at commit 82316eb):
+Checks for the standard assembly, with J3 plugged in only on the prototype shells:
 
 - **Assembly interference:** the overlaps are the intended fits:
   - the heat-set inserts in their holes;
@@ -242,6 +267,9 @@ Run on this design (2026-12-14, board STEP at commit 82316eb):
 
   The TRIG wires touch only their pads and clear the front shell by ≥ 0.30 mm. The ring's shoulder
   sits on the cutout's top edge.
+- **PoE insertion:** at the [16.9 mm limit](#poe-fit) the transformer clears the nominal
+  camera PCB by 0.30 mm, the two west screw heads by 0.40 mm and the cradle by 0.60 mm
+  all the way down.
 - **Clearances and fitting:** the front shell clears J2 by 0.30 mm (rear shell 0.28 mm against the
   STEP, 0.30 mm nominal), clears the switch actuators by 0.42 mm, clears the rear shell by 0.20 mm
   across all vertical mating faces as it lowers into place, and clears RJ45 by ≥ 0.45 mm. The
@@ -253,14 +281,15 @@ Run on this design (2026-12-14, board STEP at commit 82316eb):
   outside the camera's view at every distance.
 - **Overhangs**, from the face normals in print orientation: no downward face steeper than 45°
   from vertical, except the bed chamfers, the counterbore bridge layers, the debossed labels, the
-  ring's 0.6 mm finger slot roofs and the tripod thread's upper flank (60°, as any printed 60°
-  thread). The funnel's inner face overhangs at 39.7° and its outer face leans the other way; the
-  side vents end in 45° points.
+  ring's 0.6 mm finger slot roofs, the prototype's 4.6 mm wire-slot bridge and the tripod
+  thread's upper flank (60°, as any printed 60° thread). The funnel's inner face overhangs
+  at 39.7° and its outer face leans the other way. The side vents end in 45° points.
 - **Funnel:** it clears every top-side part, the stems and the corner columns (part of the
   interference check above).
-- **Parameters:** `module_gap` (3.6, 6 mm), `top_h` (9, 11 mm) and `bot_h` (13.1, 16, 18 mm)
-  rebuild with zero errors, zero warnings, zero unconstrained sketches, every print face set,
-  0.20 mm vertical shell clearance, and the same intended interferences as above.
+- **Parameters:** the printed parts rebuild at `module_gap` (3.6, 6 mm), `top_h` (9, 11 mm)
+  and `bot_h` (13.1, 16, 18 mm) with no feature errors, warnings or unconstrained sketches.
+  These are geometry checks, not guaranteed assembly fits. Recheck the board, module
+  and screw lengths before printing a non-default size.
 
 ## Risks and first-print checks
 
@@ -274,10 +303,12 @@ Run on this design (2026-12-14, board STEP at commit 82316eb):
   supplied cable's stiffener length/thickness and minimum bend radius remain to be measured. The
   cable has room up to `ffc_wall`, 3.2 mm past the notch edge (the board edge plus `edge_clr`); a
   longer stiffener would need the cover wall there thinner than `skin_t`.
-- **USB-C plugs.** The receptacle sits about 0.1 mm behind the recess floor. Plugs whose
-  overmould is larger than the specification's 12.35 × 6.5 mm don't enter the recess and stop
-  0.4 mm earlier. Try your cables on the first print. The wall round the opening is one
-  perimeter in the recess: handle the rear shell's strip with care before assembly.
+- **USB-C plugs.** Check the cable on the bare board. Fully inserted, its shoulder should
+  sit **at least 1.05 mm past the PCB edge** (about 0.56 mm past J2's mouth). The recess
+  accepts a 12.35 × 6.5 mm overmould with 0.3 mm clearance all round. The extra 0.05 mm
+  in the seating check follows [USB Type-C 2.0, Fig. 3-80](https://www.usb.org/sites/default/files/USB%20Type-C%20Spec%20R2.0%20-%20August%202019.pdf#page=136).
+  A short plug may bottom out on the thicker web before it latches. Try the actual
+  cable; do not force it. Check the sliced rear strip for two continuous lines below J2.
 - **Filter ring snap.** The hooks pass the cutout by bending each finger about 0.25 mm (0.45 mm in
   a cutout at the small end of its ±0.2 mm tolerance), across the print layers, with 45° outer
   root gussets reducing the root stress. The wedge-ramped catch preloads the shoulder onto the
