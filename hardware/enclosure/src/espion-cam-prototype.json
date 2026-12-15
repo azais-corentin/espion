@@ -1,0 +1,199 @@
+{
+ "commands": [
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "port_clr",
+    "expression": "0.4 mm",
+    "comment": "Prototype print clearance on each edge of both J3 openings (0.3 to 0.5 mm)."
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "plug_w",
+    "expression": "7 mm + 2*port_clr",
+    "comment": "Clear the wider SHR-04V-S-B pull tabs as the plug slides in."
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "return_z",
+    "expression": "-2 mm",
+    "comment": "Four wires side by side under the PCB (-3 to -2 mm). Keep at least 0.7 mm above the slot under the board."
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "return_w",
+    "expression": "3 mm + w_d + 2*port_clr",
+    "comment": "Three 1 mm pin pitches plus one wire diameter and end clearances."
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "return_h",
+    "expression": "w_d + 2*port_clr",
+    "comment": "One layer of insulated wires."
+   }
+  },
+  {
+   "command": "solid.box",
+   "params": {
+    "corner": ["j3_x - plug_w/2", "n_in - 1 mm", "j3_base + 0.15 mm - port_clr"],
+    "length": "plug_w",
+    "width": "wall + 2 mm",
+    "height": "2.8 mm + 2*port_clr",
+    "operation": "cut",
+    "targets": ["FrontShell", "RearShell"],
+    "name": "J3 plug opening and seam relief"
+   }
+  },
+  {
+   "command": "solid.box",
+   "params": {
+    "corner": ["j3_x - return_w/2", "n_in - 1 mm", "return_z - return_h/2"],
+    "length": "return_w",
+    "width": "wall + 2 mm",
+    "height": "return_h",
+    "operation": "cut",
+    "targets": ["RearShell"],
+    "name": "J3 four-wire return slot"
+   }
+  },
+  {
+   "command": "component.set_link_parameters",
+   "params": {
+    "component": "J3 TRIG",
+    "parameters": {"lead_out": "1 mm"}
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "loop_y",
+    "expression": "j3_back + 6.25 mm + 1 mm",
+    "comment": "Turn at the ends of the linked leads: JST mated depth plus lead_out."
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "loop_r",
+    "expression": "(j3_base + 1.575 mm - return_z)/2",
+    "comment": "Semicircle centre-line radius from the crimp axis to the return slot. Check the actual wire bend on the prototype."
+   }
+  },
+  {
+   "command": "sketch.create",
+   "params": {"plane": "YZ", "offset": "j3_x + 1.5 mm", "name": "SkWireReturn"}
+  },
+  {
+   "command": "sketch.arc.three_point",
+   "params": {
+    "start": ["loop_y", "return_z + 2*loop_r"],
+    "through": ["loop_y + loop_r", "return_z + loop_r"],
+    "end": ["loop_y", "return_z"]
+   }
+  },
+  {
+   "command": "sketch.line",
+   "params": {"points": ["a1.end", ["n_in - 4 mm", "return_z"]]}
+  },
+  {
+   "command": "sketch.finish",
+   "params": {}
+  },
+  {
+   "command": "solid.pipe",
+   "params": {
+    "path_sketch": "SkWireReturn",
+    "path": ["a1", "l1"],
+    "diameter": "w_d",
+    "operation": "new",
+    "body_name": "Return lead",
+    "name": "J3 external loop and entry"
+   }
+  },
+  {
+   "command": "solid.pattern.rectangular",
+   "params": {
+    "bodies": ["Return lead"],
+    "dir1": [-1, 0, 0],
+    "count1": 4,
+    "spacing1": 1,
+    "name": "J3 return row"
+   }
+  },
+  {
+   "command": "appearance.assign",
+   "params": {"bodies": ["Return lead"], "color": "#D82921"}
+  },
+  {
+   "command": "appearance.assign",
+   "params": {"bodies": ["Return lead (2)"], "color": "#24242A"}
+  },
+  {
+   "command": "appearance.assign",
+   "params": {"bodies": ["Return lead (3)"], "color": "#F7C619"}
+  },
+  {
+   "command": "appearance.assign",
+   "params": {"bodies": ["Return lead (4)"], "color": "#F8F8F5"}
+  },
+  {
+   "command": "component.create",
+   "params": {"name": "J3 wire return", "parent": "root", "activate": false}
+  },
+  {
+   "command": "component.move_bodies",
+   "params": {
+    "component": "J3 wire return",
+    "bodies": ["Return lead", "Return lead (2)", "Return lead (3)", "Return lead (4)"]
+   }
+  },
+  {
+   "command": "occurrence.ground",
+   "params": {"occurrence": "J3 wire return:1", "grounded": true}
+  },
+  {
+   "command": "browser.opacity",
+   "params": {"bodies": ["FrontShell"], "percent": 100}
+  },
+  {
+   "command": "view.save",
+   "params": {
+    "name": "J3 prototype",
+    "camera": {"target": [13.4, 33, 1.1], "yaw": 2.67, "pitch": 0.19, "distance": 17}
+   }
+  },
+  {
+   "command": "view.save",
+   "params": {
+    "name": "J3 return section",
+    "camera": {"target": [13.9, 31.4, 1], "yaw": -1.570796327, "pitch": 0, "distance": 15}
+   }
+  },
+  {
+   "command": "view.set_home",
+   "params": {
+    "camera": {"target": [13.4, 33, 1.1], "yaw": 2.67, "pitch": 0.19, "distance": 17}
+   }
+  },
+  {
+   "command": "file.export",
+   "params": {"path": "../build/front-shell-j3.3mf", "bodies": ["FrontShell"], "lay_on_print_faces": true}
+  },
+  {
+   "command": "file.export",
+   "params": {"path": "../build/rear-shell-j3.3mf", "bodies": ["RearShell"], "lay_on_print_faces": true}
+  },
+  {
+   "command": "file.export_step",
+   "params": {"path": "../build/espion-cam-prototype.step"}
+  }
+ ]
+}

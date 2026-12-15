@@ -11,6 +11,9 @@ other file is generated into `build/` (gitignored). Licensed under CERN-OHL-P-2.
 | Rear shell | its back face | none (counterbores bridged in two 0.2 mm layers) | the PCB on 4 columns, the strip below the north seam with the bottom of the USB-C opening, the camera module on its cradle, the 1/4"-20 tripod thread, the rear vents, the RJ45 opening |
 | Filter ring | its finger tips | none (finger slot roofs bridged over 0.6 mm) | the 850 nm filter just in front of the lens; snaps into the lens cutout; shields the lens from the LED ring's sideways light |
 
+For the **first prototype with J3 fitted**, use the [prototype shells and wiring order](#j3-prototype)
+instead of removing J3. The standard shells below are for direct soldering.
+
 ## Decisions
 
 User decisions, 2026-12-01:
@@ -169,6 +172,9 @@ and optics follow its parameters, a `--param` value included.
 | `front-shell.3mf`, `rear-shell.3mf`, `filter-ring.3mf` | print files, each laid on its print face |
 | `espion-cam-enclosure.sc`, `.step` | the three parts |
 | `espion-cam-assembly.sc`, `.step` | the enclosure design with the board (KiCad STEP, without J3), OV9281 module, filter, inserts, screws, FFC and TRIG wire stand-ins, and the `Optics` component (below) |
+| `jst-sh-4.sc`, `espion-cam-j3.sc` | J3 and its cable, alone and in the unmodified case for a [fit study](#j3-fit-study); not the assembly to print |
+| `front-shell-j3.3mf`, `rear-shell-j3.3mf` | prototype shells for the plugged-in cable; use the same `filter-ring.3mf` |
+| `espion-cam-prototype.sc`, `.step` | first prototype with both openings and the four-wire return |
 
 The `Optics` component shows the optics as see-through cones, up to 60 mm above the board's
 bottom face. They don't take part in the checks below:
@@ -183,6 +189,43 @@ or rebuild in SolidCraft and write the change back into the script. `solidcraft-
 cannot export these designs yet, because their bodies move into components. Edge and face picks
 are numbers: the bed chamfers and print faces are picked with each part moved onto its bed at
 z = 0, so they hold for any size.
+
+## J3 fit study
+
+Open `build/espion-cam-j3.sc`. The front shell is translucent. Expand **J3 TRIG** to hide
+the wire exits or the plug independently of the header. Pair the **J3 side clearance** view
+with the **Through J3 pin 2** section, or **J3 plan** with **Through J3 blades**. The case
+has not been relieved for J3: interference here is intentional.
+
+`src/jst-sh-4.json` models the [JST SH](https://www.jst-mfg.com/product/pdf/eng/eSH.pdf)
+side-entry pair (pp. 1–3) with the solder plane at Z = 0, the rear of the header moulding at
+Y = 0 and the cable leaving toward +Y. The plastic envelopes and pitch follow the drawing;
+the keys, contacts and clips are approximations from the drawing and
+[photos](https://www.adafruit.com/product/4208). The [lead photo](https://www.amazon.fr/dp/B01N6S8S21)
+shows pull tabs, so the model uses the 7 mm shoulder (`shoulder_w`; 5 mm without tabs).
+Wire colours are illustrative, not a pinout. `lead_out` shows the straight exit only, not a
+bend or a route to the module. `src/espion-cam-j3.json` replaces the three direct wires with
+this pair, located from J3's pad row and the original board STEP. Recheck `j3_back` and
+`j3_base` when that STEP changes.
+
+## J3 prototype
+
+`src/espion-cam-prototype.json` builds on the fit study. On the north face the 7.8 × 3.6 mm
+plug opening cuts through the front shell and lowers the rear shell's lip locally. Directly
+below it the 4.6 × 1.6 mm slot takes four wires in one row. The slot roof bridges 4.6 mm.
+`port_clr` sets the clearance on each side; move `return_z` down if the cable needs a gentler
+bend. The model shows the loop and the first 4 mm of wire inside the wall, not the route to
+the module or the slack needed to unplug it.
+
+Print `front-shell-j3.3mf`, `rear-shell-j3.3mf` and `filter-ring.3mf`. Follow the standard
+[assembly order](#assembly-order) with these changes:
+
+- Leave J3 on the board. Before soldering to the module, feed the four loose wire ends from
+  outside through the rear slot, side by side, with the plug outside. Check pin numbers rather
+  than colours: 1 XVS, 2 GND, 3 STROBE, 4 GND. Insulate any unused ground end.
+- Only the FFC goes through the PCB notch. Keep slack inside, away from the board supports.
+  Close the case, then seat the plug through the upper opening. Feed slack back through the
+  slot without pulling on the crimps. Check the printed bridge and the actual bend before use.
 
 ## Checks
 

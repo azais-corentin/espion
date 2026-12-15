@@ -25,4 +25,13 @@ solidcraft-cli run src/espion-cam-enclosure.json --script-relative --param-check
 solidcraft-cli run src/espion-cam-assembly.json --script-relative --param-check strict \
   --in build/espion-cam-enclosure.sc --save build/espion-cam-assembly.sc --quiet
 
+# Fit study only: plug J3 into the unmodified case instead of soldering to the pads.
+solidcraft-cli run src/jst-sh-4.json --param-check strict --save build/jst-sh-4.sc --quiet
+solidcraft-cli run src/espion-cam-j3.json --script-relative --param-check strict \
+  --in build/espion-cam-assembly.sc --save build/espion-cam-j3.sc --quiet
+
+# First prototype: retain J3, cut the shells and route four wires back under the PCB.
+solidcraft-cli run src/espion-cam-prototype.json --script-relative --param-check strict \
+  --in build/espion-cam-j3.sc --save build/espion-cam-prototype.sc --quiet
+
 ls -l build

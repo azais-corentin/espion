@@ -1,0 +1,1174 @@
+{
+ "commands": [
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "shoulder_w",
+    "expression": "7 mm",
+    "comment": "JST SH catalogue p.2: SHR-04V-S-B with ears 7 mm, SHR-04V-S without ears 5 mm. WODE photo shows ears."
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "lead_od",
+    "expression": "0.8 mm",
+    "comment": "Insulation diameter 0.4 to 0.8 mm per JST SH p.1; not measured on the WODE harness."
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "lead_out",
+    "expression": "3 mm",
+    "comment": "Straight wire shown beyond the mated plug, 1 to 10 mm. Not a bend allowance."
+   }
+  },
+  {
+   "command": "solid.box",
+   "params": {
+    "name": "Moulding",
+    "corner": [
+     -3,
+     0,
+     0.05
+    ],
+    "length": 6,
+    "width": 4.25,
+    "height": 2.9,
+    "operation": "new",
+    "body_name": "SM04B ivory shroud"
+   }
+  },
+  {
+   "command": "solid.box",
+   "params": {
+    "name": "Socket",
+    "corner": [
+     -2.22,
+     1.05,
+     0.41
+    ],
+    "length": 4.44,
+    "width": 3.4,
+    "height": 2.18,
+    "operation": "cut",
+    "targets": [
+     "SM04B ivory shroud"
+    ]
+   }
+  },
+  {
+   "command": "solid.chamfer",
+   "params": {
+    "name": "Entry bevel",
+    "body": "SM04B ivory shroud",
+    "distance": 0.12,
+    "edges": [
+     [
+      0,
+      4.25,
+      2.59
+     ],
+     [
+      0,
+      4.25,
+      0.41
+     ],
+     [
+      2.22,
+      4.25,
+      1.5
+     ],
+     [
+      -2.22,
+      4.25,
+      1.5
+     ]
+    ]
+   }
+  },
+  {
+   "command": "solid.box",
+   "params": {
+    "name": "Polarisation keyway",
+    "corner": [
+     2.1,
+     1.86,
+     1.415
+    ],
+    "length": 0.49,
+    "width": 2.54,
+    "height": 0.68,
+    "operation": "cut",
+    "targets": [
+     "SM04B ivory shroud"
+    ]
+   }
+  },
+  {
+   "command": "solid.box",
+   "params": {
+    "name": "Rear corner",
+    "corner": [
+     2.43,
+     -0.1,
+     1.44
+    ],
+    "length": 0.7,
+    "width": 0.67,
+    "height": 1.65,
+    "operation": "cut",
+    "targets": [
+     "SM04B ivory shroud"
+    ]
+   }
+  },
+  {
+   "command": "solid.box",
+   "params": {
+    "name": "Clip seat",
+    "corner": [
+     2.555,
+     2.685,
+     -0.1
+    ],
+    "length": 0.6,
+    "width": 1.7,
+    "height": 0.75,
+    "operation": "cut",
+    "targets": [
+     "SM04B ivory shroud"
+    ]
+   }
+  },
+  {
+   "command": "solid.box",
+   "params": {
+    "name": "Clip shoulder",
+    "corner": [
+     2.555,
+     3.68,
+     0.56
+    ],
+    "length": 0.6,
+    "width": 0.69,
+    "height": 0.79,
+    "operation": "cut",
+    "targets": [
+     "SM04B ivory shroud"
+    ]
+   }
+  },
+  {
+   "command": "solid.box",
+   "params": {
+    "name": "Top edge relief",
+    "corner": [
+     2.78,
+     -0.1,
+     2.8
+    ],
+    "length": 0.36,
+    "width": 4.45,
+    "height": 0.3,
+    "operation": "cut",
+    "targets": [
+     "SM04B ivory shroud"
+    ]
+   }
+  },
+  {
+   "command": "solid.mirror",
+   "params": {
+    "name": "Paired guides and clip seats",
+    "plane": "YZ",
+    "features": [
+     "Polarisation keyway",
+     "Rear corner",
+     "Clip seat",
+     "Clip shoulder",
+     "Top edge relief"
+    ]
+   }
+  },
+  {
+   "command": "solid.box",
+   "params": {
+    "name": "Terminal channel",
+    "corner": [
+     1.34,
+     -0.1,
+     -0.05
+    ],
+    "length": 0.32,
+    "width": 0.42,
+    "height": 3.1,
+    "operation": "cut",
+    "targets": [
+     "SM04B ivory shroud"
+    ]
+   }
+  },
+  {
+   "command": "solid.box",
+   "params": {
+    "name": "Blade opening",
+    "corner": [
+     1.378,
+     0.23,
+     1.804
+    ],
+    "length": 0.244,
+    "width": 0.92,
+    "height": 0.242,
+    "operation": "cut",
+    "targets": [
+     "SM04B ivory shroud"
+    ]
+   }
+  },
+  {
+   "command": "solid.box",
+   "params": {
+    "name": "Retainer recess",
+    "corner": [
+     1.4,
+     0.74,
+     0.645
+    ],
+    "length": 0.2,
+    "width": 0.39,
+    "height": 0.39,
+    "operation": "cut",
+    "targets": [
+     "SM04B ivory shroud"
+    ]
+   }
+  },
+  {
+   "command": "solid.pattern.rectangular",
+   "params": {
+    "name": "Four terminal ways",
+    "features": [
+     "Terminal channel",
+     "Blade opening",
+     "Retainer recess"
+    ],
+    "dir1": [
+     -1,
+     0,
+     0
+    ],
+    "count1": 4,
+    "spacing1": 1
+   }
+  },
+  {
+   "command": "solid.box",
+   "params": {
+    "name": "Solder foot",
+    "corner": [
+     1.39,
+     -0.7,
+     0
+    ],
+    "length": 0.22,
+    "width": 0.93,
+    "height": 0.2,
+    "operation": "new",
+    "body_name": "J3 contact"
+   }
+  },
+  {
+   "command": "solid.box",
+   "params": {
+    "name": "Upright",
+    "corner": [
+     1.39,
+     0.03,
+     0.1
+    ],
+    "length": 0.22,
+    "width": 0.2,
+    "height": 1.925,
+    "operation": "join",
+    "targets": [
+     "J3 contact"
+    ]
+   }
+  },
+  {
+   "command": "solid.box",
+   "params": {
+    "name": "Blade",
+    "corner": [
+     1.39,
+     0.12,
+     1.825
+    ],
+    "length": 0.22,
+    "width": 3.29,
+    "height": 0.2,
+    "operation": "join",
+    "targets": [
+     "J3 contact"
+    ]
+   }
+  },
+  {
+   "command": "solid.fillet",
+   "params": {
+    "name": "Formed bends",
+    "body": "J3 contact",
+    "radius": 0.135,
+    "edges": [
+     [
+      1.5,
+      0.23,
+      0
+     ],
+     [
+      1.5,
+      0.03,
+      2.025
+     ]
+    ]
+   }
+  },
+  {
+   "command": "solid.fillet",
+   "params": {
+    "name": "Inside radii",
+    "body": "J3 contact",
+    "radius": 0.065,
+    "edges": [
+     [
+      1.5,
+      0.03,
+      0.2
+     ],
+     [
+      1.5,
+      0.23,
+      1.825
+     ]
+    ]
+   }
+  },
+  {
+   "command": "solid.chamfer",
+   "params": {
+    "name": "Contact lead-in",
+    "body": "J3 contact",
+    "distance": 0.054,
+    "edges": [
+     [
+      1.5,
+      3.41,
+      2.025
+     ],
+     [
+      1.5,
+      3.41,
+      1.825
+     ],
+     [
+      1.39,
+      3.41,
+      1.925
+     ],
+     [
+      1.61,
+      3.41,
+      1.925
+     ]
+    ]
+   }
+  },
+  {
+   "command": "solid.pattern.rectangular",
+   "params": {
+    "name": "Pitch 1 mm",
+    "bodies": [
+     "J3 contact"
+    ],
+    "dir1": [
+     -1,
+     0,
+     0
+    ],
+    "count1": 4,
+    "spacing1": 1
+   }
+  },
+  {
+   "command": "solid.box",
+   "params": {
+    "name": "Hold-down foot",
+    "corner": [
+     2.56,
+     2.73,
+     0
+    ],
+    "length": 0.44,
+    "width": 1.52,
+    "height": 0.23,
+    "operation": "new",
+    "body_name": "J3 anchor"
+   }
+  },
+  {
+   "command": "solid.box",
+   "params": {
+    "name": "Hold-down upright",
+    "corner": [
+     2.56,
+     3.73,
+     0.14
+    ],
+    "length": 0.44,
+    "width": 0.52,
+    "height": 1.16,
+    "operation": "join",
+    "targets": [
+     "J3 anchor"
+    ]
+   }
+  },
+  {
+   "command": "solid.box",
+   "params": {
+    "name": "Hold-down heel",
+    "corner": [
+     2.56,
+     2.73,
+     0.15
+    ],
+    "length": 0.44,
+    "width": 1.1,
+    "height": 0.42,
+    "operation": "join",
+    "targets": [
+     "J3 anchor"
+    ]
+   }
+  },
+  {
+   "command": "solid.box",
+   "params": {
+    "name": "Fold relief",
+    "corner": [
+     2.68,
+     3.61,
+     0.39
+    ],
+    "length": 0.45,
+    "width": 0.78,
+    "height": 0.72,
+    "operation": "cut",
+    "targets": [
+     "J3 anchor"
+    ]
+   }
+  },
+  {
+   "command": "solid.chamfer",
+   "params": {
+    "name": "Stamping lead-ins",
+    "body": "J3 anchor",
+    "distance": 0.14,
+    "edges": [
+     [
+      2.78,
+      2.73,
+      0
+     ],
+     [
+      2.78,
+      4.25,
+      0
+     ]
+    ]
+   }
+  },
+  {
+   "command": "solid.mirror",
+   "params": {
+    "name": "Opposite hold-down",
+    "plane": "YZ",
+    "bodies": [
+     "J3 anchor"
+    ]
+   }
+  },
+  {
+   "command": "appearance.assign",
+   "params": {
+    "bodies": [
+     "SM04B ivory shroud"
+    ],
+    "color": "#EEE6C9"
+   }
+  },
+  {
+   "command": "appearance.assign",
+   "params": {
+    "bodies": [
+     "J3 contact",
+     "J3 contact (2)",
+     "J3 contact (3)",
+     "J3 contact (4)",
+     "J3 anchor",
+     "J3 anchor (2)"
+    ],
+    "color": "#B8BFC6",
+    "pbr": {
+     "metallic": 0.72,
+     "dielectric_ior": 1.5,
+     "roughness": 0.32
+    }
+   }
+  },
+  {
+   "command": "component.create",
+   "params": {
+    "name": "SM04B-SRSS-TB",
+    "parent": "root",
+    "activate": false
+   }
+  },
+  {
+   "command": "component.move_bodies",
+   "params": {
+    "component": "SM04B-SRSS-TB",
+    "bodies": [
+     "SM04B ivory shroud",
+     "J3 contact",
+     "J3 contact (2)",
+     "J3 contact (3)",
+     "J3 contact (4)",
+     "J3 anchor",
+     "J3 anchor (2)"
+    ]
+   }
+  },
+  {
+   "command": "occurrence.ground",
+   "params": {
+    "occurrence": "SM04B-SRSS-TB:1",
+    "grounded": true
+   }
+  },
+  {
+   "command": "solid.box",
+   "params": {
+    "name": "Plug nose",
+    "corner": [
+     -2.165,
+     1.25,
+     0.48
+    ],
+    "length": 4.33,
+    "width": 3.35,
+    "height": 2.06,
+    "operation": "new",
+    "body_name": "SHR-04V plug"
+   }
+  },
+  {
+   "command": "solid.chamfer",
+   "params": {
+    "name": "Nose lead-in",
+    "body": "SHR-04V plug",
+    "distance": 0.09,
+    "edges": [
+     [
+      0,
+      1.25,
+      0.48
+     ],
+     [
+      0,
+      1.25,
+      2.54
+     ],
+     [
+      2.165,
+      1.25,
+      1.51
+     ],
+     [
+      -2.165,
+      1.25,
+      1.51
+     ]
+    ]
+   }
+  },
+  {
+   "command": "solid.box",
+   "params": {
+    "name": "Cable end",
+    "corner": [
+     -2.5,
+     4.35,
+     0.15
+    ],
+    "length": 5,
+    "width": 1.9,
+    "height": 2.8,
+    "operation": "join",
+    "targets": [
+     "SHR-04V plug"
+    ]
+   }
+  },
+  {
+   "command": "solid.box",
+   "params": {
+    "name": "Pull flange",
+    "corner": [
+     "-shoulder_w/2",
+     5.25,
+     0.15
+    ],
+    "length": "shoulder_w",
+    "width": 1,
+    "height": 2.8,
+    "operation": "join",
+    "targets": [
+     "SHR-04V plug"
+    ]
+   }
+  },
+  {
+   "command": "solid.fillet",
+   "params": {
+    "name": "Rounded grip",
+    "body": "SHR-04V plug",
+    "radius": 0.165,
+    "edges": [
+     [
+      0,
+      6.25,
+      2.95
+     ],
+     [
+      0,
+      6.25,
+      0.15
+     ]
+    ]
+   }
+  },
+  {
+   "command": "solid.box",
+   "params": {
+    "name": "Slide key",
+    "corner": [
+     2.08,
+     2.05,
+     1.485
+    ],
+    "length": 0.42,
+    "width": 2.41,
+    "height": 0.54,
+    "operation": "join",
+    "targets": [
+     "SHR-04V plug"
+    ]
+   }
+  },
+  {
+   "command": "solid.mirror",
+   "params": {
+    "name": "Opposite slide key",
+    "plane": "YZ",
+    "features": [
+     "Slide key"
+    ]
+   }
+  },
+  {
+   "command": "solid.chamfer",
+   "params": {
+    "name": "Key tips",
+    "body": "SHR-04V plug",
+    "distance": 0.12,
+    "edges": [
+     [
+      2.33,
+      2.05,
+      1.485
+     ],
+     [
+      2.33,
+      2.05,
+      2.025
+     ],
+     [
+      -2.33,
+      2.05,
+      1.485
+     ],
+     [
+      -2.33,
+      2.05,
+      2.025
+     ]
+    ]
+   }
+  },
+  {
+   "command": "solid.box",
+   "params": {
+    "name": "Blade inlet",
+    "corner": [
+     1.3,
+     1.12,
+     1.695
+    ],
+    "length": 0.4,
+    "width": 0.6,
+    "height": 0.46,
+    "operation": "cut",
+    "targets": [
+     "SHR-04V plug"
+    ]
+   }
+  },
+  {
+   "command": "solid.box",
+   "params": {
+    "name": "Crimp pocket",
+    "corner": [
+     1.132,
+     1.58,
+     0.81
+    ],
+    "length": 0.736,
+    "width": 3.6,
+    "height": 1.56,
+    "operation": "cut",
+    "targets": [
+     "SHR-04V plug"
+    ]
+   }
+  },
+  {
+   "command": "solid.box",
+   "params": {
+    "name": "Cable entry",
+    "corner": [
+     1.057,
+     4.88,
+     0.89
+    ],
+    "length": 0.886,
+    "width": 1.6,
+    "height": 1.47,
+    "operation": "cut",
+    "targets": [
+     "SHR-04V plug"
+    ]
+   }
+  },
+  {
+   "command": "solid.box",
+   "params": {
+    "name": "Inspection window",
+    "corner": [
+     1.16,
+     2.11,
+     0.04
+    ],
+    "length": 0.68,
+    "width": 2.88,
+    "height": 0.94,
+    "operation": "cut",
+    "targets": [
+     "SHR-04V plug"
+    ]
+   }
+  },
+  {
+   "command": "solid.box",
+   "params": {
+    "name": "Latch notch",
+    "corner": [
+     1.345,
+     1.79,
+     0.16
+    ],
+    "length": 0.31,
+    "width": 0.45,
+    "height": 0.84,
+    "operation": "cut",
+    "targets": [
+     "SHR-04V plug"
+    ]
+   }
+  },
+  {
+   "command": "solid.box",
+   "params": {
+    "name": "Top flute",
+    "corner": [
+     1.27,
+     4.3,
+     2.57
+    ],
+    "length": 0.46,
+    "width": 1.02,
+    "height": 0.52,
+    "operation": "cut",
+    "targets": [
+     "SHR-04V plug"
+    ]
+   }
+  },
+  {
+   "command": "solid.pattern.rectangular",
+   "params": {
+    "name": "Four crimp positions",
+    "features": [
+     "Blade inlet",
+     "Crimp pocket",
+     "Cable entry",
+     "Inspection window",
+     "Latch notch",
+     "Top flute"
+    ],
+    "dir1": [
+     -1,
+     0,
+     0
+    ],
+    "count1": 4,
+    "spacing1": 1
+   }
+  },
+  {
+   "command": "solid.box",
+   "params": {
+    "name": "Lance",
+    "corner": [
+     1.274,
+     2.84,
+     0.49
+    ],
+    "length": 0.452,
+    "width": 2.26,
+    "height": 0.27,
+    "operation": "join",
+    "targets": [
+     "SHR-04V plug"
+    ]
+   }
+  },
+  {
+   "command": "solid.pattern.rectangular",
+   "params": {
+    "name": "Four housing lances",
+    "features": [
+     "Lance"
+    ],
+    "dir1": [
+     -1,
+     0,
+     0
+    ],
+    "count1": 4,
+    "spacing1": 1
+   }
+  },
+  {
+   "command": "solid.box",
+   "params": {
+    "name": "Rolled socket",
+    "corner": [
+     1.17,
+     1.64,
+     0.98
+    ],
+    "length": 0.66,
+    "width": 3.9,
+    "height": 1.29,
+    "operation": "new",
+    "body_name": "SH crimp"
+   }
+  },
+  {
+   "command": "solid.box",
+   "params": {
+    "name": "Spring throat",
+    "corner": [
+     1.266,
+     1.54,
+     1.22
+    ],
+    "length": 0.468,
+    "width": 2.16,
+    "height": 0.93,
+    "operation": "cut",
+    "targets": [
+     "SH crimp"
+    ]
+   }
+  },
+  {
+   "command": "solid.box",
+   "params": {
+    "name": "Crimp channel",
+    "corner": [
+     1.26,
+     3.45,
+     1.14
+    ],
+    "length": 0.48,
+    "width": 2.24,
+    "height": 1.25,
+    "operation": "cut",
+    "targets": [
+     "SH crimp"
+    ]
+   }
+  },
+  {
+   "command": "solid.box",
+   "params": {
+    "name": "Barrel waist",
+    "corner": [
+     1.05,
+     3.18,
+     1.45
+    ],
+    "length": 0.9,
+    "width": 0.65,
+    "height": 1,
+    "operation": "cut",
+    "targets": [
+     "SH crimp"
+    ]
+   }
+  },
+  {
+   "command": "solid.chamfer",
+   "params": {
+    "name": "Spring tips",
+    "body": "SH crimp",
+    "distance": 0.065,
+    "edges": [
+     [
+      1.5,
+      1.64,
+      2.27
+     ],
+     [
+      1.5,
+      1.64,
+      0.98
+     ]
+    ]
+   }
+  },
+  {
+   "command": "solid.pattern.rectangular",
+   "params": {
+    "name": "Tin sockets",
+    "bodies": [
+     "SH crimp"
+    ],
+    "dir1": [
+     -1,
+     0,
+     0
+    ],
+    "count1": 4,
+    "spacing1": 1
+   }
+  },
+  {
+   "command": "appearance.assign",
+   "params": {
+    "bodies": [
+     "SHR-04V plug"
+    ],
+    "color": "#FEFCF3"
+   }
+  },
+  {
+   "command": "appearance.assign",
+   "params": {
+    "bodies": [
+     "SH crimp",
+     "SH crimp (2)",
+     "SH crimp (3)",
+     "SH crimp (4)"
+    ],
+    "color": "#C9CFD3",
+    "pbr": {
+     "metallic": 0.72,
+     "dielectric_ior": 1.5,
+     "roughness": 0.32
+    }
+   }
+  },
+  {
+   "command": "component.create",
+   "params": {
+    "name": "SHR-04V and crimps",
+    "parent": "root",
+    "activate": false
+   }
+  },
+  {
+   "command": "component.move_bodies",
+   "params": {
+    "component": "SHR-04V and crimps",
+    "bodies": [
+     "SHR-04V plug",
+     "SH crimp",
+     "SH crimp (2)",
+     "SH crimp (3)",
+     "SH crimp (4)"
+    ]
+   }
+  },
+  {
+   "command": "occurrence.ground",
+   "params": {
+    "occurrence": "SHR-04V and crimps:1",
+    "grounded": true
+   }
+  },
+  {
+   "command": "solid.cylinder",
+   "params": {
+    "name": "Cable exit",
+    "diameter": "lead_od",
+    "height": "lead_out + 0.71 mm",
+    "base": [
+     1.5,
+     5.54,
+     1.575
+    ],
+    "axis": "Y",
+    "operation": "new",
+    "body_name": "SH lead"
+   }
+  },
+  {
+   "command": "solid.pattern.rectangular",
+   "params": {
+    "name": "Four leads",
+    "bodies": [
+     "SH lead"
+    ],
+    "dir1": [
+     -1,
+     0,
+     0
+    ],
+    "count1": 4,
+    "spacing1": 1
+   }
+  },
+  {
+   "command": "appearance.assign",
+   "params": {
+    "bodies": [
+     "SH lead"
+    ],
+    "color": "#D82921"
+   }
+  },
+  {
+   "command": "appearance.assign",
+   "params": {
+    "bodies": [
+     "SH lead (2)"
+    ],
+    "color": "#24242A"
+   }
+  },
+  {
+   "command": "appearance.assign",
+   "params": {
+    "bodies": [
+     "SH lead (3)"
+    ],
+    "color": "#F7C619"
+   }
+  },
+  {
+   "command": "appearance.assign",
+   "params": {
+    "bodies": [
+     "SH lead (4)"
+    ],
+    "color": "#F8F8F5"
+   }
+  },
+  {
+   "command": "component.create",
+   "params": {
+    "name": "Wire exits",
+    "parent": "root",
+    "activate": false
+   }
+  },
+  {
+   "command": "component.move_bodies",
+   "params": {
+    "component": "Wire exits",
+    "bodies": [
+     "SH lead",
+     "SH lead (2)",
+     "SH lead (3)",
+     "SH lead (4)"
+    ]
+   }
+  },
+  {
+   "command": "occurrence.ground",
+   "params": {
+    "occurrence": "Wire exits:1",
+    "grounded": true
+   }
+  },
+  {
+   "command": "view.save",
+   "params": {
+    "name": "Cable end",
+    "camera": {
+     "target": [
+      0,
+      3.3,
+      1.42
+     ],
+     "yaw": 2.39,
+     "pitch": 0.56,
+     "distance": 13
+    }
+   }
+  },
+  {
+   "command": "view.save",
+   "params": {
+    "name": "Solder tails",
+    "camera": {
+     "target": [
+      0,
+      2.5,
+      1.42
+     ],
+     "yaw": -0.55,
+     "pitch": 0.59,
+     "distance": 12
+    }
+   }
+  }
+ ]
+}

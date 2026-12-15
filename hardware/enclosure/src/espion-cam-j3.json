@@ -1,0 +1,99 @@
+{
+ "commands": [
+  {
+   "command": "solid.remove",
+   "params": {
+    "bodies": ["TRIG_GND", "TRIG_STROBE", "TRIG_XVS"],
+    "name": "Omit direct-solder wiring"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "j3_back",
+    "expression": "j3_y + 0.225 mm",
+    "comment": "SM04B rear moulding face: KiCad STEP mouth Y 30.875 minus 4.25 mm, measured from the J3 signal pad row."
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "j3_base",
+    "expression": "1.6012 mm",
+    "comment": "Solder plane of J3 in the board STEP, relative to the PCB origin, not the nominal stack thickness."
+   }
+  },
+  {
+   "command": "component.insert_design",
+   "params": {
+    "name": "J3 TRIG",
+    "path": "../build/jst-sh-4.sc",
+    "structure": true
+   }
+  },
+  {
+   "command": "occurrence.move",
+   "params": {
+    "occurrence": "J3 TRIG:1",
+    "space": "world",
+    "move_grounded": true,
+    "translate": ["j3_x", "j3_back", "j3_base"]
+   }
+  },
+  {
+   "command": "occurrence.ground",
+   "params": {"occurrence": "J3 TRIG:1", "grounded": true}
+  },
+  {
+   "command": "browser.visibility",
+   "params": {"items": ["CameraFoV_79.3deg", "LedIllumination_90deg"], "visible": false}
+  },
+  {
+   "command": "appearance.assign",
+   "params": {"bodies": ["FrontShell"], "color": "#6097BF"}
+  },
+  {
+   "command": "browser.opacity",
+   "params": {"bodies": ["FrontShell"], "percent": 22}
+  },
+  {
+   "command": "inspect.section",
+   "params": {"plane": "YZ", "at": "j3_x + 0.5 mm", "save": "Through J3 pin 2"}
+  },
+  {
+   "command": "inspect.section",
+   "params": {"plane": "XY", "at": "j3_base + 1.925 mm", "save": "Through J3 blades"}
+  },
+  {
+   "command": "inspect.section",
+   "params": {"clear": true}
+  },
+  {
+   "command": "view.save",
+   "params": {
+    "name": "J3 cable exit",
+    "camera": {"target": [13.4, 30.2, 3.08], "yaw": 2.45, "pitch": 0.55, "distance": 14}
+   }
+  },
+  {
+   "command": "view.save",
+   "params": {
+    "name": "J3 side clearance",
+    "camera": {"target": [13.4, 30.2, 3.08], "yaw": -1.570796327, "pitch": 0, "distance": 11}
+   }
+  },
+  {
+   "command": "view.save",
+   "params": {
+    "name": "J3 plan",
+    "camera": {"target": [13.4, 30.2, 3.08], "yaw": 0, "pitch": 1.570796327, "distance": 16}
+   }
+  },
+  {
+   "command": "view.set_home",
+   "params": {
+    "camera": {"target": [13.4, 30.2, 3.08], "yaw": 2.45, "pitch": 0.55, "distance": 14}
+   }
+  }
+ ]
+}
