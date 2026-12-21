@@ -9,8 +9,8 @@ other file is generated into `build/` (gitignored). Licensed under CERN-OHL-P-2.
 |---|---|---|---|
 | Front shell | its front face | none | M3 heat-set inserts and the crush bumps that clamp the PCB, RESET/BOOT flexure buttons, the funnel round the lens and the LED ring, side vents, RJ45 latch chamfer, pockets over C46/C47, the top of the USB-C opening |
 | Rear shell | its back face | none (counterbores bridged in two 0.2 mm layers) | the PCB on 4 columns, the strip below the north seam with the bottom of the USB-C opening, the camera module on its cradle, the 1/4"-20 tripod thread, the rear vents, the RJ45 opening |
-| Filter ring | its rear face, including the PCB bridges | none (bridge roofs and a one-line ledge) | the 850 nm filter just in front of the lens; clips to the PCB; shields the lens from the LED ring's sideways light |
-| Filter installation base and reversible plunger | base bottom and broad installer rim | none | reusable bench tools for both assemblies, not left in the camera |
+| Filter ring | its rear face | none (short bridges over the PCB clips, two-layer lips) | the 850 nm filter just in front of the lens, under two lips; clips to the PCB; shields the lens from the LED ring's sideways light |
+| Filter installation base and reversible plunger | base bottom and broad plunger rim | none | reusable bench tools, not left in the camera |
 
 For the **first prototype with J3 fitted**, use the [prototype shells and wiring order](#j3-prototype)
 instead of removing J3. The standard shells below are for direct soldering.
@@ -44,8 +44,8 @@ User decisions, 2026-12-01:
 - **Vents.** Slots through the back under U2 and U6, plus six diamond-ended 45° slots on both the
   east and west front-shell walls so heat from U4/LEDs/U6 escapes without trapping hot air at the
   top of the case.
-- **Material:** PLA, 0.4 mm nozzle, 0.2 mm layers for the shells and base. Use the
-  [finer layer profile](#filter-fit-and-installation) for the holder and plunger.
+- **Material:** PLA, 0.4 mm nozzle, 0.20 mm layers for every part: Bambu Studio's default
+  *0.20mm Standard* profile on a P2S (user decision, 2026-12-21).
 
 User decisions, 2026-12-13 (assembly review):
 
@@ -55,9 +55,9 @@ User decisions, 2026-12-13 (assembly review):
 - **USB-C overmould recess.** Keep a pocket around the USB-C opening so the overmould
   can enter the wall. The original single-line web under the socket disappeared in print.
 - **Filter ring.** The [removable holder](#filter-fit-and-installation) sits flat on the PCB around
-  the lens opening. Three curved bridges catch behind the board. The filter sits on a flat annular seat
-  above the 45° underside bore, `filter_gap` = 0.8 mm above the nominal lens tip. The ring rises
-  above the LED domes to act as the flare shield.
+  the lens opening. Four clips catch behind the board. The filter sits on a flat annular seat
+  above the 45° underside bore, `filter_gap` = 0.8 mm above the nominal lens tip, and two lips
+  hold it down. The ring rises above the LED domes to act as the flare shield.
 - **C46 / C47.** Ø11 × 1.0 mm pockets in the inside of the front wall leave the electrolytic
   capacitors room up to their datasheet maximum height.
 - **Board clamp.** The shells meet only at the parting face. The board is clamped by crush bumps
@@ -123,6 +123,14 @@ The camera module comes from `../lib/Module_SZYTF.3dshapes/` (its drawing is not
 - **Filter ring and `module_gap`.** The ring follows `module_gap` from 3.6 to 6 mm. Below that
   the lens holder comes up into the cutout and the ring has no room; above it the view cone
   reaches the skirt.
+- **Filter lips.** Friction alone did not hold the glass, so two lips reach `lip_bite` = 0.35 mm
+  over its edge. The round view cone leaves no room for them, but the image is a rectangle: the
+  lips sit in the middle of its long sides, just outside (0.02 mm) every ray from the Ø5 lens to the
+  picture. A few degrees of turn only shade the outermost rays. This takes the image's long side to
+  run along the module's 25 mm edge (east–west), which the module drawing does not state.
+- **PCB clips.** Each clip is fixed at one end only and bends along its print lines. At 0.4 mm of
+  travel it reaches about 1.1 % strain; the earlier strips, fixed at both ends, reached about 4 %
+  and cracked. Four solid webs between the clips carry the land that sets the ring's height.
 
 ## PoE fit
 
@@ -168,55 +176,45 @@ or shield. For a dimensionally accurate printer use `--param 'skirt_comp=0 mm'`.
 printed Ø15.75 skirt, measured away from the catches, and `hook_bite` = 0.30 mm radial catch
 past the hole. Check the hooks independently: they need not shrink like the skirt.
 
-**PCB catches.** Three double-ended bridges run around the skirt, each 1.0 mm thick over
-an 80° arc (about 10.4 mm along its centre). Both ends join the fixed skirt in the first
-layer. A 45° ramp guides the centred hook into the board opening. Before installing glass,
-check that no strings or sagging strands join a bridge to the shoulder above it. Press each
-pad inward and check it returns. Test on the bare board first; stop if a bridge whitens,
-cracks or fails to spring back. Release the print by flexing the bed, not by prying on a hook.
+**PCB clips.** Four clips run around the skirt, each 0.9 mm thick (`clip_t`) with a hook at its
+free end. A 45° ramp guides the hook into the board opening. Before installing the glass, clear
+any strings between a clip and the shoulder above it, press each hook inward and check it
+returns. Release the print by flexing the bed, not by prying on a hook.
 
-**Holder and plunger only:** use a 0.20 mm first layer, then fixed 0.14 mm layers,
-0.45 mm wall lines and no supports. At the default dimensions this gives 1.10 mm from
-the rim to the seated glass and eight layers (1.12 mm) of plunger projection in OrcaSlicer.
-At 0.20 mm throughout, these can round to 1.00 and 1.20 mm respectively. The 3MF files
-set orientation, not slicer settings.
+**Slicing (P2S, Bambu Studio).** Import the 3MF files and keep the defaults: *0.20mm Standard* and
+*Bambu PLA Basic*, no supports, no variable layer height. Bambu Studio 2.8 adds no brim to these
+parts. The heights are set on 0.20 mm layers: the seat, the lips (6 layers above the seat), the
+hooks and the PCB stop. Other layer heights change the glass gap. The 3MF files set orientation,
+not slicer settings. `nix run .#bambu-studio` starts the slicer from this repo's flake.
 
-**Glass fit trials.** Three curved arms hold the edge of the glass. The through slots let the
-arms flex outward, independently of the PCB clips. Each shoe has a 0.6 mm entry ramp and a
-0.4 mm straight contact face. Clear strings from the slots and check that all three arms
-can flex and return before inserting anything. Reject any print with a damaged PCB clip.
+**Glass lips.** Two curved arms carry the lips. The glass pushes them 0.45 mm outward, then they
+click back over its edge. Clear strings from the slots and check that both arms flex and
+return. Print `filter-ring.3mf` first (1.2 mm from seat to lip, for 1.0 mm glass). If the
+glass bottoms on the seat but the lips do not click over it, print `filter-ring-looser.3mf`,
+one layer higher at 1.4 mm. Print the plunger again: the old, wider foot does not pass between the
+lips. Print it broad rim down; the last 8 layers are a raised ring (Ø6.7 outside, Ø4.3 inside).
 
-The suffix gives nominal radial spring travel, not a scale factor. Start with
-`filter-ring-spring-0.10.3mf`, then try 0.15 and 0.20 if needed. The unnumbered holder uses
-`spring_press` (default 0.15 mm). Use fresh prints and a gauge disc first. With the glass
-seated, invert over a soft tray and tap the holder repeatedly; reject a fit that shifts,
-rattles or releases the glass. Repeat after a warm run. Check for stray light through
-the new slots with the LEDs on and off. Check the slicer preview for open slots and
-continuous paths up all three clips. Print the plunger broad rim down:
-the last few layers should show a raised ring (Ø7.8 outside, Ø5.4 inside, 1.2 mm
-wide) with continuous perimeters. A flat end cannot seat the filter.
-
-1. **Off the PCB**, put the holder hooks down in the base. The slotted inner ring sits on
-   the raised support; the bridges hang free. The rim and plunger must both slide freely in the
+1. **Off the PCB**, put the holder hooks down in the base. The inner ring and both arms rest on
+   the raised support; the clips hang free. The rim and plunger must both slide freely in the
    guide without rocking. Remove any burrs. Keep particles away from the glass.
-2. With the broad end up, try the plunger in the empty holder. Its shoulder must stop on the
-   rim. Compare the printed nose projection with the measured seat depth minus the actual
-   glass thickness (nominal difference 1.12 mm). The previous 1.07 mm nose allowed for a
-   protective film. Smooth and clean the bare face; trapped grit can scratch the coating.
-   If the glass seats before the stop, do not force the shoulder down.
-3. Lay the glass flat in the entrance. Press by hand, straight down, watching through the
-   open centre. Stop at the seat or rim, whichever comes first. If the glass tilts or binds,
-   **stop**;
-   check the print and use a lighter fit, not a clamp. Check the recess at three points and
-   inspect the edge and coating. Lift the holder by the rim through the two side openings.
-4. After soldering, support the PCB and centre the holder over the opening. Reverse the
-   plunger: the broad, hollow end presses the outer rim, not the glass. Keep clear of the LED
-   domes. Press squarely until all three hooks engage and the land sits flat.
-5. To remove, disconnect power and lift the PCB clear of the camera module. Compress the
-   three release pads inward from the rear and lift the holder out. Do not pull against the
-   catches. Qualify an empty holder over ten installation/release cycles: no cracks, permanent
-   set, rattle or release when inverted and gently shaken. Repeat the retention check after
-   the thermal run. A CAD fit does not qualify a printed spring.
+2. Lay the glass flat in the entrance, on the two lip ramps. Put the plunger in, narrow foot down,
+   and press by hand, straight down, until both lips click. The foot stops on the glass, never
+   on the rim: about 0.4 mm (`press_over`) stays open under the shoulder. If the shoulder touches
+   the rim, there is no glass on the seat. If the glass tilts, **stop** and lay it flat again.
+3. Look from above: both lips must cover the edge of the glass. Then push the glass from the
+   rear with a finger through a soft cloth. It must not move out. Lift the holder by the rim
+   through the two side openings. To take the glass out, push both arms outward.
+4. After soldering, support the PCB and centre the holder over the opening, **lips north and
+   south** (toward the FFC notch and away from it). Reverse the plunger: the broad, hollow end
+   presses the outer rim, not the glass. Keep clear of the LED domes. Press squarely until all
+   four hooks engage and the land sits flat.
+5. To remove, disconnect power and lift the PCB clear of the camera module. From the rear, push the
+   hooks inward one after the other while lifting that side of the holder. Do not pull against
+   the hooks.
+
+Test an empty holder on the bare board first: no whitening, cracks or rattle. Repeat both
+retention checks after a warm run, and check for stray light through the slots with the
+LEDs on and off.
 
 ## Assembly order
 
@@ -255,7 +253,7 @@ and optics follow its parameters, a `--param` value included.
 | Output | What |
 |---|---|
 | `front-shell.3mf`, `rear-shell.3mf`, `filter-ring.3mf` | print files, each laid on its print face |
-| `filter-ring-spring-0.10.3mf`, `filter-ring-spring-0.15.3mf`, `filter-ring-spring-0.20.3mf` | glass fit trials; only the radial travel at the spring shoes changes |
+| `filter-ring-looser.3mf` | the filter ring with the lips one layer higher, if the glass does not click in |
 | `filter-installation-base.3mf`, `filter-installation-plunger.3mf` | print one of each for the bench |
 | `filter-installation-tools.sc`, `.step` | fixture at its travel stop; the editable design includes the holder for reference, the STEP contains the two tools only |
 | `espion-cam-enclosure.sc`, `.step` | the three parts |
@@ -323,7 +321,7 @@ Checks for the standard assembly, with J3 plugged in only on the prototype shell
 - **Assembly interference:** the overlaps are the intended fits:
   - the heat-set inserts in their holes;
   - the M2 screws in their pilots, and their heads on the module's mounting rings;
-  - the filter and three spring shoes in their unloaded position (default 0.15 mm radial travel);
+  - the filter and the two arms in their unloaded position (0.10 mm radial travel);
   - the heels of the snap hooks at the nominal PCB cutout (the STEP differs from the measured
     thickness and opening; use the measured dimensions to judge the fit);
   - the crush bumps on the board (the board STEP is 0.1 mm thinner than the stack-up);
@@ -339,12 +337,13 @@ Checks for the standard assembly, with J3 plugged in only on the prototype shell
   across all vertical mating faces as it lowers into place, and clears RJ45 by ≥ 0.45 mm. The
   filter ring must clear the lens holder and the LED bodies.
 - **View cone:** a cone at the 79.3° view angle from the lens tip (Ø5) reaches only the
-  filter and clears the ring bore above the filter by `fov_m` = 0.3 mm radially. The LED cones
+  filter and its two lips, which stand clear of the rectangular image inside that cone
+  ([filter lips](#geometry)). It clears the ring bore above the filter by `fov_m` = 0.3 mm radially. The LED cones
   reach past the funnel's wall: the funnel cuts each LED's beam beyond 39.7° outward, which is
   outside the camera's view at every distance.
 - **Overhangs**, from the face normals in print orientation: no downward face steeper than 45°
   from vertical, except the bed chamfers, the counterbore bridge layers, the debossed labels, the
-  ring's PCB bridge roofs and one-line land, the prototype's 4.6 mm wire-slot bridge and the tripod
+  bridged shoulder over the ring's clips, its one-line land and its lips (30° undersides, two layers), the prototype's 4.6 mm wire-slot bridge and the tripod
   thread's upper flank (60°, as any printed 60° thread). The funnel's inner face overhangs
   at 39.7° and its outer face leans the other way. The side vents end in 45° points.
 - **Funnel:** it clears every top-side part, the stems and the corner columns (part of the
@@ -382,3 +381,5 @@ Checks for the standard assembly, with J3 plugged in only on the prototype shell
 - **Flexures and printed thread.** PLA flexures are for occasional presses. The printed tripod
   thread wears with repeated mounting; a heat-set insert can replace it by changing the
   `TripodHole` feature.
+- **Filter lips and the picture.** On the first images, check that the middle of the long sides is not
+  darker than the rest. If it is, the image's long side runs north–south: turn the ring by 90°.

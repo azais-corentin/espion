@@ -18,11 +18,11 @@
   },
   {
    "command": "parameters.add",
-   "params": {"name": "base_z", "expression": "z_ft - 3.4 mm", "comment": "2.4 mm floor and 1 mm clearance under the PCB bridges"}
+   "params": {"name": "base_z", "expression": "z_ft - 3.4 mm", "comment": "2.4 mm floor and 1 mm clearance under the PCB clips"}
   },
   {
    "command": "parameters.add",
-   "params": {"name": "support_r", "expression": "spring_r + 0.175 mm", "comment": "support the glass arms without reaching the outer PCB bridges"}
+   "params": {"name": "support_r", "expression": "spring_r + 0.175 mm", "comment": "support the seat and the glass arms without reaching the PCB clips"}
   },
   {
    "command": "parameters.add",
@@ -63,14 +63,18 @@
     "operation": "cut", "targets": ["FilterBase"], "name": "Opposed rim access slots"
    }
   },
-  {"command": "body.print_face", "params": {"body": "FilterBase", "point": [5.7,1.7,-4.6]}},
+  {"command": "body.print_face", "params": {"body": "FilterBase", "point": [5.7,1.7,-4.7]}},
   {
    "command": "parameters.add",
-   "params": {"name": "nose_z", "expression": "z_seat + filter_t", "comment": "bare contact at the seated glass surface while the stop bears on the rim"}
+   "params": {"name": "press_over", "expression": "0.40 mm", "comment": "gap left under the shoulder with the glass seated: the foot stops on the glass, never on the rim"}
   },
   {
    "command": "parameters.add",
-   "params": {"name": "nose_r", "expression": "filter_d/2 - 0.10 mm", "comment": "keep the press foot off the edge of the glass"}
+   "params": {"name": "nose_z", "expression": "z_seat + filter_t - press_over", "comment": "foot, with the shoulder on the rim: 1.6 mm of projection, 8 layers of 0.20 mm"}
+  },
+  {
+   "command": "parameters.add",
+   "params": {"name": "nose_r", "expression": "lip_r - 0.20 mm", "comment": "pass between the lips"}
   },
   {
    "command": "parameters.add",
@@ -111,7 +115,7 @@
    "command": "solid.revolve",
    "params": {"sketch": "SkPlunger", "axis": "y", "operation": "new", "body_name": "FilterPlunger", "name": "Glass foot, rim stop and reverse installer"}
   },
-  {"command": "body.print_face", "params": {"body": "FilterPlunger", "point": [5.7,1.7,21.42]}},
+  {"command": "body.print_face", "params": {"body": "FilterPlunger", "point": [5.7,1.7,21.5]}},
   {"command": "appearance.assign", "params": {"bodies": ["FilterBase"], "color": "#41647B"}},
   {"command": "appearance.assign", "params": {"bodies": ["FilterPlunger"], "color": "#E6A14E"}},
   {"command": "body.print_faces", "params": {}},
