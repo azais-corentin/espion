@@ -2763,17 +2763,17 @@
   {
    "command": "parameters.add",
    "params": {
-    "name": "rib_press",
-    "expression": "0.05 mm",
-    "comment": "radial interference at the bottom of each rib; print trials 0.025, 0.05 and 0.075 mm"
+    "name": "spring_press",
+    "expression": "0.15 mm",
+    "comment": "radial travel of each free shoe against the glass; 0.10 to 0.20 mm"
    }
   },
   {
    "command": "parameters.add",
    "params": {
-    "name": "rib_h",
-    "expression": "filter_t - 0.4 mm",
-    "comment": "leave two 0.2 mm layers of clear entrance above the tapered ribs"
+    "name": "spring_r",
+    "expression": "5.85 mm",
+    "comment": "outside of each curved arm; leave two print lines at the bottom of the bore"
    }
   },
   {
@@ -2843,41 +2843,41 @@
   {
    "command": "parameters.add",
    "params": {
-    "name": "rib_t",
-    "expression": "0.8 mm",
-    "comment": "crush rib width (2 nozzle widths)"
-   }
-  },
-  {
-   "command": "parameters.add",
-   "params": {
-    "name": "fin_r",
-    "expression": "skirt_r - 0.2 mm",
-    "comment": "recess the flat finger so even its corners clear the circular opening"
-   }
-  },
-  {
-   "command": "parameters.add",
-   "params": {
-    "name": "fin_t",
-    "expression": "0.8 mm",
-    "comment": "snap finger thickness"
-   }
-  },
-  {
-   "command": "parameters.add",
-   "params": {
-    "name": "fin_w",
-    "expression": "2.4 mm",
-    "comment": "narrower flexure, with a square rear release pad"
-   }
-  },
-  {
-   "command": "parameters.add",
-   "params": {
-    "name": "fin_slot",
+    "name": "spring_slot",
     "expression": "0.7 mm",
-    "comment": "side and inward travel clearance for rear release"
+    "comment": "through clearance behind the glass arms, opening into the PCB bridge reliefs"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "bridge_angle",
+    "expression": "80 deg",
+    "comment": "free arc between solid roots; three 80 degree bridges separated by 40 degree webs"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "bridge_t",
+    "expression": "1.0 mm",
+    "comment": "radial wall, continuous along the print lines from root to root"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "bridge_gap",
+    "expression": "0.8 mm",
+    "comment": "inward relief behind the PCB bridge; keep clear of the anvil and glass arms"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "bridge_top",
+    "expression": "0.35 mm",
+    "comment": "top of moving strip above PCB back; air gap above it to the fixed shoulder"
    }
   },
   {
@@ -2908,8 +2908,8 @@
    "command": "parameters.add",
    "params": {
     "name": "hk_land",
-    "expression": "0.48 mm",
-    "comment": "straight release pad below the catch, before the 45 degree insertion ramp"
+    "expression": "0.68 mm",
+    "comment": "straight rear release pad between locking face and 45 degree entry ramp"
    }
   },
   {
@@ -2924,8 +2924,8 @@
    "command": "parameters.add",
    "params": {
     "name": "z_ft",
-    "expression": "z_hk - hk_land - (hk_r - fin_r)",
-    "comment": "finger tips: ring bottom and print bed (45 deg lead-in above)"
+    "expression": "z_hk - hk_land - (hk_r - skirt_r)",
+    "comment": "bridge, fixed webs and glass spring roots all start on the print bed"
    }
   },
   {
@@ -2955,9 +2955,9 @@
   {
    "command": "parameters.add",
    "params": {
-    "name": "z_fr",
-    "expression": "ring_top - 0.6 mm",
-    "comment": "three layers over the relieved finger roots"
+    "name": "hook_angle",
+    "expression": "18 deg",
+    "comment": "centred rear release pad, 2.5 mm wide at the skirt"
    }
   },
   {
@@ -3065,19 +3065,19 @@
   {
    "command": "sketch.create",
    "params": {
-    "plane": {"origin": ["lens_x", "lens_y", "z_seat"], "x_dir": [1,0,0], "y_dir": [0,0,1]},
-    "name": "SkPocketRib"
+    "plane": {"origin": ["lens_x", "lens_y", "z_seat"], "x_dir": [0.2588190451,0.9659258263,0], "y_dir": [0,0,1]},
+    "name": "SkGlassShoe"
    }
   },
   {
    "command": "sketch.line",
    "params": {
     "points": [
-     ["filter_d/2 - rib_press", "-0.05 mm"],
+     ["filter_d/2 - spring_press", "-0.05 mm"],
      ["pocket_d/2 + 0.1 mm", "-0.05 mm"],
-     ["pocket_d/2 + 0.1 mm", "rib_h"],
-     ["pocket_d/2", "rib_h"],
-     ["filter_d/2 - rib_press", "rib_h - 0.4 mm"]
+     ["pocket_d/2 + 0.1 mm", "filter_t"],
+     ["pocket_d/2", "filter_t"],
+     ["filter_d/2 - spring_press", "filter_t - 0.6 mm"]
     ],
     "closed": true
    }
@@ -3087,160 +3087,83 @@
    "params": {}
   },
   {
-   "command": "solid.extrude",
+   "command": "solid.revolve",
    "params": {
-    "sketch": "SkPocketRib",
-    "direction": "symmetric",
-    "distance": "rib_t",
-    "operation": "join",
-    "targets": [
-     "FilterRing"
-    ],
-    "name": "PocketRib"
+    "sketch": "SkGlassShoe", "axis": "y", "direction": "symmetric", "angle": "22 deg",
+    "operation": "join", "targets": ["FilterRing"], "name": "GlassShoe"
    }
   },
   {
-   "command": "solid.pattern.circular",
+   "command": "sketch.create",
    "params": {
-    "features": [
-     "PocketRib"
+    "plane": {"origin": ["lens_x","lens_y",0], "x_dir": [0.7071067812,0.7071067812,0], "y_dir": [0,0,1]},
+    "name": "SkArmInside"
+   }
+  },
+  {
+   "command": "sketch.line",
+   "params": {
+    "points": [
+     ["3 mm","z_ft - 1 mm"], ["spring_r - 1.15 mm","z_ft - 1 mm"],
+     ["spring_r - 1.15 mm","ring_top + 1 mm"], ["3 mm","ring_top + 1 mm"]
     ],
-    "axis": {
-     "origin": [
-      "lens_x",
-      "lens_y",
-      "0 mm"
-     ],
-     "dir": [
-      0,
-      0,
-      1
-     ]
-    },
-    "count": 3,
-    "name": "CrushRibs"
+    "closed": true
+   }
+  },
+  {"command": "sketch.finish", "params": {}},
+  {
+   "command": "solid.revolve",
+   "params": {
+    "sketch": "SkArmInside", "axis": "y", "direction": "symmetric", "angle": "42 deg",
+    "operation": "cut", "targets": ["FilterRing"], "name": "ArmInside"
+   }
+  },
+  {
+   "command": "sketch.create",
+   "params": {
+    "plane": {"origin": ["lens_x","lens_y",0], "x_dir": [0.5,0.8660254038,0], "y_dir": [0,0,1]},
+    "name": "SkArmSlot"
+   }
+  },
+  {
+   "command": "sketch.line",
+   "params": {
+    "points": [
+     ["spring_r","z_ft - 1 mm"], ["spring_r + spring_slot","z_ft - 1 mm"],
+     ["spring_r + spring_slot","ring_top + 1 mm"], ["spring_r","ring_top + 1 mm"]
+    ],
+    "closed": true
+   }
+  },
+  {"command": "sketch.finish", "params": {}},
+  {
+   "command": "solid.revolve",
+   "params": {
+    "sketch": "SkArmSlot", "axis": "y", "direction": "symmetric", "angle": "70 deg",
+    "operation": "cut", "targets": ["FilterRing"], "name": "ArmSlot"
+   }
+  },
+  {
+   "command": "solid.cylinder",
+   "params": {
+    "base": ["lens_x + (spring_r + spring_slot/2)*cos(26 deg)", "lens_y + (spring_r + spring_slot/2)*sin(26 deg)", "z_ft - 1 mm"],
+    "radius": "spring_slot/2 + 0.05 mm", "height": "ring_top - z_ft + 2 mm",
+    "operation": "cut", "targets": ["FilterRing"], "name": "RoundSlotRoot"
    }
   },
   {
    "command": "solid.box",
    "params": {
-    "corner": [
-     "lens_x + fin_r - fin_t - fin_slot",
-     "lens_y - fin_w/2 - fin_slot",
-     "z_ft - 0.1 mm"
-    ],
-    "length": "fin_t + fin_slot + 0.45 mm",
-    "width": "fin_w + 2*fin_slot",
-    "height": "z_fr - z_ft + 0.1 mm",
-    "operation": "cut",
-    "targets": [
-     "FilterRing"
-    ],
-    "name": "FingerCavity"
-   }
-  },
-  {
-   "command": "sketch.create",
-   "params": {
-    "plane": {
-     "origin": [
-      "lens_x",
-      "lens_y",
-      0
-     ],
-     "x_dir": [
-      1,
-      0,
-      0
-     ],
-     "y_dir": [
-      0,
-      0,
-      1
-     ]
-    },
-    "name": "SkFinger"
-   }
-  },
-  {
-   "command": "sketch.line",
-   "params": {
-    "points": [
-     [
-      "fin_r - fin_t",
-      "z_ft"
-     ],
-     [
-      "fin_r",
-      "z_ft"
-     ],
-     [
-      "hk_r",
-      "z_hk - hk_land"
-     ],
-     [
-      "hk_r",
-      "z_hk"
-     ],
-     [
-      "hk_r - hk_shelf",
-      "z_hk"
-     ],
-     [
-      "fin_r",
-      "0.12 mm"
-     ],
-     [
-      "fin_r",
-      "z_fr - 0.3 mm"
-     ],
-     [
-      "fin_r + 0.3 mm",
-      "z_fr"
-     ],
-     [
-      "fin_r + 0.3 mm",
-      "z_fr + 0.1 mm"
-     ],
-     [
-      "fin_r - fin_t - 0.3 mm",
-      "z_fr + 0.1 mm"
-     ],
-     [
-      "fin_r - fin_t - 0.3 mm",
-      "z_fr"
-     ],
-     [
-      "fin_r - fin_t",
-      "z_fr - 0.3 mm"
-     ]
-    ],
-    "closed": true
-   }
-  },
-  {
-   "command": "sketch.finish",
-   "params": {}
-  },
-  {
-   "command": "solid.extrude",
-   "params": {
-    "sketch": "SkFinger",
-    "direction": "symmetric",
-    "distance": "fin_w",
-    "operation": "join",
-    "targets": [
-     "FilterRing"
-    ],
-    "name": "Finger"
+    "corner": ["lens_x - 0.6 mm", "lens_y + 3 mm", "z_ft - 1 mm"],
+    "length": "1.2 mm", "width": "spring_r + spring_slot - 3.05 mm", "height": "ring_top - z_ft + 2 mm",
+    "operation": "cut", "targets": ["FilterRing"], "name": "FreeShoeEnd"
    }
   },
   {
    "command": "solid.pattern.circular",
    "params": {
     "features": [
-     "FingerCavity",
-     "Finger"
+     "GlassShoe", "ArmInside", "ArmSlot", "RoundSlotRoot", "FreeShoeEnd"
     ],
     "axis": {
      "origin": [
@@ -3255,35 +3178,58 @@
      ]
     },
     "count": 3,
-    "name": "Fingers"
+    "name": "GlassSprings"
    }
   },
   {
    "command": "sketch.create",
    "params": {
-    "plane": "XY",
-    "offset": "z_ft - 0.1 mm",
-    "name": "SkHookTrim"
+    "plane": {"origin": ["lens_x","lens_y",0], "x_dir": [-1,0,0], "y_dir": [0,0,1]},
+    "name": "SkBridgeRelief"
    }
   },
   {
-   "command": "sketch.circle.center",
+   "command": "sketch.line",
    "params": {
-    "center": [
-     "lens_x",
-     "lens_y"
+    "points": [
+     ["skirt_r - bridge_t - bridge_gap", "z_ft - 0.1 mm"],
+     ["skirt_r - bridge_t", "z_ft - 0.1 mm"],
+     ["skirt_r - bridge_t", "bridge_top"],
+     ["land_r + 0.1 mm", "bridge_top"],
+     ["land_r + 0.1 mm", "ring_board_t"],
+     ["skirt_r - bridge_t - bridge_gap", "ring_board_t"]
     ],
-    "radius": "hk_r"
+    "closed": true
+   }
+  },
+  {"command": "sketch.finish", "params": {}},
+  {
+   "command": "solid.revolve",
+   "params": {
+    "sketch": "SkBridgeRelief", "axis": "y", "direction": "symmetric", "angle": "bridge_angle",
+    "operation": "cut", "targets": ["FilterRing"], "name": "BridgeRelief"
    }
   },
   {
-   "command": "sketch.circle.center",
+   "command": "sketch.create",
    "params": {
-    "center": [
-     "lens_x",
-     "lens_y"
+    "plane": {"origin": ["lens_x","lens_y",0], "x_dir": [-1,0,0], "y_dir": [0,0,1]},
+    "name": "SkBridgeCatch"
+   }
+  },
+  {
+   "command": "sketch.line",
+   "params": {
+    "points": [
+     ["skirt_r - 0.1 mm", "z_ft"],
+     ["skirt_r", "z_ft"],
+     ["hk_r", "z_hk - hk_land"],
+     ["hk_r", "z_hk"],
+     ["hk_r - hk_shelf", "z_hk"],
+     ["skirt_r", "0.12 mm"],
+     ["skirt_r - 0.1 mm", "0.12 mm"]
     ],
-    "radius": "hk_r + 2 mm"
+    "closed": true
    }
   },
   {
@@ -3291,15 +3237,33 @@
    "params": {}
   },
   {
-   "command": "solid.extrude",
+   "command": "solid.revolve",
    "params": {
-    "sketch": "SkHookTrim",
-    "distance": "-z_ft + 0.1 mm",
-    "operation": "cut",
-    "targets": [
-     "FilterRing"
+    "sketch": "SkBridgeCatch", "axis": "y", "direction": "symmetric", "angle": "hook_angle",
+    "operation": "join", "targets": ["FilterRing"], "name": "BridgeCatch"
+   }
+  },
+  {
+   "command": "solid.pattern.circular",
+   "params": {
+    "features": [
+     "BridgeRelief",
+     "BridgeCatch"
     ],
-    "name": "HookTrim"
+    "axis": {
+     "origin": [
+      "lens_x",
+      "lens_y",
+      "0 mm"
+     ],
+     "dir": [
+      0,
+      0,
+      1
+     ]
+    },
+    "count": 3,
+    "name": "PCBBridges"
    }
   },
   {
@@ -3447,7 +3411,7 @@
    "params": {
     "body": "FilterRing",
     "point": [
-     -8.5,
+     -9.775,
      1.7,
      0
     ]

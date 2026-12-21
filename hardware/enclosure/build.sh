@@ -23,10 +23,10 @@ solidcraft-cli run src/espion-cam-enclosure.json --script-relative --param-check
 # The fixture and fit trials inherit the same ring dimensions, including any --param above.
 solidcraft-cli run src/filter-installation-tools.json --script-relative --param-check strict \
   --in build/espion-cam-enclosure.sc --save build/filter-installation-tools.sc --quiet
-for press in 0.025 0.050 0.075; do
-  solidcraft-cli run - --in build/espion-cam-enclosure.sc --param "rib_press=$press mm" \
+for press in 0.10 0.15 0.20; do
+  solidcraft-cli run - --in build/espion-cam-enclosure.sc --param "spring_press=$press mm" \
     --param-check strict --quiet <<EOF
-{"commands":[{"command":"file.export","params":{"path":"build/filter-ring-$press.3mf","bodies":["FilterRing"],"lay_on_print_faces":true}}]}
+{"commands":[{"command":"file.export","params":{"path":"build/filter-ring-spring-$press.3mf","bodies":["FilterRing"],"lay_on_print_faces":true}}]}
 EOF
 done
 

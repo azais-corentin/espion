@@ -18,11 +18,11 @@
   },
   {
    "command": "parameters.add",
-   "params": {"name": "base_z", "expression": "z_ft - 3.4 mm", "comment": "2.4 mm floor and 1 mm clearance under the release fingers"}
+   "params": {"name": "base_z", "expression": "z_ft - 3.4 mm", "comment": "2.4 mm floor and 1 mm clearance under the PCB bridges"}
   },
   {
    "command": "parameters.add",
-   "params": {"name": "support_r", "expression": "fin_r - fin_t - fin_slot - 0.25 mm", "comment": "outer edge of the anvil, inboard of the three finger cavities"}
+   "params": {"name": "support_r", "expression": "spring_r + 0.175 mm", "comment": "support the glass arms without reaching the outer PCB bridges"}
   },
   {
    "command": "parameters.add",
@@ -66,11 +66,7 @@
   {"command": "body.print_face", "params": {"body": "FilterBase", "point": [5.7,1.7,-4.6]}},
   {
    "command": "parameters.add",
-   "params": {"name": "facing_t", "expression": "0.05 mm", "comment": "compressed thickness of clean optical facing on the nose (0 to 0.10 mm); stop bears on the rim"}
-  },
-  {
-   "command": "parameters.add",
-   "params": {"name": "nose_z", "expression": "z_seat + filter_t + facing_t", "comment": "press in the fully seated position"}
+   "params": {"name": "nose_z", "expression": "z_seat + filter_t", "comment": "bare contact at the seated glass surface while the stop bears on the rim"}
   },
   {
    "command": "parameters.add",
@@ -78,7 +74,7 @@
   },
   {
    "command": "parameters.add",
-   "params": {"name": "nose_bore", "expression": "nose_r - 0.4 mm", "comment": "open centre for inspection, one line of annular contact"}
+   "params": {"name": "nose_bore", "expression": "nose_r - 1.2 mm", "comment": "inspection bore radius; leave a multi-perimeter contact ring for a 0.4 mm nozzle"}
   },
   {
    "command": "parameters.add",
