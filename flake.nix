@@ -48,6 +48,8 @@
             import nixpkgs {
               inherit system;
               overlays = [ rust-overlay.overlays.default ];
+              # Bambu Studio only: it bundles a proprietary network plugin.
+              config.allowUnfreePredicate = pkg: nixpkgs.lib.getName pkg == "bambu-studio";
             }
           )
         );
@@ -70,6 +72,10 @@
           };
           entry = "espion-cam/espion-cam.kicad_pro";
         };
+
+        # Slicer for the 3D-printed parts (hardware/enclosure): `nix run .#bambu-studio`.
+        # Not in the dev shell: it is unfree, so cache.nixos.org does not have it and it may compile.
+        inherit (pkgs) bambu-studio;
       });
 
       devShells = forAllSystems (
