@@ -2756,32 +2756,56 @@
    "command": "parameters.add",
    "params": {
     "name": "pocket_d",
-    "expression": "8.4 mm",
-    "comment": "filter pocket (0.2 mm radial clearance; crush ribs hold the filter)"
+    "expression": "filter_d + 0.4 mm",
+    "comment": "unobstructed entrance, 0.2 mm radial clearance"
    }
   },
   {
    "command": "parameters.add",
    "params": {
-    "name": "pocket_h",
-    "expression": "1.0 mm",
-    "comment": "filter pocket depth (matches filter_t; RingViewCone flares above)"
+    "name": "rib_press",
+    "expression": "0.05 mm",
+    "comment": "radial interference at the bottom of each rib; print trials 0.025, 0.05 and 0.075 mm"
    }
   },
   {
    "command": "parameters.add",
    "params": {
-    "name": "cut_r",
-    "expression": "8.0 mm",
-    "comment": "board lens cutout radius"
+    "name": "rib_h",
+    "expression": "filter_t - 0.4 mm",
+    "comment": "leave two 0.2 mm layers of clear entrance above the tapered ribs"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "ring_board_t",
+    "expression": "1.61 mm",
+    "comment": "measured board thickness at the ring; independent of the shell stack-up"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "cut_d",
+    "expression": "16.15 mm",
+    "comment": "measured routed opening, not the nominal KiCad cutout"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "skirt_comp",
+    "expression": "0.10 mm",
+    "comment": "radial print correction for the skirt and hooks only (15.4 mm printed at 15.2); 0 to 0.10 mm"
    }
   },
   {
    "command": "parameters.add",
    "params": {
     "name": "skirt_r",
-    "expression": "7.7 mm",
-    "comment": "ring skirt and fingers below the shoulder: clears cutout and keeps finger roots outside FoV at module_gap 6"
+    "expression": "cut_d/2 - 0.20 mm + skirt_comp",
+    "comment": "target 0.20 mm radial running clearance after printing"
    }
   },
   {
@@ -2796,7 +2820,7 @@
    "command": "parameters.add",
    "params": {
     "name": "ring_top",
-    "expression": "max(z_led + 0.5 mm, z_seat + pocket_h)",
+    "expression": "max(z_led + 0.5 mm, z_seat + filter_t)",
     "comment": "flare shield top: above max-height (2.55 mm) LED domes, clear of FoV at module_gap 6"
    }
   },
@@ -2811,9 +2835,9 @@
   {
    "command": "parameters.add",
    "params": {
-    "name": "z_sh",
-    "expression": "pcb_t - (cut_r - skirt_r)",
-    "comment": "45 deg shoulder start: the shoulder rests on the cutout's top edge"
+    "name": "land_r",
+    "expression": "skirt_r + 0.4 mm",
+    "comment": "flat annular PCB stop, one nozzle width before the 45 degree flare"
    }
   },
   {
@@ -2822,6 +2846,14 @@
     "name": "rib_t",
     "expression": "0.8 mm",
     "comment": "crush rib width (2 nozzle widths)"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "fin_r",
+    "expression": "skirt_r - 0.2 mm",
+    "comment": "recess the flat finger so even its corners clear the circular opening"
    }
   },
   {
@@ -2836,55 +2868,63 @@
    "command": "parameters.add",
    "params": {
     "name": "fin_w",
-    "expression": "2.8 mm",
-    "comment": "snap finger width (outer corners r 7.83 inside a tight cutout)"
+    "expression": "2.4 mm",
+    "comment": "narrower flexure, with a square rear release pad"
    }
   },
   {
    "command": "parameters.add",
    "params": {
     "name": "fin_slot",
-    "expression": "0.6 mm",
-    "comment": "slots round each finger: clears full inward deflection"
+    "expression": "0.7 mm",
+    "comment": "side and inward travel clearance for rear release"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "hook_bite",
+    "expression": "0.30 mm",
+    "comment": "target radial engagement after printing (0.25 to 0.35 mm)"
    }
   },
   {
    "command": "parameters.add",
    "params": {
     "name": "hk_r",
-    "expression": "cut_r + 0.25 mm",
-    "comment": "snap hook outer radius: catches under the cutout's bottom edge with low Z-layer strain"
+    "expression": "cut_d/2 + hook_bite + skirt_comp",
+    "comment": "hook OD follows the measured hole, not the skirt running clearance"
    }
   },
   {
    "command": "parameters.add",
    "params": {
-    "name": "hk_play",
-    "expression": "0.3 mm",
-    "comment": "hook outer tip below the board's bottom face; wedge ramp above preloads the shoulder"
+    "name": "hk_shelf",
+    "expression": "0.25 mm",
+    "comment": "flat locking face at the hook tip; the short inner ramp takes up play"
    }
   },
   {
    "command": "parameters.add",
    "params": {
     "name": "hk_land",
-    "expression": "0.2 mm",
-    "comment": "straight part of the hook below its wedge face"
+    "expression": "0.48 mm",
+    "comment": "straight release pad below the catch, before the 45 degree insertion ramp"
    }
   },
   {
    "command": "parameters.add",
    "params": {
     "name": "z_hk",
-    "expression": "-hk_play",
-    "comment": "hook outer tip top"
+    "expression": "-0.02 mm",
+    "comment": "flat shelf just below the PCB underside when the annular stop is seated"
    }
   },
   {
    "command": "parameters.add",
    "params": {
     "name": "z_ft",
-    "expression": "z_hk - hk_land - (hk_r - skirt_r)",
+    "expression": "z_hk - hk_land - (hk_r - fin_r)",
     "comment": "finger tips: ring bottom and print bed (45 deg lead-in above)"
    }
   },
@@ -2916,8 +2956,8 @@
    "command": "parameters.add",
    "params": {
     "name": "z_fr",
-    "expression": "ring_top - 0.5 mm",
-    "comment": "finger root"
+    "expression": "ring_top - 0.6 mm",
+    "comment": "three layers over the relieved finger roots"
    }
   },
   {
@@ -2929,7 +2969,7 @@
      "lens_y",
      "z_ft"
     ],
-    "height": "z_sh + ring_r - skirt_r - z_ft",
+    "height": "ring_board_t + ring_r - land_r - z_ft",
     "operation": "new",
     "body_name": "FilterRing",
     "name": "RingSkirt"
@@ -2938,14 +2978,14 @@
   {
    "command": "solid.cone",
    "params": {
-    "radius": "skirt_r",
+    "radius": "land_r",
     "top_radius": "ring_r",
     "base": [
      "lens_x",
      "lens_y",
-     "z_sh"
+     "ring_board_t"
     ],
-    "height": "ring_r - skirt_r",
+    "height": "ring_r - land_r",
     "operation": "join",
     "targets": [
      "FilterRing"
@@ -2960,9 +3000,9 @@
     "base": [
      "lens_x",
      "lens_y",
-     "z_sh + ring_r - skirt_r"
+     "ring_board_t + ring_r - land_r"
     ],
-    "height": "ring_top - z_sh - (ring_r - skirt_r)",
+    "height": "ring_top - ring_board_t - (ring_r - land_r)",
     "operation": "join",
     "targets": [
      "FilterRing"
@@ -3014,7 +3054,7 @@
      "lens_y",
      "z_seat"
     ],
-    "height": "pocket_h + 0.1 mm",
+    "height": "filter_t + 0.1 mm",
     "operation": "cut",
     "targets": [
      "FilterRing"
@@ -3023,16 +3063,35 @@
    }
   },
   {
-   "command": "solid.box",
+   "command": "sketch.create",
    "params": {
-    "corner": [
-     "lens_x + filter_d/2 - 0.1 mm",
-     "lens_y - rib_t/2",
-     "z_seat - 0.05 mm"
+    "plane": {"origin": ["lens_x", "lens_y", "z_seat"], "x_dir": [1,0,0], "y_dir": [0,0,1]},
+    "name": "SkPocketRib"
+   }
+  },
+  {
+   "command": "sketch.line",
+   "params": {
+    "points": [
+     ["filter_d/2 - rib_press", "-0.05 mm"],
+     ["pocket_d/2 + 0.1 mm", "-0.05 mm"],
+     ["pocket_d/2 + 0.1 mm", "rib_h"],
+     ["pocket_d/2", "rib_h"],
+     ["filter_d/2 - rib_press", "rib_h - 0.4 mm"]
     ],
-    "length": "pocket_d/2 - filter_d/2 + 0.1 mm + 0.1 mm",
-    "width": "rib_t",
-    "height": "filter_t - 0.2 mm + 0.05 mm",
+    "closed": true
+   }
+  },
+  {
+   "command": "sketch.finish",
+   "params": {}
+  },
+  {
+   "command": "solid.extrude",
+   "params": {
+    "sketch": "SkPocketRib",
+    "direction": "symmetric",
+    "distance": "rib_t",
     "operation": "join",
     "targets": [
      "FilterRing"
@@ -3066,11 +3125,11 @@
    "command": "solid.box",
    "params": {
     "corner": [
-     "lens_x + skirt_r - fin_t - fin_slot",
+     "lens_x + fin_r - fin_t - fin_slot",
      "lens_y - fin_w/2 - fin_slot",
      "z_ft - 0.1 mm"
     ],
-    "length": "fin_t + 2*fin_slot",
+    "length": "fin_t + fin_slot + 0.45 mm",
     "width": "fin_w + 2*fin_slot",
     "height": "z_fr - z_ft + 0.1 mm",
     "operation": "cut",
@@ -3108,11 +3167,11 @@
    "params": {
     "points": [
      [
-      "skirt_r - fin_t",
+      "fin_r - fin_t",
       "z_ft"
      ],
      [
-      "skirt_r",
+      "fin_r",
       "z_ft"
      ],
      [
@@ -3124,24 +3183,36 @@
       "z_hk"
      ],
      [
-      "skirt_r",
-      "0.3 mm"
+      "hk_r - hk_shelf",
+      "z_hk"
      ],
      [
-      "skirt_r",
-      "z_fr - 0.4 mm"
+      "fin_r",
+      "0.12 mm"
      ],
      [
-      "skirt_r + 0.4 mm",
+      "fin_r",
+      "z_fr - 0.3 mm"
+     ],
+     [
+      "fin_r + 0.3 mm",
       "z_fr"
      ],
      [
-      "skirt_r + 0.4 mm",
+      "fin_r + 0.3 mm",
       "z_fr + 0.1 mm"
      ],
      [
-      "skirt_r - fin_t",
+      "fin_r - fin_t - 0.3 mm",
       "z_fr + 0.1 mm"
+     ],
+     [
+      "fin_r - fin_t - 0.3 mm",
+      "z_fr"
+     ],
+     [
+      "fin_r - fin_t",
+      "z_fr - 0.3 mm"
      ]
     ],
     "closed": true
