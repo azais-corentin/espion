@@ -99,7 +99,7 @@
     "base": [
      "lens_x",
      "lens_y",
-     "z_seat"
+     "fh_press_z"
     ],
     "operation": "new",
     "body_name": "IRFilter_850nm_D8x1",

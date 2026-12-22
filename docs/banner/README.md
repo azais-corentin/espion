@@ -3,7 +3,7 @@
 The banner at the top of the repository's README is an animated SVG of espion-cam in a 14 s loop:
 
 1. The board's KiCad layers (every copper layer, the front silkscreen and the outline), laid on the board's plane, with every hole cut out.
-2. A cyan highlight sweeps out from the optical axis, revealing the assembled board with its filter snapped into the lens cutout. The reveal follows the 3D surfaces. Below the near edge it follows the projected board plane so the Ethernet jack grows out of the board.
+2. A cyan highlight sweeps out from the optical axis, revealing the assembled board with its filter in the lens cutout. The reveal follows the 3D surfaces. Below the near edge it follows the projected board plane so the Ethernet jack grows out of the board.
 3. The rear shell carries the camera module up from below. The front shell follows from above. They pause apart from 5.2 to 6.6 s, then close around the board. A reflection crosses the filter while the camera is at rest.
 4. The front lifts first at 10.8 s. The tray follows, and the iris closes back to the KiCad layers.
 
@@ -20,7 +20,7 @@ One fixed orthographic camera sees every state, so the board stays in the same p
 
 | Still | Used for |
 |---|---|
-| `board.png` | The 3D board with the filter ring and glass, without floor or shells. |
+| `board.png` | The 3D board with the filter holder and glass, without floor or shells. |
 | `case.png` | The board in its enclosure at rest, with a transparent background so the lighting never changes behind the text. |
 | `front.png`, `rear.png` | The front keeps the assembled lighting. The open rear shell is lit without the board or front shell above it so its interior stays visible during the slide. |
 | `board_shaded.png`, `rear_shaded.png` | Each part with shadows from the rest of the assembly. They fade in as the shells approach the board. |

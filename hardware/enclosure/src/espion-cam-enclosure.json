@@ -2693,7 +2693,7 @@
    "params": {
     "name": "lens_r",
     "expression": "2.5 mm",
-    "comment": "lens radius (\u00d85)"
+    "comment": "lens radius (Ø5)"
    }
   },
   {
@@ -2707,25 +2707,9 @@
   {
    "command": "parameters.add",
    "params": {
-    "name": "blk_h",
-    "expression": "4.5 mm",
-    "comment": "lens holder block height above the module front face (estimated from the drawing)"
-   }
-  },
-  {
-   "command": "parameters.add",
-   "params": {
-    "name": "z_blk",
-    "expression": "blk_h - module_gap",
-    "comment": "lens holder block top"
-   }
-  },
-  {
-   "command": "parameters.add",
-   "params": {
     "name": "filter_d",
     "expression": "8.0 mm",
-    "comment": "850 nm band-pass filter \u00d88 x 1.0"
+    "comment": "850 nm band-pass filter Ø8 x 1.0"
    }
   },
   {
@@ -2733,486 +2717,414 @@
    "params": {
     "name": "filter_t",
     "expression": "1.0 mm",
-    "comment": "filter thickness"
+    "comment": "measured filter thickness"
    }
   },
   {
    "command": "parameters.add",
    "params": {
-    "name": "filter_gap",
-    "expression": "0.8 mm",
-    "comment": "filter underside above the lens tip: clears lens tip (+-0.2), board (+-0.16), cutout and print tolerance"
-   }
-  },
-  {
-   "command": "parameters.add",
-   "params": {
-    "name": "z_seat",
-    "expression": "z_tip + filter_gap",
-    "comment": "filter seat"
-   }
-  },
-  {
-   "command": "parameters.add",
-   "params": {
-    "name": "pocket_d",
-    "expression": "filter_d + 0.4 mm",
-    "comment": "unobstructed entrance, 0.2 mm radial clearance"
-   }
-  },
-  {
-   "command": "parameters.add",
-   "params": {
-    "name": "spring_press",
-    "expression": "0.10 mm",
-    "comment": "radial travel left in each arm with the glass seated: stops it rattling; the lip holds it"
-   }
-  },
-  {
-   "command": "parameters.add",
-   "params": {
-    "name": "lip_bite",
-    "expression": "0.35 mm",
-    "comment": "how far each lip reaches over the seated glass; more enters the lens view"
-   }
-  },
-  {
-   "command": "parameters.add",
-   "params": {
-    "name": "glass_gap",
-    "expression": "filter_t + 0.20 mm",
-    "comment": "seat to lip underside: 6 layers of 0.20 mm; add one layer (0.20 mm) if the glass does not click in"
-   }
-  },
-  {
-   "command": "parameters.add",
-   "params": {
-    "name": "lip_r",
-    "expression": "filter_d/2 - spring_press - lip_bite",
-    "comment": "lip tip, arm unloaded"
-   }
-  },
-  {
-   "command": "parameters.add",
-   "params": {
-    "name": "spring_r",
-    "expression": "5.85 mm",
-    "comment": "outside of each curved arm; leave two print lines at the bottom of the bore"
-   }
-  },
-  {
-   "command": "parameters.add",
-   "params": {
-    "name": "spring_t",
-    "expression": "1.0 mm",
-    "comment": "arm wall; about 0.9 % strain as the lip passes the glass"
-   }
-  },
-  {
-   "command": "parameters.add",
-   "params": {
-    "name": "ring_board_t",
-    "expression": "1.61 mm",
-    "comment": "measured board thickness at the ring; independent of the shell stack-up"
-   }
-  },
-  {
-   "command": "parameters.add",
-   "params": {
-    "name": "land_z",
-    "expression": "ring_board_t + 0.06 mm",
-    "comment": "PCB stop; prints at 1.70 mm in 0.20 mm layers, so the hooks reach under the board"
-   }
-  },
-  {
-   "command": "parameters.add",
-   "params": {
-    "name": "cut_d",
+    "name": "fh_hole_d",
     "expression": "16.15 mm",
-    "comment": "measured routed opening, not the nominal KiCad cutout"
+    "comment": "measured routed lens hole, not the nominal KiCad cutout"
    }
   },
   {
    "command": "parameters.add",
    "params": {
-    "name": "skirt_comp",
-    "expression": "0.10 mm",
-    "comment": "radial print correction for the skirt and hooks only (15.4 mm printed at 15.2); 0 to 0.10 mm"
+    "name": "fh_board_t",
+    "expression": "1.615 mm",
+    "comment": "measured board thickness at the lens hole; independent of the shell stack-up"
    }
   },
   {
    "command": "parameters.add",
    "params": {
-    "name": "skirt_r",
-    "expression": "cut_d/2 - 0.20 mm + skirt_comp",
-    "comment": "target 0.20 mm radial running clearance after printing"
+    "name": "fh_stack_tol",
+    "expression": "0.1 mm",
+    "comment": "0.1 for a measured filter and board (print error only); 0.25 for unmeasured ones (glass +-0.1, board +-0.05)"
    }
   },
   {
    "command": "parameters.add",
    "params": {
-    "name": "ring_r",
+    "name": "fh_layer",
+    "expression": "0.2 mm",
+    "comment": "print layer height, every step below is a whole number of layers"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "fh_lip_h",
+    "expression": "2 mm",
+    "comment": "lip above the board front, whole layers"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "fh_lip_z",
+    "expression": "fh_board_t + fh_lip_h",
+    "comment": "face the glass rests on"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "fh_rim_z",
+    "expression": "fh_board_t + 3 mm",
+    "comment": "front face, print bed of the front part"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "fh_ring_r",
+    "expression": "3.6 mm",
+    "comment": "free radius of the front lip and of the pressing ring, the same so that they lie opposite"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "fh_pocket_r",
+    "expression": "4.16 mm",
+    "comment": "glass pocket radius, prints 4.06 to 4.11"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "fh_pocket_h",
+    "expression": "0.6 mm",
+    "comment": "pocket depth, less than the thinnest glass"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "fh_ceil_z",
+    "expression": "fh_lip_z - fh_pocket_h",
+    "comment": "bottom of the pocket wall"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "fh_flange_r",
     "expression": "9.2 mm",
-    "comment": "ring outer radius (LED bodies from r 9.58)"
+    "comment": "front flange radius, 9.35 at most"
    }
   },
   {
    "command": "parameters.add",
    "params": {
-    "name": "ring_top",
-    "expression": "max(z_led + 0.5 mm, z_seat + 2.2 mm)",
-    "comment": "flare shield top: above max-height (2.55 mm) LED domes and the lips' entry ramps, clear of FoV at module_gap 6"
+    "name": "fh_hub_r",
+    "expression": "7.95 mm",
+    "comment": "hub outside radius"
    }
   },
   {
    "command": "parameters.add",
    "params": {
-    "name": "fov_m",
-    "expression": "0.3 mm",
-    "comment": "margin outside the view cone"
+    "name": "fh_hub_z",
+    "expression": "fh_board_t - 1.6 mm",
+    "comment": "hub end, level with the back of the board"
    }
   },
   {
    "command": "parameters.add",
    "params": {
-    "name": "land_r",
-    "expression": "skirt_r + 0.4 mm",
-    "comment": "flat annular PCB stop, one nozzle width before the 45 degree flare"
+    "name": "fh_rib_r",
+    "expression": "fh_hole_d/2 + 0.125 mm",
+    "comment": "radius over the three grip ribs, prints up to 0.1 smaller; larger grips the hole harder"
    }
   },
   {
    "command": "parameters.add",
    "params": {
-    "name": "spring_slot",
-    "expression": "0.7 mm",
-    "comment": "through clearance behind the glass arms: 0.45 mm of travel to insert the glass, then a stop"
+    "name": "fh_pitch",
+    "expression": "1.6 mm",
+    "comment": "thread pitch, 8 layers"
    }
   },
   {
    "command": "parameters.add",
    "params": {
-    "name": "clip_t",
-    "expression": "0.9 mm",
-    "comment": "radial wall of each PCB clip, two print lines along its length; about 1.1 % strain at 0.4 mm of travel"
+    "name": "fh_th_depth",
+    "expression": "0.6 mm",
+    "comment": "thread depth, 45 degree flanks"
    }
   },
   {
    "command": "parameters.add",
    "params": {
-    "name": "clip_gap",
-    "expression": "0.8 mm",
-    "comment": "inward relief behind each PCB clip; keep clear of the anvil and glass arms"
+    "name": "fh_th_clear",
+    "expression": "0.25 mm",
+    "comment": "radial thread clearance as drawn"
    }
   },
   {
    "command": "parameters.add",
    "params": {
-    "name": "clip_top",
-    "expression": "1.10 mm",
-    "comment": "top of the clips above the PCB back; tall against pull-out, with an air gap under the shoulder"
+    "name": "fh_male_major",
+    "expression": "6.8 mm",
+    "comment": "male thread crest radius"
    }
   },
   {
    "command": "parameters.add",
    "params": {
-    "name": "clip_roof",
-    "expression": "land_z + 0.23 mm",
-    "comment": "bridged shoulder over the clips, one layer above the PCB stop: only the four solid webs set the height"
+    "name": "fh_male_minor",
+    "expression": "fh_male_major - fh_th_depth",
+    "comment": "male thread root radius"
    }
   },
   {
    "command": "parameters.add",
    "params": {
-    "name": "hook_bite",
-    "expression": "0.30 mm",
-    "comment": "target radial engagement after printing (0.25 to 0.35 mm)"
+    "name": "fh_fem_root",
+    "expression": "fh_male_major + fh_th_clear",
+    "comment": "female thread root radius"
    }
   },
   {
    "command": "parameters.add",
    "params": {
-    "name": "hk_r",
-    "expression": "cut_d/2 + hook_bite + skirt_comp",
-    "comment": "hook OD follows the measured hole, not the skirt running clearance"
+    "name": "fh_fem_minor",
+    "expression": "fh_fem_root - fh_th_depth",
+    "comment": "female thread crest radius"
    }
   },
   {
    "command": "parameters.add",
    "params": {
-    "name": "hk_shelf",
-    "expression": "0.20 mm",
-    "comment": "flat locking face at the hook tip; the layer above it steps in and takes up the board play"
+    "name": "fh_flat",
+    "expression": "fh_pitch/2 - fh_th_depth",
+    "comment": "flat on thread crest and root"
    }
   },
   {
    "command": "parameters.add",
    "params": {
-    "name": "hk_land",
-    "expression": "0.70 mm",
-    "comment": "straight rear release pad between locking face and 45 degree entry ramp"
+    "name": "fh_press_z",
+    "expression": "fh_lip_z - filter_t",
+    "comment": "pressing face, touches the glass"
    }
   },
   {
    "command": "parameters.add",
    "params": {
-    "name": "z_hk",
-    "expression": "-0.10 mm",
-    "comment": "flat shelf below the PCB underside; on a 0.20 mm layer boundary"
+    "name": "fh_steps",
+    "expression": "ceil((fh_board_t - filter_t + fh_stack_tol)/fh_layer)",
+    "comment": "layers by which the back part is longer than the lip height, so that the glass always stops the screw",
+    "unit": ""
    }
   },
   {
    "command": "parameters.add",
    "params": {
-    "name": "z_ft",
-    "expression": "z_hk - hk_land - (hk_r - skirt_r)",
-    "comment": "clips, fixed webs and glass arms all start on the print bed; puts z_seat, z_hk and ring_top on 0.20 mm layer boundaries"
+    "name": "fh_knob_z",
+    "expression": "fh_press_z - fh_lip_h - fh_steps*fh_layer",
+    "comment": "face of the knob towards the board"
    }
   },
   {
    "command": "parameters.add",
    "params": {
-    "name": "ring_bot",
-    "expression": "max(z_ft + 0.1 mm, z_blk + 0.3 mm)",
-    "comment": "inner body underside at uc_r; rises at 45 deg to the flat filter seat at z_seat"
+    "name": "fh_gap",
+    "expression": "-fh_knob_z",
+    "comment": "axial play between knob and board, for reading only"
    }
   },
   {
    "command": "parameters.add",
    "params": {
-    "name": "uc_r",
-    "expression": "5.0 mm",
-    "comment": "bore under the inner body: clears the lens-holder corners (r 4.6)"
+    "name": "fh_knob_h",
+    "expression": "2.6 mm",
+    "comment": "knob thickness"
    }
   },
   {
    "command": "parameters.add",
    "params": {
-    "name": "ledge_r",
-    "expression": "uc_r - (z_seat - ring_bot)",
-    "comment": "inner radius of the flat filter seat at z_seat (exact 45 deg bore from uc_r at ring_bot; clears FoV)"
+    "name": "fh_bed_z",
+    "expression": "fh_knob_z - fh_knob_h",
+    "comment": "back face, print bed of the back part"
    }
   },
   {
-   "command": "solid.cylinder",
+   "command": "parameters.add",
    "params": {
-    "radius": "skirt_r",
-    "base": [
-     "lens_x",
-     "lens_y",
-     "z_ft"
+    "name": "fh_knob_r",
+    "expression": "9 mm",
+    "comment": "knob radius"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "fh_bore_r",
+    "expression": "5.4 mm",
+    "comment": "bore, clears the lens holder block"
+   }
+  },
+  {
+   "command": "sketch.create",
+   "params": {
+    "plane": "XZ",
+    "name": "FilterHubProfile"
+   }
+  },
+  {
+   "command": "sketch.line",
+   "params": {
+    "points": [
+     [
+      "fh_hub_r",
+      "-(fh_ceil_z)"
+     ],
+     [
+      "fh_hub_r",
+      "-(fh_hub_z + 0.2 mm)"
+     ],
+     [
+      "fh_hub_r - 0.2 mm",
+      "-(fh_hub_z)"
+     ],
+     [
+      "fh_fem_minor + 0.3 mm",
+      "-(fh_hub_z)"
+     ],
+     [
+      "fh_fem_minor",
+      "-(fh_hub_z + 0.3 mm)"
+     ],
+     [
+      "fh_fem_minor",
+      "-(fh_ceil_z)"
+     ]
     ],
-    "height": "land_z + ring_r - land_r - z_ft",
+    "closed": true
+   }
+  },
+  {
+   "command": "sketch.finish",
+   "params": {}
+  },
+  {
+   "command": "solid.revolve",
+   "params": {
+    "sketch": "FilterHubProfile",
+    "axis": "Z",
+    "name": "Filter hub",
     "operation": "new",
-    "body_name": "FilterRing",
-    "name": "RingSkirt"
+    "body_name": "FilterFront"
    }
   },
   {
-   "command": "solid.cone",
+   "command": "parameters.add",
    "params": {
-    "radius": "land_r",
-    "top_radius": "ring_r",
-    "base": [
-     "lens_x",
-     "lens_y",
-     "land_z"
-    ],
-    "height": "ring_r - land_r",
-    "operation": "join",
-    "targets": [
-     "FilterRing"
-    ],
-    "name": "RingShoulder"
-   }
-  },
-  {
-   "command": "solid.cylinder",
-   "params": {
-    "radius": "ring_r",
-    "base": [
-     "lens_x",
-     "lens_y",
-     "land_z + ring_r - land_r"
-    ],
-    "height": "ring_top - land_z - (ring_r - land_r)",
-    "operation": "join",
-    "targets": [
-     "FilterRing"
-    ],
-    "name": "RingShield"
-   }
-  },
-  {
-   "command": "solid.cylinder",
-   "params": {
-    "radius": "uc_r",
-    "base": [
-     "lens_x",
-     "lens_y",
-     "z_ft - 0.1 mm"
-    ],
-    "height": "ring_bot - z_ft + 0.1 mm",
-    "operation": "cut",
-    "targets": [
-     "FilterRing"
-    ],
-    "name": "RingLowerBore"
-   }
-  },
-  {
-   "command": "solid.cone",
-   "params": {
-    "radius": "uc_r",
-    "top_radius": "ledge_r",
-    "base": [
-     "lens_x",
-     "lens_y",
-     "ring_bot"
-    ],
-    "height": "z_seat - ring_bot + 0.05 mm",
-    "operation": "cut",
-    "targets": [
-     "FilterRing"
-    ],
-    "name": "RingUnderside"
-   }
-  },
-  {
-   "command": "solid.cylinder",
-   "params": {
-    "diameter": "pocket_d",
-    "base": [
-     "lens_x",
-     "lens_y",
-     "z_seat"
-    ],
-    "height": "filter_t + 0.1 mm",
-    "operation": "cut",
-    "targets": [
-     "FilterRing"
-    ],
-    "name": "FilterPocket"
-   }
-  },
-  {
-   "command": "solid.cone",
-   "params": {
-    "radius": "max(pocket_d/2, lens_r + tfov*(filter_gap + filter_t) + fov_m)",
-    "top_radius": "lens_r + tfov*(ring_top + 0.1 mm - z_tip) + fov_m",
-    "base": [
-     "lens_x",
-     "lens_y",
-     "z_seat + filter_t"
-    ],
-    "height": "ring_top + 0.1 mm - (z_seat + filter_t)",
-    "operation": "cut",
-    "targets": [
-     "FilterRing"
-    ],
-    "name": "RingViewCone"
+    "name": "fh_fem_start",
+    "expression": "-2 mm",
+    "comment": "centre of the female groove at +X, below the hub"
    }
   },
   {
    "command": "sketch.create",
    "params": {
-    "plane": {"origin": ["lens_x","lens_y",0], "x_dir": [-0.79863551,0.6018150232,0], "y_dir": [0,0,1]},
-    "name": "SkArmInside"
+    "plane": "XZ",
+    "name": "FilterFemaleGroove"
    }
   },
   {
    "command": "sketch.line",
    "params": {
     "points": [
-     ["3 mm","z_ft - 1 mm"], ["spring_r - spring_t","z_ft - 1 mm"],
-     ["spring_r - spring_t","ring_top + 1 mm"], ["3 mm","ring_top + 1 mm"]
+     [
+      "fh_fem_root",
+      "-(fh_fem_start - fh_flat/2)"
+     ],
+     [
+      "fh_fem_root",
+      "-(fh_fem_start + fh_flat/2)"
+     ],
+     [
+      "fh_fem_minor - 0.2 mm",
+      "-(fh_fem_start + fh_flat/2 + fh_th_depth + 0.2 mm)"
+     ],
+     [
+      "fh_fem_minor - 0.2 mm",
+      "-(fh_fem_start - fh_flat/2 - fh_th_depth - 0.2 mm)"
+     ]
     ],
     "closed": true
    }
   },
-  {"command": "sketch.finish", "params": {}},
   {
-   "command": "solid.revolve",
-   "params": {
-    "sketch": "SkArmInside", "axis": "y", "direction": "symmetric", "angle": "84 deg",
-    "operation": "cut", "targets": ["FilterRing"], "name": "ArmInside"
-   }
+   "command": "sketch.finish",
+   "params": {}
   },
   {
-   "command": "sketch.create",
+   "command": "solid.coil",
    "params": {
-    "plane": {"origin": ["lens_x","lens_y",0], "x_dir": [-0.5664062369,0.8241261886,0], "y_dir": [0,0,1]},
-    "name": "SkArmSlot"
-   }
-  },
-  {
-   "command": "sketch.line",
-   "params": {
-    "points": [
-     ["spring_r","z_ft - 1 mm"], ["spring_r + spring_slot","z_ft - 1 mm"],
-     ["spring_r + spring_slot","ring_top + 1 mm"], ["spring_r","ring_top + 1 mm"]
+    "sketch": "FilterFemaleGroove",
+    "pitch": "fh_pitch",
+    "revolutions": "(fh_ceil_z + fh_pitch - (fh_fem_start))/fh_pitch",
+    "operation": "cut",
+    "targets": [
+     "FilterFront"
     ],
-    "closed": true
-   }
-  },
-  {"command": "sketch.finish", "params": {}},
-  {
-   "command": "solid.revolve",
-   "params": {
-    "sketch": "SkArmSlot", "axis": "y", "direction": "symmetric", "angle": "121 deg",
-    "operation": "cut", "targets": ["FilterRing"], "name": "ArmSlot"
-   }
-  },
-  {
-   "command": "solid.cylinder",
-   "params": {
-    "base": ["lens_x + (spring_r + spring_slot/2)*cos(185 deg)", "lens_y + (spring_r + spring_slot/2)*sin(185 deg)", "z_ft - 1 mm"],
-    "radius": "spring_slot/2 + 0.05 mm", "height": "ring_top - z_ft + 2 mm",
-    "operation": "cut", "targets": ["FilterRing"], "name": "RoundSlotRoot"
+    "name": "Filter female thread"
    }
   },
   {
    "command": "sketch.create",
    "params": {
-    "plane": {"origin": ["lens_x","lens_y",0], "x_dir": [0.3296906453,0.9440890204,0], "y_dir": [0,0,1]},
-    "name": "SkFreeArmEnd"
+    "plane": "XZ",
+    "name": "FilterCapProfile"
    }
   },
   {
    "command": "sketch.line",
    "params": {
     "points": [
-     ["3 mm","z_ft - 1 mm"], ["spring_r + 0.1 mm","z_ft - 1 mm"],
-     ["spring_r + 0.1 mm","ring_top + 1 mm"], ["3 mm","ring_top + 1 mm"]
-    ],
-    "closed": true
-   }
-  },
-  {"command": "sketch.finish", "params": {}},
-  {
-   "command": "solid.revolve",
-   "params": {
-    "sketch": "SkFreeArmEnd", "axis": "y", "direction": "symmetric", "angle": "13.5 deg",
-    "operation": "cut", "targets": ["FilterRing"], "name": "FreeArmEnd"
-   }
-  },
-  {
-   "command": "sketch.create",
-   "params": {
-    "plane": {"origin": ["lens_x", "lens_y", "z_seat"], "x_dir": [0,1,0], "y_dir": [0,0,1]},
-    "name": "SkGlassLip"
-   }
-  },
-  {
-   "command": "sketch.line",
-   "params": {
-    "points": [
-     ["filter_d/2 - spring_press", "-0.05 mm"],
-     ["spring_r - 0.45 mm", "-0.05 mm"],
-     ["spring_r - 0.45 mm", "2.2 mm"],
-     ["lip_r + 0.7 mm", "2.2 mm"],
-     ["lip_r", "glass_gap + 0.30 mm"],
-     ["lip_r", "glass_gap + 0.14 mm"],
-     ["filter_d/2 - spring_press", "glass_gap"]
+     [
+      "fh_ring_r",
+      "-(fh_lip_z)"
+     ],
+     [
+      "fh_ring_r + fh_rim_z - fh_lip_z",
+      "-(fh_rim_z)"
+     ],
+     [
+      "fh_flange_r - 1.2 mm",
+      "-(fh_rim_z)"
+     ],
+     [
+      "fh_flange_r",
+      "-(fh_rim_z - 1.2 mm)"
+     ],
+     [
+      "fh_flange_r",
+      "-(fh_board_t)"
+     ],
+     [
+      "fh_hub_r - 0.4 mm",
+      "-(fh_board_t)"
+     ],
+     [
+      "fh_hub_r - 0.4 mm",
+      "-(fh_ceil_z)"
+     ],
+     [
+      "fh_pocket_r",
+      "-(fh_ceil_z)"
+     ],
+     [
+      "fh_pocket_r",
+      "-(fh_lip_z)"
+     ]
     ],
     "closed": true
    }
@@ -3224,87 +3136,46 @@
   {
    "command": "solid.revolve",
    "params": {
-    "sketch": "SkGlassLip", "axis": "y", "direction": "symmetric", "angle": "24 deg",
-    "operation": "join", "targets": ["FilterRing"], "name": "GlassLip"
+    "sketch": "FilterCapProfile",
+    "axis": "Z",
+    "name": "Filter flange and lip",
+    "operation": "join",
+    "targets": [
+     "FilterFront"
+    ]
    }
   },
   {
-   "command": "solid.pattern.circular",
+   "command": "sketch.create",
    "params": {
-    "features": [
-     "ArmInside", "ArmSlot", "RoundSlotRoot", "FreeArmEnd", "GlassLip"
-    ],
-    "axis": {
-     "origin": [
-      "lens_x",
-      "lens_y",
-      "0 mm"
+    "plane": "XZ",
+    "name": "FilterRibProfile"
+   }
+  },
+  {
+   "command": "sketch.line",
+   "params": {
+    "points": [
+     [
+      "fh_hub_r - 0.3 mm",
+      "-(fh_board_t + 0.3 mm)"
      ],
-     "dir": [
-      0,
-      0,
-      1
+     [
+      "fh_rib_r",
+      "-(fh_board_t + 0.3 mm)"
+     ],
+     [
+      "fh_rib_r",
+      "-(0.9 mm)"
+     ],
+     [
+      "fh_hub_r",
+      "-(0.9 mm - fh_rib_r + fh_hub_r)"
+     ],
+     [
+      "fh_hub_r - 0.3 mm",
+      "-(0.9 mm - fh_rib_r + fh_hub_r)"
      ]
-    },
-    "count": 2,
-    "name": "GlassArms"
-   }
-  },
-  {
-   "command": "sketch.create",
-   "params": {
-    "plane": {"origin": ["lens_x","lens_y",0], "x_dir": [0.1908089954,0.9816271834,0], "y_dir": [0,0,1]},
-    "name": "SkClipRelief"
-   }
-  },
-  {
-   "command": "sketch.line",
-   "params": {
-    "points": [
-     ["skirt_r - clip_t - clip_gap", "z_ft - 0.1 mm"],
-     ["skirt_r - clip_t", "z_ft - 0.1 mm"],
-     ["skirt_r - clip_t", "clip_top"],
-     ["ring_r + 0.1 mm", "clip_top"],
-     ["ring_r + 0.1 mm", "clip_roof"],
-     ["skirt_r - clip_t - clip_gap", "clip_roof"]
-    ],
-    "closed": true
-   }
-  },
-  {"command": "sketch.finish", "params": {}},
-  {
-   "command": "solid.revolve",
-   "params": {
-    "sketch": "SkClipRelief", "axis": "y", "direction": "symmetric", "angle": "68 deg",
-    "operation": "cut", "targets": ["FilterRing"], "name": "ClipRelief"
-   }
-  },
-  {
-   "command": "solid.cylinder",
-   "params": {
-    "base": ["lens_x + (skirt_r - clip_t - clip_gap/2)*cos(45 deg)", "lens_y + (skirt_r - clip_t - clip_gap/2)*sin(45 deg)", "z_ft - 0.1 mm"],
-    "radius": "clip_gap/2 + 0.05 mm", "height": "clip_roof - z_ft + 0.1 mm",
-    "operation": "cut", "targets": ["FilterRing"], "name": "RoundClipRoot"
-   }
-  },
-  {
-   "command": "sketch.create",
-   "params": {
-    "plane": {"origin": ["lens_x","lens_y",0], "x_dir": [-0.1607425656,0.9869963666,0], "y_dir": [0,0,1]},
-    "name": "SkClipCatch"
-   }
-  },
-  {
-   "command": "sketch.line",
-   "params": {
-    "points": [
-     ["skirt_r - 0.1 mm", "z_ft"],
-     ["skirt_r", "z_ft"],
-     ["hk_r", "z_hk - hk_land"],
-     ["hk_r", "z_hk"],
-     ["hk_r - hk_shelf", "z_hk"],
-     ["skirt_r", "0.19 mm"],
-     ["skirt_r - 0.1 mm", "0.19 mm"]
     ],
     "closed": true
    }
@@ -3316,60 +3187,340 @@
   {
    "command": "solid.revolve",
    "params": {
-    "sketch": "SkClipCatch", "axis": "y", "direction": "symmetric", "angle": "16.5 deg",
-    "operation": "join", "targets": ["FilterRing"], "name": "ClipCatch"
-   }
-  },
-  {
-   "command": "sketch.create",
-   "params": {
-    "plane": {"origin": ["lens_x","lens_y",0], "x_dir": [-0.3420201433,0.9396926208,0], "y_dir": [0,0,1]},
-    "name": "SkFreeClipEnd"
-   }
-  },
-  {
-   "command": "sketch.line",
-   "params": {
-    "points": [
-     ["skirt_r - clip_t - 0.1 mm", "z_ft - 0.1 mm"],
-     ["hk_r + 0.1 mm", "z_ft - 0.1 mm"],
-     ["hk_r + 0.1 mm", "clip_top + 0.1 mm"],
-     ["skirt_r - clip_t - 0.1 mm", "clip_top + 0.1 mm"]
+    "sketch": "FilterRibProfile",
+    "axis": "Z",
+    "name": "Filter grip rib",
+    "operation": "join",
+    "targets": [
+     "FilterFront"
     ],
-    "closed": true
-   }
-  },
-  {"command": "sketch.finish", "params": {}},
-  {
-   "command": "solid.revolve",
-   "params": {
-    "sketch": "SkFreeClipEnd", "axis": "y", "direction": "symmetric", "angle": "6 deg",
-    "operation": "cut", "targets": ["FilterRing"], "name": "FreeClipEnd"
+    "angle": "48.5 deg",
+    "angle2": "-41.5 deg"
    }
   },
   {
    "command": "solid.pattern.circular",
    "params": {
     "features": [
-     "ClipRelief",
-     "RoundClipRoot",
-     "ClipCatch",
-     "FreeClipEnd"
+     "Filter grip rib"
     ],
-    "axis": {
-     "origin": [
-      "lens_x",
-      "lens_y",
-      "0 mm"
+    "axis": "Z",
+    "count": 3,
+    "name": "Filter grip ribs"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "fh_notch_w",
+    "expression": "1.4 mm",
+    "comment": "width of the grip notches at their bottom, they widen outwards"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "fh_notch_d",
+    "expression": "1 mm",
+    "comment": "depth of the grip notches"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "fh_notch_r",
+    "expression": "6.3 mm",
+    "comment": "inner end of the front notches, the wall inside keeps LED light out"
+   }
+  },
+  {
+   "command": "sketch.create",
+   "params": {
+    "plane": "YZ",
+    "offset": "fh_notch_r",
+    "name": "FilterFrontNotchProfile"
+   }
+  },
+  {
+   "command": "sketch.line",
+   "params": {
+    "points": [
+     [
+      "-(fh_notch_w/2 + 0.4 mm*1.5)",
+      "fh_rim_z - fh_notch_d*(-0.5)"
      ],
-     "dir": [
-      0,
-      0,
-      1
+     [
+      "fh_notch_w/2 + 0.4 mm*1.5",
+      "fh_rim_z - fh_notch_d*(-0.5)"
+     ],
+     [
+      "fh_notch_w/2",
+      "fh_rim_z - fh_notch_d"
+     ],
+     [
+      "-(fh_notch_w/2)",
+      "fh_rim_z - fh_notch_d"
      ]
-    },
+    ],
+    "closed": true
+   }
+  },
+  {
+   "command": "sketch.finish",
+   "params": {}
+  },
+  {
+   "command": "solid.extrude",
+   "params": {
+    "sketch": "FilterFrontNotchProfile",
+    "distance": "6 mm",
+    "operation": "cut",
+    "name": "Filter front notch",
+    "targets": [
+     "FilterFront"
+    ]
+   }
+  },
+  {
+   "command": "solid.pattern.circular",
+   "params": {
+    "features": [
+     "Filter front notch"
+    ],
+    "axis": "Z",
     "count": 4,
-    "name": "PCBClips"
+    "name": "Filter front notches"
+   }
+  },
+  {
+   "command": "sketch.create",
+   "params": {
+    "plane": "XZ",
+    "name": "FilterTubeProfile"
+   }
+  },
+  {
+   "command": "sketch.line",
+   "params": {
+    "points": [
+     [
+      "fh_bore_r",
+      "-(fh_bed_z)"
+     ],
+     [
+      "fh_male_major",
+      "-(fh_bed_z)"
+     ],
+     [
+      "fh_male_major",
+      "-(fh_press_z - 0.3 mm)"
+     ],
+     [
+      "fh_male_major - 0.3 mm",
+      "-(fh_press_z)"
+     ],
+     [
+      "fh_ring_r",
+      "-(fh_press_z)"
+     ],
+     [
+      "fh_ring_r",
+      "-(fh_press_z - fh_layer)"
+     ],
+     [
+      "fh_bore_r",
+      "-(fh_press_z - fh_layer - fh_bore_r + fh_ring_r)"
+     ]
+    ],
+    "closed": true
+   }
+  },
+  {
+   "command": "sketch.finish",
+   "params": {}
+  },
+  {
+   "command": "solid.revolve",
+   "params": {
+    "sketch": "FilterTubeProfile",
+    "axis": "Z",
+    "name": "Filter threaded sleeve",
+    "operation": "new",
+    "body_name": "FilterBack"
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "fh_male_start",
+    "expression": "fh_fem_start - fh_pitch/2 - fh_th_clear + 0.02 mm",
+    "comment": "centre of the male groove, loaded flanks touching (0.02 left so that the model has no overlap)"
+   }
+  },
+  {
+   "command": "sketch.create",
+   "params": {
+    "plane": "XZ",
+    "name": "FilterMaleGroove"
+   }
+  },
+  {
+   "command": "sketch.line",
+   "params": {
+    "points": [
+     [
+      "fh_male_minor",
+      "-(fh_male_start - fh_flat/2)"
+     ],
+     [
+      "fh_male_minor",
+      "-(fh_male_start + fh_flat/2)"
+     ],
+     [
+      "fh_male_major + 0.2 mm",
+      "-(fh_male_start + fh_flat/2 + fh_th_depth + 0.2 mm)"
+     ],
+     [
+      "fh_male_major + 0.2 mm",
+      "-(fh_male_start - fh_flat/2 - fh_th_depth - 0.2 mm)"
+     ]
+    ],
+    "closed": true
+   }
+  },
+  {
+   "command": "sketch.finish",
+   "params": {}
+  },
+  {
+   "command": "solid.coil",
+   "params": {
+    "sketch": "FilterMaleGroove",
+    "pitch": "fh_pitch",
+    "revolutions": "(fh_press_z + fh_pitch - (fh_male_start))/fh_pitch",
+    "operation": "cut",
+    "targets": [
+     "FilterBack"
+    ],
+    "name": "Filter male thread"
+   }
+  },
+  {
+   "command": "sketch.create",
+   "params": {
+    "plane": "XZ",
+    "name": "FilterKnobProfile"
+   }
+  },
+  {
+   "command": "sketch.line",
+   "params": {
+    "points": [
+     [
+      "fh_bore_r",
+      "-(fh_bed_z)"
+     ],
+     [
+      "fh_knob_r - 0.3 mm",
+      "-(fh_bed_z)"
+     ],
+     [
+      "fh_knob_r",
+      "-(fh_bed_z + 0.3 mm)"
+     ],
+     [
+      "fh_knob_r",
+      "-(fh_knob_z)"
+     ],
+     [
+      "fh_bore_r",
+      "-(fh_knob_z)"
+     ]
+    ],
+    "closed": true
+   }
+  },
+  {
+   "command": "sketch.finish",
+   "params": {}
+  },
+  {
+   "command": "solid.revolve",
+   "params": {
+    "sketch": "FilterKnobProfile",
+    "axis": "Z",
+    "name": "Filter knob",
+    "operation": "join",
+    "targets": [
+     "FilterBack"
+    ]
+   }
+  },
+  {
+   "command": "parameters.add",
+   "params": {
+    "name": "fh_bnotch_r",
+    "expression": "5 mm",
+    "comment": "inner end of the back notches, open to the bore"
+   }
+  },
+  {
+   "command": "sketch.create",
+   "params": {
+    "plane": "YZ",
+    "offset": "fh_bnotch_r",
+    "name": "FilterBackNotchProfile"
+   }
+  },
+  {
+   "command": "sketch.line",
+   "params": {
+    "points": [
+     [
+      "-(fh_notch_w/2 + 0.4 mm*1.5)",
+      "fh_bed_z + fh_notch_d*(-0.5)"
+     ],
+     [
+      "fh_notch_w/2 + 0.4 mm*1.5",
+      "fh_bed_z + fh_notch_d*(-0.5)"
+     ],
+     [
+      "fh_notch_w/2",
+      "fh_bed_z + fh_notch_d"
+     ],
+     [
+      "-(fh_notch_w/2)",
+      "fh_bed_z + fh_notch_d"
+     ]
+    ],
+    "closed": true
+   }
+  },
+  {
+   "command": "sketch.finish",
+   "params": {}
+  },
+  {
+   "command": "solid.extrude",
+   "params": {
+    "sketch": "FilterBackNotchProfile",
+    "distance": "6 mm",
+    "operation": "cut",
+    "name": "Filter back notch",
+    "targets": [
+     "FilterBack"
+    ]
+   }
+  },
+  {
+   "command": "solid.pattern.circular",
+   "params": {
+    "features": [
+     "Filter back notch"
+    ],
+    "axis": "Z",
+    "count": 4,
+    "name": "Filter back notches"
    }
   },
   {
@@ -3484,23 +3635,23 @@
    "command": "solid.move",
    "params": {
     "bodies": [
-     "FilterRing"
+     "FilterFront"
     ],
     "translate": [
      0,
      0,
-     "-z_ft"
+     "-fh_rim_z"
     ],
-    "name": "RingToBed"
+    "name": "FilterFrontToBed"
    }
   },
   {
    "command": "body.print_face",
    "params": {
-    "body": "FilterRing",
+    "body": "FilterFront",
     "point": [
-     -9.775,
-     1.7,
+     4,
+     4,
      0
     ]
    }
@@ -3509,14 +3660,53 @@
    "command": "solid.move",
    "params": {
     "bodies": [
-     "FilterRing"
+     "FilterFront"
+    ],
+    "translate": [
+     "lens_x",
+     "lens_y",
+     "fh_rim_z"
+    ],
+    "name": "FilterFrontToLens"
+   }
+  },
+  {
+   "command": "solid.move",
+   "params": {
+    "bodies": [
+     "FilterBack"
     ],
     "translate": [
      0,
      0,
-     "z_ft"
+     "-fh_bed_z"
     ],
-    "name": "RingFromBed"
+    "name": "FilterBackToBed"
+   }
+  },
+  {
+   "command": "body.print_face",
+   "params": {
+    "body": "FilterBack",
+    "point": [
+     5.1,
+     5.1,
+     0
+    ]
+   }
+  },
+  {
+   "command": "solid.move",
+   "params": {
+    "bodies": [
+     "FilterBack"
+    ],
+    "translate": [
+     "lens_x",
+     "lens_y",
+     "fh_bed_z"
+    ],
+    "name": "FilterBackToLens"
    }
   },
   {
@@ -3525,7 +3715,8 @@
     "bodies": [
      "FrontShell",
      "RearShell",
-     "FilterRing"
+     "FilterFront",
+     "FilterBack"
     ]
    }
   },
@@ -3552,9 +3743,19 @@
   {
    "command": "file.export",
    "params": {
-    "path": "../build/filter-ring.3mf",
+    "path": "../build/filter-front.3mf",
     "bodies": [
-     "FilterRing"
+     "FilterFront"
+    ],
+    "lay_on_print_faces": true
+   }
+  },
+  {
+   "command": "file.export",
+   "params": {
+    "path": "../build/filter-back.3mf",
+    "bodies": [
+     "FilterBack"
     ],
     "lay_on_print_faces": true
    }

@@ -40,15 +40,15 @@ SHIELDED = ("RJ45_",)  # board models with a metal shield, finished in build()
 
 # Bodies of the enclosure assembly drawn with the board GLB; the rest of the snapshot is the board
 # STEP again (the GLB has it with copper, mask and silkscreen) and the optics' view cones.
-CASE_BODIES = ("FrontShell", "RearShell", "FilterRing")
+CASE_BODIES = ("FrontShell", "RearShell", "FilterFront", "FilterBack")
 INSIDE_BODIES = (
     "IRFilter_850nm_D8x1", "HeatSetInsert_M3_", "Body", "FFC_stand-in", "TRIG_", "ModulePCB", "MountPlating", "SmallPlating",
     "PadXVS", "PadSTROBE", "PadIL_PWM", "PadGPIO2", "Pad3V3", "PadGND", "Lens", "Latch", "Housing", "Contact", "Silk",
 )
 # The SVG's assembly drops these in with the front shell; the camera module rises with the rear shell.
 FRONT_PIECE = ("FrontShell", "HeatSetInsert_M3_")
-# The filter snaps into the PCB. The lens itself stays on the rear camera module.
-BOARD_PIECE = ("FilterRing", "IRFilter_850nm_D8x1")
+# The filter and its holder stay on the PCB. The lens itself stays on the rear camera module.
+BOARD_PIECE = ("FilterFront", "FilterBack", "IRFilter_850nm_D8x1")
 
 
 def args():

@@ -13,7 +13,7 @@ real time.
 | Area | Current state |
 |---|---|
 | **Hardware (`espion-cam`)** | 4-layer 64 × 64 mm KiCad schematic and PCB complete; first boards fabricated and in bring-up (PSRAM, 60 Mbit/s Ethernet soak, IMU, PPS loop-back, OV9281 1280×800 @ 120 fps CSI-2, and boost converter verified on the bench; LED ring and PoE checks next). |
-| **Enclosure** | Support-free 3D-printed PLA front/rear shells and snap-in 850 nm filter ring modelled in SolidCraft (`hardware/enclosure/`). |
+| **Enclosure** | Support-free 3D-printed PLA front/rear shells and a two-part screw-together 850 nm filter holder modelled in SolidCraft (`hardware/enclosure/`). |
 | **Host software** | Tracking pipeline (`espion-server`), wand calibration and online refinement (`espion-calib`), simulated multi-camera rig (`espion-sim`), live/replay/sim 3D GUI (`espion-viewer`), and board bring-up CLI (`espion-bringup`) are implemented and tested. `espion-sync` is still a stub. |
 | **Firmware (`cam-p4`)** | Runs board bring-up mode (safe pin state, automated self-test, USB Serial/JTAG log, RGB status LED, IPv6 link-local UDP echo, optional `boost-test`). All P4 peripheral drivers and the dual-core 120 fps blob detector + PTP stack exist and have been validated in `poc-p4-stream`; integrating full tracking mode into `cam-p4` is next. |
 
@@ -63,8 +63,8 @@ flowchart LR
   for rig calibration.
 - **Power & debug:** IEEE 802.3af PoE (isolated PD module) or USB-C at 5 V (PoE priority mux);
   USB-C also carries the P4's native USB Serial/JTAG for flashing and logs.
-- **Enclosure:** 3-part 3D-printed PLA shell (`hardware/enclosure/`) with a 1/4"-20 tripod mount,
-  flexure RESET/BOOT buttons and a snap-in 850 nm filter ring.
+- **Enclosure:** 3D-printed PLA shell (`hardware/enclosure/`) with a 1/4"-20 tripod mount,
+  flexure RESET/BOOT buttons and a two-part screw-together 850 nm filter holder.
 
 Explore the schematic, PCB layout and 3D board online at
 <https://azais-corentin.github.io/espion/> (Ferrite web viewer, rebuilt automatically from

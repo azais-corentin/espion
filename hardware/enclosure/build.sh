@@ -20,14 +20,6 @@ echo "board STEP: $board_step"
 solidcraft-cli run src/espion-cam-enclosure.json --script-relative --param-check strict \
   --save build/espion-cam-enclosure.sc --quiet "$@"
 
-# The fixture and the looser glass trial inherit the same ring dimensions, including any --param above.
-solidcraft-cli run src/filter-installation-tools.json --script-relative --param-check strict \
-  --in build/espion-cam-enclosure.sc --save build/filter-installation-tools.sc --quiet
-solidcraft-cli run - --in build/espion-cam-enclosure.sc --param "glass_gap=filter_t + 0.40 mm" \
-  --param-check strict --quiet <<EOF
-{"commands":[{"command":"file.export","params":{"path":"build/filter-ring-looser.3mf","bodies":["FilterRing"],"lay_on_print_faces":true}}]}
-EOF
-
 # Assembly: board, OV9281 module, filter, fasteners and cable stand-ins, added to the enclosure
 # design, so they are placed by the enclosure's parameters (the --param values included).
 solidcraft-cli run src/espion-cam-assembly.json --script-relative --param-check strict \
