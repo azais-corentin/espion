@@ -37,7 +37,7 @@
    "params": {
     "name": "return_h",
     "expression": "w_d + 2*port_clr",
-    "comment": "One layer of insulated wires."
+    "comment": "One layer of insulated wires, at the bottom of the return slot."
    }
   },
   {
@@ -58,10 +58,10 @@
     "corner": ["j3_x - return_w/2", "n_in - 1 mm", "return_z - return_h/2"],
     "length": "return_w",
     "width": "wall + 2 mm",
-    "height": "return_h",
+    "height": "j3_base + 0.15 mm - port_clr - return_z + return_h/2 + 0.1 mm",
     "operation": "cut",
     "targets": ["RearShell"],
-    "name": "J3 four-wire return slot"
+    "name": "J3 four-wire return slot, open to the plug opening"
    }
   },
   {

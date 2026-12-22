@@ -277,21 +277,24 @@ this pair, located from J3's pad row and the original board STEP. Recheck `j3_ba
 ## J3 prototype
 
 `src/espion-cam-prototype.json` builds on the fit study. On the north face the 7.8 × 3.6 mm
-plug opening cuts through the front shell and lowers the rear shell's lip locally. Directly
-below it the 4.6 × 1.6 mm slot takes four wires in one row. The slot roof bridges 4.6 mm.
-`port_clr` sets the clearance on each side; move `return_z` down if the cable needs a gentler
-bend. The model shows the loop and the first 4 mm of wire inside the wall, not the route to
-the module or the slack needed to unplug it.
+plug opening cuts through the front shell and lowers the rear shell's lip locally. Below it a
+4.6 mm wide slot in the rear shell takes four wires in one row. The slot is open at the top, into
+the plug opening: with the front shell and the board off, a ready-made cable drops in from above,
+and the module comes out with its cable attached. `port_clr` sets the clearance on each side; move
+`return_z` down if the cable needs a gentler bend. The model shows the loop and the first 4 mm of
+wire inside the wall, not the route to the module or the slack needed to unplug it.
 
 Print `front-shell-j3.3mf`, `rear-shell-j3.3mf`, `filter-front.3mf` and `filter-back.3mf`. Follow the standard
 [assembly order](#assembly-order) with these changes:
 
-- Leave J3 on the board. Before soldering to the module, feed the four loose wire ends from
-  outside through the rear slot, side by side, with the plug outside. Check pin numbers rather
-  than colours: 1 XVS, 2 GND, 3 STROBE, 4 GND. Insulate any unused ground end.
+- Leave J3 on the board. Solder the cable's loose ends to the module before it goes into the case.
+  Check pin numbers rather than colours: 1 XVS, 2 GND, 3 STROBE, 4 GND. Insulate any unused
+  ground end.
+- After screwing the module in, lay the four wires side by side at the bottom of the rear slot,
+  plug outside, before the PCB goes in.
 - Only the FFC goes through the PCB notch. Keep slack inside, away from the board supports.
   Close the case, then seat the plug through the upper opening. Feed slack back through the
-  slot without pulling on the crimps. Check the printed bridge and the actual bend before use.
+  slot without pulling on the crimps. Check the actual bend before use.
 
 ## Checks
 
@@ -320,7 +323,7 @@ Checks for the standard assembly, with J3 plugged in only on the prototype shell
   outside the camera's view at every distance.
 - **Overhangs**, from the face normals in print orientation: no downward face steeper than 45°
   from vertical, except the bed chamfers, the counterbore bridge layers, the debossed labels, the
-  roofs of the holder's grip notches (straight, about 1.1 mm), the prototype's 4.6 mm wire-slot bridge and the tripod
+  roofs of the holder's grip notches (straight, about 1.1 mm) and the tripod
   thread's upper flank (60°, as any printed 60° thread). The funnel's inner face overhangs
   at 39.7° and its outer face leans the other way. The side vents end in 45° points.
 - **Funnel:** it clears every top-side part, the stems and the corner columns (part of the
