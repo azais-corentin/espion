@@ -56,3 +56,7 @@ hardware/**/*-bom.csv
 
 # README banner intermediates (docs/banner/build.sh)
 docs/banner/build/
+
+# Slicer CLI leftovers, written to the directory it runs in
+00000.log
+result.json
