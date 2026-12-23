@@ -238,6 +238,11 @@ there can latch fibre mode, so GPIO28 keeps its internal pulls off (FW-11). Deta
     the pulse current, and the pulses raise it into the band. Until then the LEDs are dim and Q1
     is fully on; Q1 never sees more than the band. Keep the duty while the boost runs without
     pulses.
+  - **Pulses under 0.1 ms** can't be judged: hold the duty the loop last had V(`LED_K`) in the band
+    at, and don't light any before it has settled once (user decision 2026-12-23). A shorter pulse
+    needs slightly less voltage (less droop), and Q1's mean power stays under P_limit at this duty
+    even at full scale. A string that warms or cools meanwhile is not followed: let the loop
+    settle again on longer pulses. Between pulses the 1 V fault still applies.
   - **Fall back:** `LED_EN` low and report when there is no valid reading for 1 s or the ADC
     fails. Never pulse the LEDs at a fixed duty: the loop is a requirement, because Q1's
     junction reaches its maximum at full scale (user decision 2026-11-09,
@@ -310,10 +315,11 @@ there can latch fibre mode, so GPIO28 keeps its internal pulls off (FW-11). Deta
   `CAM_EN` is in its off state (the module's 3.3 V input is `+3V3` itself, up whenever the firmware runs): the OV9281 allows its I/O at most
   1 V above its I/O supply (OV9281 datasheet v1.1 Table 8-1), and nothing on the board gates
   `XVS` by `CAM_EN`. Start triggers only after an SCCB ACK.
-- **FW-16** `STROBE` = GPIO12: input, captured on both edges with one GPIO ETM event channel,
-  whose rise-edge and fall-edge events each trigger a capture (`GPIO_EVT_CHn_RISE_EDGE` /
-  `_FALL_EDGE` in SOC_ETM, esp32p4 PAC 0.3.0): the pulse width for FW-9, the sample timing for
-  FW-22. Never configure it as an output (U7 drives it).
+- **FW-16** `STROBE` = GPIO12: input, timed by hardware through ETM. Its rising edge
+  (`GPIO_EVT_CHn_RISE_EDGE`) reloads a TIMG timer with 0 and its falling edge (`_FALL_EDGE`)
+  captures it, so the timer's latch holds the last pulse's width (FW-9) to one tick, whatever the
+  interrupt latency. The GPIO interrupt counts the pulses at their end, which also works for a
+  pulse shorter than its latency; its time at the rising edge is enough for FW-22's sample. Never configure it as an output (U7 drives it).
 - **FW-17** SCCB on GPIO8 (SDA) / GPIO9 (SCL), ≤ 400 kHz, with the bus recovery of FW-20 at
   init. `CAM_EN` = GPIO10: **low powers the module, high turns it off** (pin 11 is an
   active-high power-down). Measured on the first module (2026-12-12, user decision: the usual

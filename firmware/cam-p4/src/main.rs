@@ -24,6 +24,7 @@ use esp_hal::gpio::Io;
 use esp_hal::rmt::Rmt;
 use esp_hal::time::Rate;
 use esp_hal::timer::timg::TimerGroup;
+use esp32p4_etm::Etm;
 
 esp_bootloader_esp_idf::esp_app_desc!();
 
@@ -124,6 +125,11 @@ async fn main(spawner: Spawner) -> ! {
         }
         p => (p, None),
     };
+    // SAFETY: the one `Etm`, at boot: nothing else changes `HP_SYS_CLKRST` now (core 1 is not
+    // started), nor during the call to `time_strobe`, whose timer and channels nothing else uses.
+    let etm = unsafe { Etm::new() };
+    // SAFETY: as above.
+    unsafe { camera::time_strobe(etm) };
     // Side by side: each mostly waits, on its own peripherals.
     let sense = async {
         let mut led_k = adc::LedKSense::new(p.ADC1, p.GPIO23, p.GPIO20);
@@ -149,7 +155,7 @@ async fn main(spawner: Spawner) -> ! {
     join4(
         sense,
         imu::start(spawner, p.I2C0, p.GPIO3, p.GPIO4, p.GPIO51),
-        pps::start(spawner, emac.as_ref(), p.GPIO32, p.GPIO33),
+        pps::start(spawner, etm, emac.as_ref(), p.GPIO32, p.GPIO33),
         camera,
     )
     .await;

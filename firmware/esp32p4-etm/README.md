@@ -64,11 +64,12 @@ alternating 2 and 3 crystal cycles (TRM v1.0 §17.4, Figure 17.5-1).
 
 ## Not verified on the board
 
-**Nothing in this crate has run on a chip yet.** Everything below is from the TRM, ESP-IDF
-and the PAC, to be measured on the Waveshare ESP32-P4-ETH:
+`poc-p4-stream` measured the PPS capture and the alarm → GPIO task → GPIO event round trip on
+the Waveshare ESP32-P4-ETH (its README, "Measured: ETM and PPS"). `cam-p4` times pulses with two
+GPIO events of one pad on TIMG1 timer 1, a rising edge to its reload task and a falling edge to
+its capture task, alongside a capture on timer 0.
+The points below rest on the TRM, ESP-IDF and the PAC, or have no measurement noted here:
 
-- Every register sequence: the ETM channels, the GPIO event and task channels, the TIMG1
-  set-up and capture, the SYSTIMER comparator event.
 - TIMG timer 1's ETM IDs (events 54 and 56, tasks 98..=102 and 108..=112): in
   `soc_etm_source.h`, ESP-IDF's timer tables and the TRM's status-register descriptions, but
   missing from the TRM v1.0 ID tables 15.3-1 and 15.3-2.

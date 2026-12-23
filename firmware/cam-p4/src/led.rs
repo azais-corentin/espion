@@ -14,8 +14,9 @@
 //!   still drops `LED_EN` first);
 //! - +32V up and steady before the first pulse;
 //! - at most [`PULSE_MAX_US`] per pulse (FW-9) and one second per burst; a lit pulse longer
-//!   than the exposure plus [`STROBE_TOLERANCE_US`] drops `LED_EN` in the interrupt;
-//! - `LED_K` read near the end of every pulse and between pulses: a first pulse without the
+//!   than the exposure plus [`STROBE_TOLERANCE_US`], as hardware timed it, drops `LED_EN` in the
+//!   interrupt;
+//! - `LED_K` read near the end of every pulse of [`JUDGED_MIN_US`] or more and between pulses: a first pulse without the
 //!   sink conducting ends the burst (FW-22's sink-off fault), and so does Q1's power above
 //!   [`P_LIMIT_MW`]: from the first pulse in a `loop`, after [`POWER_AFTER`] in a `flash`;
 //! - TIMG0's watchdog resets the chip if a burst doesn't end: `LED_EN` then falls to R56.
@@ -23,7 +24,8 @@
 //! Commands on the boost service's port:
 //! - `loop <us> <count> <fps>`: the burst, with the headroom loop ([`crate::headroom`]) setting
 //!   the boost's duty after each pulse. The duty stays for the next `loop`, so single pulses
-//!   settle it too. `up` ([`crate::boost`]) starts the boost for it;
+//!   settle it too. Pulses under [`JUDGED_MIN_US`] keep the duty it last settled at, and are
+//!   refused without one. `up` ([`crate::boost`]) starts the boost for it;
 //! - `flash <us> <count> <fps>`: the burst at the duty the host has set; the reply and
 //!   `EVENT led` give its figures;
 //! - `dark <us> <count> <fps>`: its rehearsal, the same in everything but `LED_EN`, which stays
@@ -50,13 +52,14 @@ use ov9281::{Format, Mode, Strobe, Tolerance, limits};
 use crate::adc::{self, LedKSense};
 use crate::board::CameraOff;
 use crate::boost::Boost;
-use crate::camera::{self, BUFFER_LEN, STROBE_TOLERANCE_US};
-use crate::headroom::Headroom;
+use crate::camera::{self, BUFFER_LEN, Micros, STROBE_TOLERANCE_US};
+use crate::headroom::{self, Headroom};
 use crate::{event, power};
 
-/// Shortest pulse: `LED_K_SENSE` needs ≥ 0.1 ms to settle (led.md, LED_K sense), less
-/// [`SAMPLE_LEAD_US`]; at 100 µs the reading is still about 1 % of the step off.
-const PULSE_MIN_US: u32 = 100;
+/// Shortest pulse `LED_K` is judged in: `LED_K_SENSE` needs ≥ 0.1 ms to settle (led.md, LED_K
+/// sense), less [`SAMPLE_LEAD_US`]; at 100 µs the reading is still about 1 % of the step off.
+/// Below, the duty holds (FW-22). Q1 stays under [`P_LIMIT_MW`] there even at full scale.
+const JUDGED_MIN_US: u32 = 100;
 /// Longest pulse (FW-9).
 const PULSE_MAX_US: u32 = 500;
 /// Frame rates accepted.
@@ -103,6 +106,8 @@ struct Led {
     pins: CameraOff,
     psram: &'static mut [u8],
     wdt: Wdt<TIMG0<'static>>,
+    /// The duty the headroom loop last had `LED_K` in the band at.
+    settled_duty: Option<u16>,
 }
 
 /// Where a burst is.
@@ -126,10 +131,11 @@ struct Burst {
     lit: u32,
     /// `LED_EN` stays low: a rehearsal.
     dark: bool,
-    limit_us: u64,
-    rise: Option<Instant>,
-    width_min_us: u64,
-    width_max_us: u64,
+    limit_ns: u32,
+    /// The running pulse's start has been signalled.
+    rise_seen: bool,
+    width_min_ns: u32,
+    width_max_ns: u32,
     /// Why the interrupt ended the burst early.
     fault: Option<&'static str>,
 }
@@ -141,40 +147,49 @@ impl Burst {
         count: 0,
         lit: 0,
         dark: false,
-        limit_us: 0,
-        rise: None,
-        width_min_us: u64::MAX,
-        width_max_us: 0,
+        limit_ns: 0,
+        rise_seen: false,
+        width_min_ns: u32::MAX,
+        width_max_ns: 0,
         fault: None,
     };
 }
 
 static BURST: CsMutex<Cell<Burst>> = CsMutex::new(Cell::new(Burst::IDLE));
-/// The start of each of a burst's pulses.
+/// The start of each of a burst's pulses, or its end when the interrupt came after it.
 static RISE: Signal<CriticalSectionRawMutex, Instant> = Signal::new();
 
-/// A STROBE edge that the GPIO interrupt ([`camera::on_gpio`]) saw at `at`.
+/// A STROBE pulse has started, seen by the GPIO interrupt ([`camera::on_gpio`]) at `at`: not
+/// called for a pulse that ends first.
 #[ram]
-pub fn on_strobe(cs: CriticalSection<'_>, high: bool, at: Instant) {
+pub fn on_rise(cs: CriticalSection<'_>, at: Instant) {
     let cell = BURST.borrow(cs);
     let mut b = cell.get();
-    match (b.phase, high) {
-        (Phase::Idle, _) | (Phase::Armed, true) => return,
-        (Phase::Running, true) => {
-            b.rise = Some(at);
-            RISE.signal(at);
-            cell.set(b);
-            return;
-        }
-        (Phase::Armed, false) => b.phase = Phase::Running,
-        (Phase::Running, false) => {
-            let Some(rise) = b.rise.take() else { return };
-            let width = (at - rise).as_micros();
+    if b.phase == Phase::Running {
+        b.rise_seen = true;
+        RISE.signal(at);
+        cell.set(b);
+    }
+}
+
+/// A STROBE pulse of `width_ns` has ended, seen at `at`.
+#[ram]
+pub fn on_end(cs: CriticalSection<'_>, at: Instant, width_ns: u32) {
+    let cell = BURST.borrow(cs);
+    let mut b = cell.get();
+    match b.phase {
+        Phase::Idle => return,
+        Phase::Armed => b.phase = Phase::Running,
+        Phase::Running => {
+            if !b.rise_seen {
+                RISE.signal(at);
+            }
+            b.rise_seen = false;
             if b.seen >= WARM_UP {
-                b.width_min_us = b.width_min_us.min(width);
-                b.width_max_us = b.width_max_us.max(width);
+                b.width_min_ns = b.width_min_ns.min(width_ns);
+                b.width_max_ns = b.width_max_ns.max(width_ns);
                 b.lit += 1;
-                if width > b.limit_us {
+                if width_ns > b.limit_ns {
                     b.fault = Some("STROBE longer than the exposure (FW-9)");
                 }
             }
@@ -192,14 +207,14 @@ pub fn on_strobe(cs: CriticalSection<'_>, high: bool, at: Instant) {
     cell.set(b);
 }
 
-fn arm(count: u32, limit_us: u64, dark: bool) {
+fn arm(count: u32, limit_ns: u32, dark: bool) {
     RISE.reset();
     critical_section::with(|cs| {
         BURST.borrow(cs).set(Burst {
             phase: Phase::Armed,
             count,
             dark,
-            limit_us,
+            limit_ns,
             ..Burst::IDLE
         });
     });
@@ -227,9 +242,11 @@ struct Outcome {
     us: u32,
     count: u32,
     fps: u32,
+    /// The exposure set: `us` in whole lines.
+    exposure_ns: u32,
     lit: u32,
-    width_min_us: u64,
-    width_max_us: u64,
+    width_min_ns: u32,
+    width_max_ns: u32,
     readings: Readings,
     /// Mean pixel of the kept frames, in tenths.
     dark: u32,
@@ -264,6 +281,10 @@ pub fn status() -> Status {
 }
 
 impl fmt::Display for Status {
+    #[allow(
+        clippy::large_stack_frames,
+        reason = "the format arguments; called from the service task only, on the main stack"
+    )]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let Some(o) = critical_section::with(|cs| LAST.borrow(cs).get()) else {
             return Ok(());
@@ -271,13 +292,18 @@ impl fmt::Display for Status {
         let r = o.readings;
         write!(
             f,
-            " flash={}us/{}/{}fps lit={} width={}..{}us in={}..{}mV max={}mV between={}..{}mV loop={}..{} late={} wake={}us adc={}us q1={}mW dark={}.{} bright={}.{}",
+            " flash={}us/{}/{}fps exp={}us lit={} width={}..{}us",
             o.us,
             o.count,
             o.fps,
+            Micros(o.exposure_ns),
             o.lit,
-            o.width_min_us.min(o.width_max_us),
-            o.width_max_us,
+            Micros(o.width_min_ns.min(o.width_max_ns)),
+            Micros(o.width_max_ns),
+        )?;
+        write!(
+            f,
+            " in={}..{}mV max={}mV between={}..{}mV loop={}..{} late={} wake={}us adc={}us q1={}mW dark={}.{} bright={}.{}",
             r.first_in,
             r.last_in,
             r.max_in,
@@ -300,7 +326,12 @@ impl fmt::Display for Status {
 /// Takes what the test needs once the boot checks have released the camera. `psram`:
 /// [`PSRAM_LEN`] bytes, aligned to 128.
 pub async fn install(pins: CameraOff, psram: &'static mut [u8], wdt: Wdt<TIMG0<'static>>) {
-    LED.lock().await.replace(Led { pins, psram, wdt });
+    LED.lock().await.replace(Led {
+        pins,
+        psram,
+        wdt,
+        settled_duty: None,
+    });
 }
 
 /// `flash <us> <count> <fps>`, or its rehearsal when `dark`. `boost_steady`: the boost holds a
@@ -317,8 +348,8 @@ pub async fn flash(
     boost_steady: bool,
     regulated: Option<&mut Boost>,
 ) -> Result<(), &'static str> {
-    if !(PULSE_MIN_US..=PULSE_MAX_US).contains(&us) {
-        return Err("flash: 100..=500 us");
+    if us > PULSE_MAX_US {
+        return Err("flash: at most 500 us");
     }
     if !FPS.contains(&fps) || !(1..=fps).contains(&count) {
         return Err("flash: 10..=120 fps, at most one second of pulses");
@@ -398,7 +429,19 @@ impl Led {
             .build()
             .map_err(|_| "flash: no sensor mode")?;
         // Rounded down: never longer than asked.
-        let lines = (us * 1000 / mode.line_ns()).max(1);
+        let lines = us * 1000 / mode.line_ns();
+        if lines == 0 {
+            return Err("flash: under one sensor line (9.1 us)");
+        }
+        let judged = us >= JUDGED_MIN_US;
+        if !judged
+            && regulated
+                .as_ref()
+                .is_some_and(|b| self.settled_duty != Some(b.duty()))
+        {
+            return Err("loop: under 100 us the duty holds: settle it with longer pulses first");
+        }
+        let is_loop = regulated.is_some();
         let exposure_us = u64::from(lines * mode.line_ns() / 1000);
 
         let mut cam = camera::power_on(i2c1, &mut self.pins)
@@ -420,10 +463,7 @@ impl Led {
             held = Some(next_frame(&mut csi, held.take()).await?);
         }
         let strobe = camera::strobe_stats();
-        if strobe.rises + 2 < DARK_FRAMES
-            || strobe.width_min_us + STROBE_TOLERANCE_US < exposure_us
-            || strobe.width_max_us > exposure_us + STROBE_TOLERANCE_US
-        {
+        if strobe.pulses + 2 < DARK_FRAMES || !camera::strobe_matches(&strobe, exposure_us) {
             return Err("flash: STROBE is not the exposure on the dark frames");
         }
         let frame = held.take().ok_or("flash: no frame")?;
@@ -431,10 +471,25 @@ impl Led {
         drop(frame);
 
         start_watchdog(&mut self.wdt);
-        arm(count, exposure_us + STROBE_TOLERANCE_US, dark);
+        arm(
+            count,
+            ((exposure_us + STROBE_TOLERANCE_US) * 1000) as u32,
+            dark,
+        );
         let deadline = Instant::now() + period * (WARM_UP + count + 4);
         let ((readings, stopped), frames) = join(
-            sample(k, regulated, count, exposure_us, period, us * fps, dark),
+            sample(
+                k,
+                regulated,
+                Pulses {
+                    count,
+                    exposure_us,
+                    judged,
+                    period,
+                    lit_us_per_s: us * fps,
+                    dark,
+                },
+            ),
             frames_after(&mut csi, deadline),
         )
         .await;
@@ -453,6 +508,9 @@ impl Led {
                 lit_frame[..FRAME_BYTES].copy_from_slice(f);
             }
         }
+        if is_loop && judged {
+            self.settled_duty = headroom::in_band(readings.last_in).then_some(readings.last_duty);
+        }
         if burst.lit == 0 {
             return Err(burst.fault.unwrap_or("flash: no STROBE pulse came"));
         }
@@ -460,9 +518,10 @@ impl Led {
             us,
             count,
             fps,
+            exposure_ns: lines * mode.line_ns(),
             lit: burst.lit,
-            width_min_us: burst.width_min_us,
-            width_max_us: burst.width_max_us,
+            width_min_ns: burst.width_min_ns,
+            width_max_ns: burst.width_max_ns,
             readings,
             dark: mean_tenths(&dark_frame[..FRAME_BYTES]),
             bright,
@@ -498,8 +557,20 @@ async fn next_frame(csi: &mut Csi<'_>, previous: Option<Frame>) -> Result<Frame,
         .ok_or("flash: no frame from the camera")
 }
 
-/// Reads `LED_K` near the end of each lit pulse and half a period after it, and ends the burst
-/// on a fault. `lit_us_per_s`: the LEDs' duty, in ppm.
+/// The pulses [`sample`] follows.
+struct Pulses {
+    count: u32,
+    exposure_us: u64,
+    /// Long enough for `LED_K` to settle in them ([`JUDGED_MIN_US`]).
+    judged: bool,
+    period: Duration,
+    /// The LEDs' duty, in ppm.
+    lit_us_per_s: u32,
+    dark: bool,
+}
+
+/// Reads `LED_K` near the end of each lit pulse and half a period after it, moves the duty of a
+/// `regulated` boost, and ends the burst on a fault.
 #[allow(
     clippy::large_stack_frames,
     reason = "awaited inside the service task's future, in static storage; the lint adds up its locals"
@@ -507,12 +578,16 @@ async fn next_frame(csi: &mut Csi<'_>, previous: Option<Frame>) -> Result<Frame,
 async fn sample(
     k: &mut LedKSense,
     mut regulated: Option<&mut Boost>,
-    count: u32,
-    exposure_us: u64,
-    period: Duration,
-    lit_us_per_s: u32,
-    dark: bool,
+    pulses: Pulses,
 ) -> (Readings, Option<&'static str>) {
+    let Pulses {
+        count,
+        exposure_us,
+        judged,
+        period,
+        lit_us_per_s,
+        dark,
+    } = pulses;
     let mut r = Readings::default();
     let mut headroom = Headroom::default();
     let first_duty = regulated.as_ref().map_or(0, |b| b.duty());
@@ -525,6 +600,23 @@ async fn sample(
             return (r, Some("STROBE stopped"));
         };
         r.wake_us = r.wake_us.max(rise.elapsed().as_micros());
+        if !judged {
+            Timer::at(rise + period / 2).await;
+            r.last_between = k.read_one().led_k_mv;
+            if pulse <= WARM_UP {
+                r.first_between = r.last_between;
+            }
+            if !dark && r.last_between < FLOOR_MV {
+                disarm();
+                return (
+                    r,
+                    Some("LED_K under 1 V: boost dead or string open (FW-22)"),
+                );
+            }
+            r.last_duty = regulated.as_ref().map_or(0, |b| b.duty());
+            r.first_duty = r.last_duty;
+            continue;
+        }
         Timer::at(rise + Duration::from_micros(exposure_us - SAMPLE_LEAD_US)).await;
         let start = Instant::now();
         let inside = k.read_one().led_k_mv;

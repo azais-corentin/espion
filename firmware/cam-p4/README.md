@@ -83,7 +83,7 @@ come after, and the summary is then printed again.
 | `cam.probe` | board 15, camera 2 | `CAM_EN` on (low), SCCB recovery, OV9281 chip ID at either address; SKIP without a module |
 | `cam.capture` | board 14, camera 5 | 640×400 RAW8 binned, triggered by XVS from an RMT loop at 120 Hz, 0.1 s: frames against XVS edges, CSI host, bridge and DMA error counters |
 | `cam.capture_full` | board 14, camera 5 | 1280×800 RAW8 free-running at 120 fps, 0.1 s, CSI at 2 × 800 Mbit/s: the same counters |
-| `cam.strobe` | board 13, camera 4, LED 5 | STROBE during the free-running pass: one pulse per frame, width within ±50 µs of the exposure, period |
+| `cam.strobe` | board 13, camera 4, LED 5 | STROBE during the free-running pass: one pulse per frame, width (timed by hardware) not under the exposure and at most 50 µs over it, period |
 | `cam.off` | camera 3 | XVS low, sensor in standby, SCCB low, `CAM_EN` off (high) |
 
 The Ethernet side stays up after the sequence: ICMPv6 echo, and UDP echo (RFC 862) on port 7
@@ -135,8 +135,9 @@ charged for minutes after `off`.
 
 `flash <us> <count> <fps>` runs the camera at 1280×800, checks STROBE's width on six dark frames,
 lets two more pulses pass dark, then lights exactly `count` exposures: the STROBE interrupt raises
-and drops `LED_EN` between pulses. Limits in the firmware: 100–500 µs per pulse (FW-9), 10–120
-fps, one second of pulses.
+and drops `LED_EN` between pulses. Limits in the firmware: one sensor line (9.1 µs) to 500 µs per
+pulse (FW-9), rounded down to whole lines, 10–120 fps, one second of pulses. TG1 timer 1 times each
+pulse through ETM (FW-16). Under 100 µs `LED_K` isn't judged in the pulse, only between pulses.
 A burst ends early when a pulse is longer than the exposure plus 50 µs, when `LED_K` doesn't fall
 by 1.5 V in the pulse (the sink isn't conducting), or from the eighth pulse on when Q1's power
 passes FW-22's 0.40 W; TIMG0's watchdog resets the chip if a burst hangs. The duty is the host's
@@ -145,7 +146,8 @@ choice, and stays fixed.
 `loop <us> <count> <fps>` is the same burst with the headroom loop (FW-22, `src/headroom.rs`): after
 each pulse it moves the duty to keep `LED_K` at 0.6–0.9 V, and the 0.40 W limit applies from the first
 pulse. `up` starts the boost low for it (FW-7). The duty stays for the next `loop`, so single
-pulses settle it too. The loop's logic has host tests with a model of the boost, the bank and the
+pulses settle it too. Pulses under 100 µs keep the duty it last settled at, and are refused before it
+has settled once. The loop's logic has host tests with a model of the boost, the bank and the
 string:
 
 ```sh
@@ -156,8 +158,8 @@ rustc --edition 2024 -O --test src/headroom.rs -o /tmp/headroom-test && /tmp/hea
 boost on or off. On the second board, up to 120 pulses of 500 µs at 120 fps: widths 3–9 µs over
 the exposure asked for.
 
-The reply and `EVENT led` give the pulses lit, their width, `LED_K` at the first and last pulse's
-end (`in`) and between pulses (`between`), the duty the loop moved from and to (`loop`), Q1's
+The reply and `EVENT led` give the exposure set (`exp`), the pulses lit, their width, `LED_K` at
+the first and last pulse's end (`in`) and between pulses (`between`), the duty the loop moved from and to (`loop`), Q1's
 power bound, and the mean pixel of the last dark
 frame and of a lit one. `tools/led_test.py` runs steps and turns the boost off at the end:
 
@@ -279,6 +281,14 @@ MAC e8:f6:0a:eb:78:65, in the enclosure, on PoE with USB attached. Every check p
   30 fps came late and was left out.
 - **Light:** with a sheet of paper in front, the mean pixel goes from 7 to 134 at 500 µs, with the paper
   saturated (39 % of the frame).
+- **STROBE's width, timed by hardware** (dark pulses, spread 0.1 µs over 120 pulses at 120 fps): 9.0
+  and 18.1 µs at 1 and 2 lines (9.1 and 18.2 µs), but 12.4 µs over the exposure from 3 lines up: 39.7,
+  48.9, 103.4 and 503.8 µs at 3, 4, 10 and 54 lines.
+- **Light of short pulses** (paper in front, single pulses, the duty held at 491/800; mean over the
+  paper less the frame without LEDs): 0.0, 1.5, 43.6, 61.6 and 97.3 at 1, 2, 3, 4 and 6 lines. From 2
+  lines up that is one straight line that crosses zero at 17.6 µs of STROBE: the first 17.6 µs give no
+  light in the picture. So 3 lines is the shortest useful pulse. Open: whether the LED current
+  rises that late or the pixels start to integrate that late.
 
 ## Not covered yet
 

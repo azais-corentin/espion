@@ -64,8 +64,9 @@
 //!
 //! # Not verified on the board
 //!
-//! Nothing in this crate has run on a chip yet. The points that rest on documentation only
-//! are marked `[INFERENCE]` where they are described, and listed in the README.
+//! GPIO events, the alarm event, the GPIO toggle task, and the timers' capture and reload tasks
+//! have run on a chip (`poc-p4-stream`, `cam-p4`). The points that rest on documentation only are
+//! marked `[INFERENCE]` where they are described, and listed in the README.
 
 #![no_std]
 

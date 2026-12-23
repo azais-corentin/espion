@@ -31,6 +31,11 @@ const HIGH_AT_MIN: u16 = 250;
 /// Readings below the band at [`DUTY_MAX`] before it is a fault.
 const LOW_AT_MAX: u16 = 8;
 
+/// Whether `end_mv` is inside the band.
+pub fn in_band(end_mv: u32) -> bool {
+    BAND_MV.contains(&end_mv)
+}
+
 /// The loop's fault counters; the duty is the boost's.
 #[derive(Default)]
 pub struct Headroom {

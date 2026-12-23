@@ -100,6 +100,7 @@ fn error_ppb(ticks: u64, period: u64) -> i64 {
 )]
 pub async fn start(
     spawner: Spawner,
+    etm: Etm,
     emac: Option<&EmacUp>,
     out: GPIO32<'static>,
     inp: GPIO33<'static>,
@@ -140,12 +141,11 @@ pub async fn start(
     pad.set_output_enable(true);
     OutputSignal::EMAC_PTP_PPS.connect_to(&pad);
     let pps_in = Input::new(inp, InputConfig::default().with_pull(Pull::None));
-    // SAFETY: the ETM, TG1 timer 0 and GPIO ETM event channel 0 belong to this module from
-    // here on (nothing else in this firmware uses the ETM or TG1), at boot as `Etm::new` and
-    // `CaptureTimer::new` require. GPIO33's input is already on (`Input`); `pad_input` only
+    // SAFETY: TG1 timer 0, ETM channel 0 and GPIO ETM event channel 0 belong to this module from
+    // here on (`camera::time_strobe` has timer 1 and channels 1 and 2), at boot as
+    // `CaptureTimer::new` requires. GPIO33's input is already on (`Input`); `pad_input` only
     // makes sure.
     let (timer, event) = unsafe {
-        let etm = Etm::new();
         // `DIVIDER` is in 2..=65536.
         let timer = CaptureTimer::new(TimerIndex::T0, CLOCK, Divider::new(DIVIDER).unwrap());
         pad_input(GPIO_IN);

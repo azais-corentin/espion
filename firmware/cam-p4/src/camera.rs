@@ -11,16 +11,16 @@
 //!    (`cam.capture`: the XVS wire and the trigger).
 //! 2. 1280×800 RAW8 free-running at 120 fps, the largest frame the link carries at this rate,
 //!    the same counters (`cam.capture_full`), with STROBE on and a [`EXPOSURE_NS`] exposure:
-//!    every STROBE edge timestamped in the GPIO interrupt, its width and period
-//!    (`cam.strobe`). Free-running, so a missing XVS doesn't fail STROBE too.
+//!    every STROBE pulse counted in the GPIO interrupt and timed by hardware, its width and
+//!    period (`cam.strobe`). Free-running, so a missing XVS doesn't fail STROBE too.
 //!
 //! Then XVS stops, the sensor goes to standby, SCCB goes low and `CAM_EN` to its off level.
 //!
-//! STROBE is timed by the GPIO interrupt (1 µs `Instant`, a few µs of latency jitter), enough
-//! for the ± 50 µs width check; the ETM capture FW-16 asks for belongs to the LED driver's
-//! timing, not to bring-up.
+//! STROBE's width comes from a timer that its own edges reset and latch through ETM (FW-16,
+//! [`time_strobe`]), to 25 ns; its period from the interrupt's time, a few µs of jitter.
 
 use core::cell::{Cell, RefCell};
+use core::fmt;
 
 use critical_section::{CriticalSection, Mutex};
 use embassy_time::{Delay, Duration, Instant, Timer, with_timeout};
@@ -31,6 +31,7 @@ use esp_hal::peripherals::{GPIO7, GPIO8, GPIO9, GPIO12, I2C1, VDMA_CH0};
 use esp_hal::ram;
 use esp_hal::rmt::{ChannelCreator, LoopMode, PulseCode, TxChannelConfig, TxChannelCreator};
 use esp32p4_csi::{Config as CsiConfig, Csi, LdoChannel, Stats, enable_ldo};
+use esp32p4_etm::{CaptureTimer, Divider, Edge, Etm, GpioEvent, TimerClock, TimerIndex, TimerTask};
 use ov9281::{Address, Exposure, Format, Mode, Ov9281, Readout, Strobe, Tolerance, limits};
 
 use crate::board::{self, CameraOff};
@@ -53,7 +54,7 @@ const XVS_HIGH_TICKS: u16 = 2;
 const XVS_PERIOD_US: u32 = 8335;
 /// Exposure of the triggered capture, ns (≤ 0.5 ms, FW-9, though the LEDs stay off).
 const EXPOSURE_NS: u32 = 400_000;
-/// STROBE width accepted around the set exposure (FW-9's assumption, LED check 5).
+/// STROBE width accepted over the set exposure (FW-9's assumption, LED check 5).
 pub const STROBE_TOLERANCE_US: u64 = 50;
 /// Length of the triggered capture and of the free-running pass: 12 frames each.
 const TRIGGERED_RUN: Duration = Duration::from_millis(100);
@@ -89,23 +90,26 @@ struct Capture {
 /// The sensor on the SCCB bus.
 pub type Cam<'d> = Ov9281<I2c<'d, esp_hal::Async>>;
 
-/// STROBE edges as the GPIO interrupt saw them.
+/// The STROBE pulses since the count started.
 #[derive(Clone, Copy)]
 pub struct StrobeStats {
-    pub rises: u32,
-    last_rise_us: u64,
-    pub width_min_us: u64,
-    pub width_max_us: u64,
+    /// Pulses that have ended.
+    pub pulses: u32,
+    /// Their widths, timed by hardware.
+    pub width_min_ns: u32,
+    pub width_max_ns: u32,
+    /// The interrupt's time at the last end, and the spacing of the ends.
+    last_end_us: u64,
     period_min_us: u64,
     period_max_us: u64,
 }
 
 impl StrobeStats {
     const NEW: Self = Self {
-        rises: 0,
-        last_rise_us: 0,
-        width_min_us: u64::MAX,
-        width_max_us: 0,
+        pulses: 0,
+        width_min_ns: u32::MAX,
+        width_max_ns: 0,
+        last_end_us: 0,
         period_min_us: u64::MAX,
         period_max_us: 0,
     };
@@ -113,10 +117,50 @@ impl StrobeStats {
 
 static STROBE_PIN: Mutex<RefCell<Option<Input<'static>>>> = Mutex::new(RefCell::new(None));
 static STROBE: Mutex<Cell<StrobeStats>> = Mutex::new(Cell::new(StrobeStats::NEW));
+/// TG1 timer 1: zeroed by STROBE's rising edge and latched by its falling one ([`time_strobe`]).
+static STROBE_TIMER: Mutex<RefCell<Option<CaptureTimer>>> = Mutex::new(RefCell::new(None));
+
+/// STROBE's pad.
+const STROBE_GPIO: u8 = 12;
+/// [`STROBE_TIMER`]'s tick: PLL_F80M / 2.
+const STROBE_DIVIDER: u32 = 2;
+const STROBE_TICK_NS: u64 = 25;
+/// Two ends closer than this are one pulse whose two edges gave an interrupt each, both served
+/// after it ended.
+const SAME_PULSE_US: u64 = 1000;
+
+/// Times STROBE's pulses in hardware (FW-16): through ETM, the rising edge reloads TG1 timer 1
+/// with 0 and the falling edge captures it, so its latch holds the last pulse's width, however
+/// late the interrupt. GPIO ETM event channels 1 and 2, ETM channels 1 and 2.
+///
+/// # Safety
+///
+/// At boot, before core 1 starts: those channels and TG1 timer 1 are this module's, and nothing
+/// else changes `HP_SYS_CLKRST` during the call (`CaptureTimer::new`).
+pub unsafe fn time_strobe(etm: Etm) {
+    // SAFETY: as this function requires. The divider is in 2..=65536.
+    let (timer, rise, fall) = unsafe {
+        (
+            CaptureTimer::new(
+                TimerIndex::T1,
+                TimerClock::PllF80m,
+                Divider::new(STROBE_DIVIDER).unwrap(),
+            ),
+            GpioEvent::new(1, STROBE_GPIO, Edge::Rising),
+            GpioEvent::new(2, STROBE_GPIO, Edge::Falling),
+        )
+    };
+    etm.channel(1)
+        .connect(rise.event(), timer.task(TimerTask::Reload));
+    etm.channel(2).connect(fall.event(), timer.capture_task());
+    etm.channel(1).enable();
+    etm.channel(2).enable();
+    critical_section::with(|cs| STROBE_TIMER.borrow_ref_mut(cs).replace(timer));
+}
 
 /// Called by the GPIO interrupt handler ([`crate::power`] owns it) on every GPIO interrupt:
-/// timestamps a STROBE edge when there is one. In RAM, like the handler: a flash cache miss
-/// would show in the timestamps.
+/// counts a STROBE pulse at its end. A pulse shorter than the interrupt's latency has ended
+/// before its rising edge is served; its falling edge may then interrupt again.
 #[ram]
 pub fn on_gpio(cs: CriticalSection<'_>) {
     let mut slot = STROBE_PIN.borrow_ref_mut(cs);
@@ -124,34 +168,41 @@ pub fn on_gpio(cs: CriticalSection<'_>) {
     if !pin.is_interrupt_set() {
         return;
     }
-    let now = esp_hal::time::Instant::now()
-        .duration_since_epoch()
-        .as_micros();
-    #[cfg(feature = "led-test")]
-    let at = Instant::now();
-    let high = pin.is_high();
+    // Before the level: an edge after the reading then interrupts again.
     pin.clear_interrupt();
+    let high = pin.is_high();
+    let at = Instant::now();
+    if high {
+        #[cfg(feature = "led-test")]
+        crate::led::on_rise(cs, at);
+        return;
+    }
+    let now = at.as_micros();
     let cell = STROBE.borrow(cs);
     let mut s = cell.get();
-    if high {
-        if s.rises > 0 {
-            let p = now - s.last_rise_us;
-            s.period_min_us = s.period_min_us.min(p);
-            s.period_max_us = s.period_max_us.max(p);
+    if s.pulses > 0 {
+        let period = now - s.last_end_us;
+        if period < SAME_PULSE_US {
+            return;
         }
-        s.rises += 1;
-        s.last_rise_us = now;
-    } else if s.rises > 0 {
-        let w = now - s.last_rise_us;
-        s.width_min_us = s.width_min_us.min(w);
-        s.width_max_us = s.width_max_us.max(w);
+        s.period_min_us = s.period_min_us.min(period);
+        s.period_max_us = s.period_max_us.max(period);
     }
+    let ticks = STROBE_TIMER
+        .borrow_ref(cs)
+        .as_ref()
+        .map_or(0, CaptureTimer::latched);
+    let width_ns = u32::try_from(ticks * STROBE_TICK_NS).unwrap_or(u32::MAX);
+    s.pulses += 1;
+    s.last_end_us = now;
+    s.width_min_ns = s.width_min_ns.min(width_ns);
+    s.width_max_ns = s.width_max_ns.max(width_ns);
     cell.set(s);
     #[cfg(feature = "led-test")]
-    crate::led::on_strobe(cs, high, at);
+    crate::led::on_end(cs, at, width_ns);
 }
 
-/// Counts STROBE's edges from zero, in the GPIO interrupt, until [`unwatch_strobe`].
+/// Counts STROBE's pulses from zero, in the GPIO interrupt, until [`unwatch_strobe`].
 pub fn watch_strobe(strobe: GPIO12<'static>) {
     let pin = Input::new(strobe, InputConfig::default().with_pull(Pull::None));
     critical_section::with(|cs| {
@@ -171,9 +222,25 @@ pub fn unwatch_strobe() {
     });
 }
 
-/// The edges since [`watch_strobe`].
+/// The pulses since [`watch_strobe`].
 pub fn strobe_stats() -> StrobeStats {
     critical_section::with(|cs| STROBE.borrow(cs).get())
+}
+
+/// Whether STROBE pulses of `s` match an exposure of `exposure_us`: not shorter by 1 µs, and at
+/// most [`STROBE_TOLERANCE_US`] longer (FW-9).
+pub fn strobe_matches(s: &StrobeStats, exposure_us: u64) -> bool {
+    u64::from(s.width_min_ns) + 1000 >= exposure_us * 1000
+        && u64::from(s.width_max_ns) <= (exposure_us + STROBE_TOLERANCE_US) * 1000
+}
+
+/// A time in ns, shown in µs with one decimal.
+pub struct Micros(pub u32);
+
+impl fmt::Display for Micros {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}.{}", self.0 / 1000, self.0 % 1000 / 100)
+    }
 }
 
 /// Powers the module and finds the sensor, for a session after the boot checks. `None`: no
@@ -428,24 +495,23 @@ async fn capture(cam: &mut Cam<'_>, mut r: Capture, xvs: &mut GPIO7<'static>) {
         s.dma_error_bits,
         s.frames_dropped
     );
-    if strobe.rises == 0 {
+    if strobe.pulses == 0 {
         check!(
             Verdict::Fail,
             "cam.strobe",
             "board 13, camera 4, LED 5",
-            "no STROBE edge on GPIO12 in {frames} frames with a {exposure_us} us exposure: STROBE not reaching the board (module's STROBE pad to J3 pin 3?)"
+            "no STROBE pulse on GPIO12 in {frames} frames with a {exposure_us} us exposure: STROBE not reaching the board (module's STROBE pad to J3 pin 3?)"
         );
     } else {
-        let width_ok = strobe.width_min_us + STROBE_TOLERANCE_US >= exposure_us
-            && strobe.width_max_us <= exposure_us + STROBE_TOLERANCE_US;
+        let width_ok = strobe_matches(&strobe, exposure_us);
         check!(
-            Verdict::of(strobe.rises.abs_diff(frames) <= 2 && width_ok),
+            Verdict::of(strobe.pulses.abs_diff(frames) <= 2 && width_ok),
             "cam.strobe",
             "board 13, camera 4, LED 5",
-            "{} STROBE pulses for {frames} frames; width {}..{} us for a {exposure_us} us exposure (+-{STROBE_TOLERANCE_US} us); period {}..{} us",
-            strobe.rises,
-            strobe.width_min_us,
-            strobe.width_max_us,
+            "{} STROBE pulses for {frames} frames; width {}..{} us for a {exposure_us} us exposure (at most {STROBE_TOLERANCE_US} us longer); period {}..{} us",
+            strobe.pulses,
+            Micros(strobe.width_min_ns),
+            Micros(strobe.width_max_ns),
             strobe.period_min_us,
             strobe.period_max_us
         );
