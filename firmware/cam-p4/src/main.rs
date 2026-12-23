@@ -34,7 +34,11 @@ mod boost;
 mod camera;
 mod chip;
 mod cpu;
+#[cfg(feature = "led-test")]
+mod headroom;
 mod imu;
+#[cfg(feature = "led-test")]
+mod led;
 mod net;
 mod phy;
 mod power;
@@ -112,6 +116,14 @@ async fn main(spawner: Spawner) -> ! {
         },
     )
     .await;
+    #[cfg(feature = "led-test")]
+    let (psram, led_psram) = match psram {
+        Some(p) if p.len() >= camera::PSRAM_LEN + led::PSRAM_LEN => {
+            let (camera, led) = p.split_at_mut(camera::PSRAM_LEN);
+            (Some(camera), Some(led))
+        }
+        p => (p, None),
+    };
     // Side by side: each mostly waits, on its own peripherals.
     let sense = async {
         let mut led_k = adc::LedKSense::new(p.ADC1, p.GPIO23, p.GPIO20);
@@ -144,6 +156,10 @@ async fn main(spawner: Spawner) -> ! {
 
     report::finish();
 
+    #[cfg(feature = "led-test")]
+    if let Some(psram) = led_psram {
+        led::install(safe.camera, psram, timg0.wdt).await;
+    }
     #[cfg(feature = "boost-test")]
     if let (Some(emac), Some(ch)) = (emac.as_ref(), rmt_bst) {
         boost::start(spawner, emac.stack(), ch);

@@ -2,10 +2,10 @@
 //!
 //! - `PWR_SRC` (GPIO2) is the TPS2121's open-drain ST through R29: high = PoE, low = USB. An
 //!   input with the internal pull-up off, never driven (FW-5).
-//! - `LED_EN` (GPIO11) and `BST_EN` (GPIO53) are owned by [`LedPower`], whose only operations
-//!   drive them low. Bring-up mode never raises `LED_EN`; `BST_EN` carries the boost's PWM only
-//!   in the `boost-test` build ([`crate::boost`]), through the RMT, which the power-down takes
-//!   the pad back from.
+//! - `LED_EN` (GPIO11) and `BST_EN` (GPIO53) are owned by [`LedPower`]. Bring-up mode only
+//!   drives them low. `BST_EN` carries the boost's PWM only in the `boost-test` build
+//!   ([`crate::boost`]), through the RMT, which the power-down takes the pad back from;
+//!   `LED_EN` goes high only in the `led-test` build ([`crate::led`], [`set_led_en`]).
 //! - Every `PWR_SRC` edge interrupts. On a falling edge (PoE lost) the interrupt handler runs
 //!   FW-7's PoE-loss power-down at once, `LED_EN` low then `BST_EN` low, before anything else;
 //!   [`monitor`] then logs the edge.
@@ -19,12 +19,13 @@ use embassy_sync::channel::Channel;
 use esp_hal::gpio::{Event, Input, InputConfig, Io, Level, Output, OutputConfig, Pull};
 use esp_hal::handler;
 use esp_hal::peripherals::{GPIO2, GPIO11, GPIO53};
+use esp_hal::ram;
 use esp_hal::time::Instant;
 
 use crate::report::Verdict;
 use crate::{check, cpu, event};
 
-/// The LED supply controls, held low. The type has no way to raise either pin.
+/// The LED supply controls, low from the start.
 pub struct LedPower {
     led_en: Output<'static>,
     bst_en: Output<'static>,
@@ -65,6 +66,23 @@ impl LedPower {
         gpio.func_out_sel_cfg(BST_EN_GPIO)
             .write(|w| unsafe { w.out_sel().bits(SIGNAL_GPIO) });
         BOOST_LOCKOUT.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Drives `LED_EN` for [`crate::led`]. High only on PoE and with no power-down since reset
+/// (FW-6, FW-7); returns whether the pin took the level.
+#[cfg(feature = "led-test")]
+#[ram]
+pub fn set_led_en(cs: critical_section::CriticalSection<'_>, high: bool) -> bool {
+    if high && (boost_locked() || !on_poe()) {
+        return false;
+    }
+    match LED_POWER.borrow_ref_mut(cs).as_mut() {
+        Some(led) => {
+            led.led_en.set_level(high.into());
+            true
+        }
+        None => false,
     }
 }
 
@@ -122,7 +140,9 @@ pub fn start(
 
 /// The GPIO interrupt (shared by every pin; esp-hal's own handler wakes the async waits after
 /// this one). `PWR_SRC` first, for the power-down's latency, then the camera's STROBE edges.
+/// In RAM: neither waits for flash.
 #[handler]
+#[ram]
 fn gpio_handler() {
     let entry = cpu::mcycle();
     critical_section::with(|cs| {

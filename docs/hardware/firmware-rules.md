@@ -154,56 +154,32 @@ there can latch fibre mode, so GPIO28 keeps its internal pulls off (FW-11). Deta
     reference (§8.4.2 p.11, p.5); the TPS61170 shuts down once CTRL has been low for t_off, more
     than 2.5 ms (p.5, §8.3.5 p.10). Accepted: `LED_EN` is already low, so no LED current flows
     ([power.md](power.md#accepted-risks), "PoE loss with USB attached").
-  - **Power-up** (on PoE only, FW-6): `BST_EN` steady high (FW-8); with `LED_EN` still low, wait
-    until the `LED_K_SENSE` reading (channel 7, FW-10; with `LED_EN` low this is the
-    between-pulse reading) has reached the floor and then stopped rising, or until the timeout;
-    then `LED_EN`, the strobe pulses and the headroom loop (FW-22). The same wait holds on a warm
-    start (a reset of the P4 alone) with the bank still charged.
-    - **Floor:** FW-22's between-pulse floor, V(`LED_K`) = 1 V: V_ADC ≥ 1 V × R76/(R70 + R76).
-      Below it a reading never counts as "stopped rising": keep waiting. The zero band is the
-      lower part of that range: V_ADC < 15 mV, the ADC error (P4 DS Table 5-6 p.90). The reading
-      sits there from the idle level until +32V passes about 12 × VF at µA currents, while the
-      bank is still charging. Just above the band the string carries µA, its incremental
-      resistance is far above R70 + R76, and `LED_K` rises at only a fraction of +32V's rate, so
-      a slow reading there doesn't mean the rail has stopped.
-    - **Stopped rising**, counted only at or above the floor: two readings Δt apart differ by
-      less than twice the ADC error, V_ADC(t) − V_ADC(t − Δt) < 2 × 15 mV. Δt must be long enough
-      that a rail still charging moves the pin by more than that at every point from the floor
-      upward. The pin moves at dV(+32V)/dt × k × R76/(R70 + R76), with dV(+32V)/dt = Iout / C_bank
-      and k = (R70 + R76)/(R70 + R76 + r_string) the string's share: r_string = 12 × n_id × V_th
-      / I_string, its incremental resistance at I_string = V(`LED_K`)/(R70 + R76), with n_id the
-      LEDs' ideality factor and V_th = k_B × T / q the thermal voltage at the LED junction
-      temperature T (not FW-22's coarse target V_T). k is lowest at the floor, k_floor = 1 V /
-      (1 V + 12 × n_id × V_th) whatever the string's VF, and rises toward 1 above it; Iout is
-      lowest at the top of the ramp. Both at their low ends:
-      Δt ≥ 2 × 15 mV × (R70 + R76)/R76 × C_bank,max / (Iout_min × k_floor), Iout_min the lower
-      bound of [led.md](led.md#output-capability) at Vout max, C_bank,max the bank at its
-      tolerance and the divider ratio (R70 + R76)/R76 at its tolerance high. k_floor takes the
-      ends that make it smallest: n_id = 2, the top of an assumed 1.5–2 (a diode-law estimate:
-      the Amicc datasheet gives VF only at 1 A, p.3, and no ideality factor), and V_th at
-      T = 85 °C. That T is above the board's 15–30 °C ambient
-      ([README](README.md#espion-cam-board-design)) because a warm start can follow a run that
-      heated the LEDs; 85 °C is the top of Amicc's DC derating curve (ADE-880-017 p.4 Fig. 1),
-      the curve [led.md](led.md#led-current) keeps the LEDs on. First-board check 4 in
-      [led.md](led.md#first-board-checks) measures the slope ratio at the floor, which confirms
-      or replaces this estimate. Start comparing only after the TPS61170's reference ramp,
-      32 × 213 µs (SLVS789D §8.3.1 p.10).
-    - **Timeout:** the upper end of the start-up time range in
-      [led.md](led.md#recovery-and-start-up).
-    - **Fault:** a reading still below the floor at the timeout means a dead boost or an open
-      string; the two can't be told apart (accepted risk, [led.md](led.md#accepted-risks)). Keep
-      `LED_EN` low, `BST_EN` low, and report. It is the floor FW-22 applies between pulses once
-      the wait has passed.
+  - **Power-up** (on PoE only, FW-6; low start, user decision 2026-12-23): with `LED_EN` low, start
+    `BST_EN`'s PWM at the idle-level duty (FW-8) and raise it one tick per 4 ms until the
+    `LED_K_SENSE` reading (channel 7, FW-10; with `LED_EN` low this is the between-pulse reading)
+    gives V(`LED_K`) ≥ 3 V with the duty at D_min or above; then `LED_EN`, the strobe pulses and the
+    headroom loop (FW-22).
+    - **The rail follows the ramp:** +32V rises by one duty step per 4 ms, far slower than the boost
+      can charge the bank ([led.md](led.md#recovery-and-start-up)), so there is no inrush and
+      nothing to wait for at the top.
+    - **3 V** is twice FW-22's sink-off threshold, so the first pulse can be judged, and less than
+      V(`LED_K`) falls in a pulse (FW-22), so the first pulse finds the string short of voltage, not
+      Q1 with too much.
+    - **Bank still charged** (a warm start, or soon after a power-down): the reading may pass 3 V at
+      once. The duty then starts at D_min and the first pulses drain the bank to where the loop
+      left it or below.
+    - **Fault:** still below 3 V at duty 1 means a dead boost or an open string; the two can't be
+      told apart (accepted risk, [led.md](led.md#accepted-risks)). Keep `LED_EN` low, `BST_EN`
+      low, and report.
 - **FW-8** `BST_EN` (GPIO53, TPS61170 CTRL) is both the boost's enable and its output set point,
   in the TPS61170's PWM mode: V_FB = duty × 1.229 V (TI TPS61170 SLVS789D §8.4.2 p.11;
   [led.md](led.md#headroom-control)).
-  - **Start:** drive it steadily high (duty 1), as the GPIO driven high, not as an RMT code: on
-    the first board a one-code RMT loop high in both halves left the TPS61170 in shutdown
-    (`firmware/cam-p4` README, findings). Within 1 ms of a start from shutdown, no low
-    pulse ≥ 260 µs: that enters EasyScale mode, default feedback 200 mV (pp.10–11). Before raising
-    `LED_EN`, confirm the boost is up by the `LED_K_SENSE` wait of FW-7. Before the boost runs,
-    +32V only follows `+5V` through the inductor and diode, a few volts, far below the LED
-    string's forward voltage.
+  - **Start:** from shutdown, start the PWM at the duty that targets the idle level (`+5V` minus
+    D3's drop, duty 0.15), then ramp (FW-7). Within 1 ms of a start from shutdown, no low pulse
+    ≥ 260 µs: that enters EasyScale mode, default feedback 200 mV (pp.10–11); the PWM's low phases
+    are at most one 20 µs period. Before the boost runs, +32V only follows `+5V` through the
+    inductor and diode, a few volts, far below the LED string's forward voltage. A steady-high
+    start also works, but charges the bank at the switch current limit.
   - **Run:** a 50 kHz PWM, duty between D_min ([led.md](led.md#headroom-control)) and 1,
     set by the headroom loop (FW-22), with a step of one tick (0.13 % of the period: 800 ticks of
     a 40 MHz RMT clock, for example), which moves the output by
@@ -212,7 +188,9 @@ there can latch fibre mode, so GPIO28 keeps its internal pulls off (FW-11). Deta
     100 kHz its 40 ns on-time error grows (p.11). The low phases, at most (1 − D_min)/f, never
     reach the EasyScale or shutdown times. esp-hal 1.2.2 has an RMT driver for the P4 but no
     LEDC or MCPWM driver ([architecture](../architecture.md#esp-hal-support-and-gaps)): duties
-    below 1 run on a third RMT TX channel in loop mode, duty 1 on the GPIO (Start). The loop's
+    below 1 run on a third RMT TX channel in loop mode, duty 1 on the GPIO driven high: on the
+    first board a one-code RMT loop high in both halves left the TPS61170 in shutdown
+    (`firmware/cam-p4` README, findings). The loop's
     code puts the low phase first and keeps it ≥ 50 ns (2 ticks at 40 MHz): ending on a short low
     phase (≤ 400 ns seen, 500 ns ran), or with a low phase of one tick, the P4's RMT loop leaves
     the pad low for good, which shuts the boost down (`firmware/cam-p4` README, second board).
@@ -250,19 +228,18 @@ there can latch fibre mode, so GPIO28 keeps its internal pulls off (FW-11). Deta
     pulses in the same frame, after the bank has recovered its droop and before the next pulse
     (the reference for the sink-off fault; recovery time in [led.md](led.md#recovery-and-start-up)).
     Skip dark (LED-off) frames.
-  - **Step** the duty once per average of a few samples (e.g. 8): below 0.6 V raise it one step,
-    above 0.9 V lower it one step. Raise at least 4× as often as it lowers. Clamp to D_min … 1 ([led.md](led.md#headroom-control)).
-  - **Start** at duty 1 on every power-up (FW-8). After the first average V of lit-pulse readings,
-    make one coarse step, D = 1 − (V − V_T) / S_max (V_T = 1.2 V, the chosen coarse target; S_max
-    the steepest +32V(D) on any unit, both in [led.md](led.md#headroom-control); clamped to D_min … 1), and
-    hold D until two averages in a row differ by < 0.1 V (only the pulses pull +32V down); then
-    fine steps. The coarse step reaches the band far sooner than fine steps alone
-    ([led.md](led.md#headroom-control)). The start-up burst (the first average at full scale plus
-    the bank's bleed-down during the hold after the coarse step) is the only time Q1 sees near
-    full-scale power: take the first average from a few frames (e.g. 8) and step at once
-    ([led.md](led.md#q1-dissipation) bounds the burst).
+  - **Step** the duty after every lit pulse, as soon as it is sampled, so the boost has the rest of
+    the frame. Below 0.6 V raise it by (0.75 V − V) over the nominal output step of one tick, at
+    most 6 ticks: less than the band's width on any unit, so a step up can't jump over the band.
+    Above 0.9 V lower it one tick: only the pulses pull +32V down, each by more than one tick, so
+    the duty never runs ahead of the rail. Clamp to D_min … 1
+    ([led.md](led.md#headroom-control)).
+  - **Start** low (user decision 2026-12-23): FW-7's ramp leaves +32V below what the string needs at
+    the pulse current, and the pulses raise it into the band. Until then the LEDs are dim and Q1
+    is fully on; Q1 never sees more than the band. Keep the duty while the boost runs without
+    pulses.
   - **Fall back:** `LED_EN` low and report when there is no valid reading for 1 s or the ADC
-    fails. Never hold duty 1 with the LEDs pulsing: the loop is a requirement, because Q1's
+    fails. Never pulse the LEDs at a fixed duty: the loop is a requirement, because Q1's
     junction reaches its maximum at full scale (user decision 2026-11-09,
     [led.md](led.md#q1-dissipation)).
   - **Faults:** an in-pulse reading less than 1.5 V below the same frame's between-pulse reading
@@ -278,17 +255,16 @@ there can latch fibre mode, so GPIO28 keeps its internal pulls off (FW-11). Deta
     overlap (string forward voltage range in led.md).
     After a few in a row, `LED_EN` low and report. Once FW-7's power-up wait has passed, a
     between-pulse reading below 1 V means an open string or a dead boost, which can't be told
-    apart ([led.md](led.md#accepted-risks)): `LED_EN` low and report. Still below 0.6 V at duty 1: the
-    string needs more than full scale, report. Still above 0.9 V at D_min: a shorted LED,
+    apart ([led.md](led.md#accepted-risks)): `LED_EN` low and report. Still below 0.6 V at duty 1
+    for 8 pulses: the string needs more than full scale, report. Still above 0.9 V at D_min for 250
+    pulses (more than the shortest pulses need to drain a fully charged bank): a shorted LED,
     report.
   - **Q1 power:** keep (V(`LED_K`) at the end + ½ × the worst droop over a pulse) × the maximum
     pulse current × LED duty ≤ P_limit (0.40 W, a chosen limit recalculated on 2026-11-09 for Q1's
     150 °C junction maximum, [led.md](led.md#q1-protection), which gives the droop and the
-    current). It applies once the fine steps begin, after the post-step hold; not during the
-    start-up burst, where V(`LED_K`) is still bleeding down and the rule would trip on typical
-    units. From there, in the band, it must not trip on any unit in tolerance, reading error
-    included. A loop stuck at full scale trips it on most units, well before Q1 overheats. Above P_limit, shorten the
-    exposure until it holds; if it can't, `LED_EN` low and report.
+    current). It applies from the first pulse; in the band it must not trip on any unit in
+    tolerance, reading error included. A loop stuck at full scale trips it on most units, well
+    before Q1 overheats. Above P_limit, shorten the exposure until it holds; if it can't, `LED_EN` low and report.
 
 ### Ethernet and PTP
 

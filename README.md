@@ -15,7 +15,7 @@ real time.
 | **Hardware (`espion-cam`)** | 4-layer 64 × 64 mm KiCad schematic and PCB complete; first boards fabricated and in bring-up (PSRAM, 60 Mbit/s Ethernet soak, IMU, PPS loop-back, OV9281 1280×800 @ 120 fps CSI-2, and boost converter verified on the bench; LED ring and PoE checks next). |
 | **Enclosure** | Support-free 3D-printed PLA front/rear shells and a two-part screw-together 850 nm filter holder modelled in SolidCraft (`hardware/enclosure/`). |
 | **Host software** | Tracking pipeline (`espion-server`), wand calibration and online refinement (`espion-calib`), simulated multi-camera rig (`espion-sim`), live/replay/sim 3D GUI (`espion-viewer`), and board bring-up CLI (`espion-bringup`) are implemented and tested. `espion-sync` is still a stub. |
-| **Firmware (`cam-p4`)** | Runs board bring-up mode (safe pin state, automated self-test, USB Serial/JTAG log, RGB status LED, IPv6 link-local UDP echo, optional `boost-test`). All P4 peripheral drivers and the dual-core 120 fps blob detector + PTP stack exist and have been validated in `poc-p4-stream`; integrating full tracking mode into `cam-p4` is next. |
+| **Firmware (`cam-p4`)** | Runs board bring-up mode (safe pin state, automated self-test, USB Serial/JTAG log, RGB status LED, IPv6 link-local UDP echo, optional `boost-test` and `led-test`). All P4 peripheral drivers and the dual-core 120 fps blob detector + PTP stack exist and have been validated in `poc-p4-stream`; integrating full tracking mode into `cam-p4` is next. |
 
 ## Try it without hardware
 
@@ -162,7 +162,7 @@ ESPFLASH_PORT=/dev/ttyACM0 cargo run --release
 ```
 
 See [firmware/cam-p4/README.md](firmware/cam-p4/README.md) for the bring-up check sequence, D1
-status LED codes, `boost-test` build and Ethernet soak tests with `espion-bringup`.
+status LED codes, `boost-test` and `led-test` builds and Ethernet soak tests with `espion-bringup`.
 
 ### Hardware & enclosure
 

@@ -8,8 +8,9 @@ will start from here later.
 Bring-up mode never raises `LED_EN` or `BST_EN`: the LEDs and the boost stay off. There is no
 console input: the sequence runs on its own, and the checks that need a person (D1's colours,
 the gravity axes, a tap, BOOT held, RESET, a power cycle) are confirmed by watching the board
-and the log. The one exception is the `boost-test` build ([Boost test](#boost-test)), which
-puts `BST_EN` under host control; `LED_EN` stays low there too.
+and the log. The exceptions are two test builds, never product builds: `boost-test`
+([Boost test](#boost-test)) puts `BST_EN` under host control with `LED_EN` low, and `led-test`
+([LED test](#led-test)) adds counted LED pulses.
 
 ## Flash and watch
 
@@ -126,6 +127,48 @@ echo "duty 0.25" >> /tmp/boost.cmd   # then duty 0.5 … 1.0, start, off, quit
 The output bank holds 0.35 J at 32 V and bleeds through R65 + R66 alone (τ ≈ 350 s): it stays
 charged for minutes after `off`.
 
+## LED test
+
+`cargo build --release --features led-test` adds LED pulses to the boost test's service
+(`src/led.rs`). Bursts of up to one second have run on a board. Nothing lights until a
+`flash` or `loop` command, on PoE only, with the boost holding a duty.
+
+`flash <us> <count> <fps>` runs the camera at 1280×800, checks STROBE's width on six dark frames,
+lets two more pulses pass dark, then lights exactly `count` exposures: the STROBE interrupt raises
+and drops `LED_EN` between pulses. Limits in the firmware: 100–500 µs per pulse (FW-9), 10–120
+fps, one second of pulses.
+A burst ends early when a pulse is longer than the exposure plus 50 µs, when `LED_K` doesn't fall
+by 1.5 V in the pulse (the sink isn't conducting), or from the eighth pulse on when Q1's power
+passes FW-22's 0.40 W; TIMG0's watchdog resets the chip if a burst hangs. The duty is the host's
+choice, and stays fixed.
+
+`loop <us> <count> <fps>` is the same burst with the headroom loop (FW-22, `src/headroom.rs`): after
+each pulse it moves the duty to keep `LED_K` at 0.6–0.9 V, and the 0.40 W limit applies from the first
+pulse. `up` starts the boost low for it (FW-7). The duty stays for the next `loop`, so single
+pulses settle it too. The loop's logic has host tests with a model of the boost, the bank and the
+string:
+
+```sh
+rustc --edition 2024 -O --test src/headroom.rs -o /tmp/headroom-test && /tmp/headroom-test
+```
+
+`dark <us> <count> <fps>` is the same burst with `LED_EN` kept low, on any supply and with the
+boost on or off. On the second board, up to 120 pulses of 500 µs at 120 fps: widths 3–9 µs over
+the exposure asked for.
+
+The reply and `EVENT led` give the pulses lit, their width, `LED_K` at the first and last pulse's
+end (`in`) and between pulses (`between`), the duty the loop moved from and to (`loop`), Q1's
+power bound, and the mean pixel of the last dark
+frame and of a lit one. `tools/led_test.py` runs steps and turns the boost off at the end:
+
+```sh
+tools/led_test.py fe80::…%IF "duty 0.85" "flash 100 1 30" "save /tmp/first"
+tools/led_test.py fe80::…%IF "up" "single 500 30"   # the loop, one pulse at a time
+```
+
+The LEDs are infrared and look dark at full output: point the ring away from people and don't
+look into it from close by.
+
 ## Findings on the first board (2026-12-12)
 
 - **D1** takes its bytes in G, R, B order (confirmed by eye).
@@ -205,11 +248,43 @@ MAC e8:f6:0a:eb:78:74, every check passed.
   ramped to duty 1 on it: TP13 32.42 V, `LED_K` 18.90 V, `PWR_SRC` high throughout. The hard
   start (`start`, bank at 5.05 V) passed FW-22's 1 V floor within 16 ms and settled within
   80 ms at 18.95 V on `LED_K`, `PWR_SRC` still high.
+- **LEDs, single pulses on PoE.** STROBE is 3–9 µs longer than the exposure asked for. At duty 0.85
+  `LED_K` fell from 14.3 V to 8.61, 8.48 and 8.27 V at the end of a 100, 250 and 500 µs pulse. The
+  conversion takes 51 µs but samples early in it: started 110 to 40 µs before the end of the pulse
+  it follows the bank's droop, with no jump. The camera did not see the light (the LEDs faced the
+  ceiling), and the current was not measured.
+- **Headroom loop, single 500 µs pulses about 0.6 s apart.** From cold, `up` stopped at duty 384/800
+  with `LED_K` at 3.05 V; 18 pulses later the loop was in the band and held duty 492, `LED_K` 0.65–0.67 V,
+  for 17 pulses. Q1's power bound at 30 fps: 16 mW, against 121 mW at duty 0.85. At 250 µs `LED_K` read
+  0.83–0.89 V; at 100 µs 0.98 V, back in the band after 3 pulses; back at 500 µs 0.54 V, in the band
+  at the next pulse. With the bank still charged (`LED_K` 10.4 V), six pulses drained it at D_min,
+  then the loop climbed as from cold.
+
+## Findings on the third board (2026-12-23)
+
+MAC e8:f6:0a:eb:78:65, in the enclosure, on PoE with USB attached. Every check passed.
+
+- **ADC:** `adc.reference` reads 3 mV at 0 V and 3339 mV at +3V3, inside FW-10's ±15 mV.
+- **Boost, LEDs off:** `LED_K` 0.02, 3.62 and 14.23 V at duty 0.25, 0.50 and 0.85, as the second board.
+- **Headroom loop, 500 µs pulses.** Settled with single pulses (the bank was still charged from the
+  boost check: 11 pulses to drain it at D_min, 29 to climb), then bursts, all complete:
+
+  | Burst | Duty | `LED_K` at the first and last pulse's end | Highest | Q1's power bound |
+  |---|---|---|---|---|
+  | 10 at 10 fps | 493/800 | 0.70, 0.70 V | 0.70 V | 5 mW |
+  | 30 at 30 fps | 493/800 | 0.70, 0.74 V | 0.76 V | 16 mW |
+  | 120 at 120 fps | 493/800 | 0.68, 0.75 V | 0.78 V | 67 mW |
+
+  The duty did not have to move in any of them. `PWR_SRC` stayed high. One of the 30 samples at
+  30 fps came late and was left out.
+- **Light:** with a sheet of paper in front, the mean pixel goes from 7 to 134 at 500 µs, with the paper
+  saturated (39 % of the frame).
 
 ## Not covered yet
 
-- The LEDs: no pulse yet; the headroom loop (FW-22). The boost's stability on a scope (led.md
-  check 4).
+- The LEDs: runs longer than a second and the temperatures (led.md check 1), the LED current, the
+  headroom loop coming up from below at 120 fps (simulated only). The boost's stability on a scope
+  (led.md check 4).
 - PoE: pulling it with USB attached, power at load, 44 V and 57 V PSEs, modes A and B (board 1–5,
   21).
 - 10 Mbit/s, half duplex and the crossover cable; a link-down event; `eth.emac`'s FAIL path
@@ -225,5 +300,7 @@ MAC e8:f6:0a:eb:78:74, every check passed.
 - `src/chip.rs`, `src/power.rs`, `src/adc.rs`, `src/phy.rs`, `src/imu.rs`,
   `src/status_led.rs`, `src/camera.rs`, `src/pps.rs`, `src/net/`: one block of the board each.
 - `src/boost.rs`: the `boost-test` build's command service on `BST_EN`.
+- `src/led.rs`: the `led-test` build's LED pulses; `src/headroom.rs`: the headroom loop;
+  `tools/led_test.py`: their host side.
 - `dram_dma.x`: the internal-RAM range esp-hal's DMA buffer check accepts with the 128 KiB L2
   cache the bootloader sets; the Ethernet DMA rings live there.

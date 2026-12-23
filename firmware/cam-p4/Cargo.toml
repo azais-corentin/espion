@@ -59,6 +59,9 @@ static_cell      = "2.1.1"
 # The boost converter under host control over UDP (src/boost.rs), for its first-board checks
 # with the LEDs off. Suspends FW-6 for BST_EN on USB power alone: never in a product build.
 boost-test = []
+# Counted LED pulses over the same service (src/led.rs), on PoE only, for the LED driver's
+# first-board checks: never in a product build.
+led-test = ["boost-test"]
 
 [profile.dev]
 # The default debug profile is too slow and too big for the vision loop.

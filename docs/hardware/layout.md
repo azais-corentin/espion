@@ -889,7 +889,7 @@ net tie NT1; U9 SN74LVC1G97 STROBE gate. Circuit: [led](led.md).
 
 ### Thermal
 
-Q1's dissipation at the 0.5 ms / 120 fps limit, with the headroom loop running and in the full-scale start-up burst, is
+Q1's dissipation at the 0.5 ms / 120 fps limit, with the headroom loop running, is
 worked out in [led](led.md#thermal). The headroom loop is Q1's design basis (user decision 2026-11-09); full scale is not
 an operating state. HL2310A datasheet p.1: RθJA 104 °C/W (the test board is not stated), TJ max 150 °C; p.4 Fig. 9: the
 transient impedance for the pulse peaks.

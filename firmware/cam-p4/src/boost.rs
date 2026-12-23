@@ -56,6 +56,8 @@ use esp_hal::rmt::{
 };
 use static_cell::ConstStaticCell;
 
+#[cfg(feature = "led-test")]
+use crate::headroom;
 use crate::power::{BST_EN_GPIO, SIGNAL_GPIO};
 use crate::{adc, event, power};
 
@@ -173,7 +175,7 @@ enum Out {
 }
 
 /// The PWM on `BST_EN`.
-struct Boost {
+pub struct Boost {
     /// Always `Some` between calls.
     out: Option<Out>,
     duty: u16,
@@ -289,6 +291,22 @@ impl Boost {
         }
     }
 
+    #[cfg(feature = "led-test")]
+    pub fn duty(&self) -> u16 {
+        self.duty
+    }
+
+    /// Moves a running boost to `ticks` at once, for the headroom loop's small steps.
+    #[cfg(feature = "led-test")]
+    pub fn hold(&mut self, ticks: u16) {
+        if self.is_on() {
+            self.target = ticks;
+            if ticks != self.duty {
+                self.write(ticks);
+            }
+        }
+    }
+
     fn write(&mut self, ticks: u16) {
         // SAFETY: channel 2's RAM belongs to the loop `self.out` runs; one aligned 32-bit
         // store replaces its only code, which the RMT rereads every period.
@@ -299,10 +317,20 @@ impl Boost {
     }
 }
 
+/// Room for a reply: the text, or a chunk of a frame in the `led-test` build.
+const REPLY_LEN: usize = if cfg!(feature = "led-test") { 968 } else { 192 };
+
 /// A reply datagram.
 struct Reply {
-    buf: [u8; 192],
+    buf: [u8; REPLY_LEN],
     len: usize,
+}
+
+impl Reply {
+    const EMPTY: Self = Self {
+        buf: [0; REPLY_LEN],
+        len: 0,
+    };
 }
 
 impl fmt::Write for Reply {
@@ -381,7 +409,12 @@ async fn service(stack: Stack<'static>, mut boost: Boost) -> ! {
     }
     event!(
         "boost",
-        "boost-test build: BST_EN under host control on UDP {PORT} (FW-6 suspended on USB), LED_EN low; watchdog {} s",
+        "boost-test build: BST_EN under host control on UDP {PORT} (FW-6 suspended on USB), LED_EN {}; watchdog {} s",
+        if cfg!(feature = "led-test") {
+            "high only in a `flash` (led-test)"
+        } else {
+            "low"
+        },
         WATCHDOG.as_secs()
     );
     let mut last_cmd = Instant::now();
@@ -395,26 +428,35 @@ async fn service(stack: Stack<'static>, mut boost: Boost) -> ! {
         if let Ok(Ok((n, meta))) = with_timeout(wait, socket.recv_from(&mut datagram)).await {
             last_cmd = Instant::now();
             let cmd = core::str::from_utf8(&datagram[..n]).unwrap_or("").trim();
-            let result = run(&mut boost, cmd).await;
-            let reading = read_led_k().await;
-            let mut reply = Reply {
-                buf: [0; 192],
-                len: 0,
-            };
-            let _ = match result {
-                Ok(()) => reply.write_str("ok"),
-                Err(why) => write!(reply, "err {why}"),
-            };
-            let _ = write!(
-                reply,
-                " state={} duty={} target={} ledk={} pin={} ms={}",
-                boost.state(),
-                boost.duty,
-                boost.target,
-                reading.led_k_mv,
-                reading.pin_mv,
-                boost.since().elapsed().as_millis()
-            );
+            let mut reply = Reply::EMPTY;
+            #[cfg(feature = "led-test")]
+            let chunk = crate::led::frame_chunk(cmd, &mut reply.buf).await;
+            #[cfg(not(feature = "led-test"))]
+            let chunk = None;
+            if let Some(len) = chunk {
+                reply.len = len;
+            } else {
+                let result = run(&mut boost, cmd).await;
+                // A long command must not count as the host's silence.
+                last_cmd = Instant::now();
+                let reading = read_led_k().await;
+                let _ = match result {
+                    Ok(()) => reply.write_str("ok"),
+                    Err(why) => write!(reply, "err {why}"),
+                };
+                let _ = write!(
+                    reply,
+                    " state={} duty={} target={} ledk={} pin={} ms={}",
+                    boost.state(),
+                    boost.duty,
+                    boost.target,
+                    reading.led_k_mv,
+                    reading.pin_mv,
+                    boost.since().elapsed().as_millis()
+                );
+                #[cfg(feature = "led-test")]
+                let _ = write!(reply, "{}", crate::led::status());
+            }
             if let Err(e) = socket.send_to(&reply.buf[..reply.len], meta.endpoint).await {
                 log::warn!("boost: reply: {e:?}");
             }
@@ -436,6 +478,10 @@ async fn service(stack: Stack<'static>, mut boost: Boost) -> ! {
 }
 
 /// Runs one command.
+#[allow(
+    clippy::large_stack_frames,
+    reason = "awaited inside the service task's future, in static storage; the lint adds up its locals"
+)]
 async fn run(boost: &mut Boost, cmd: &str) -> Result<(), &'static str> {
     let mut words = cmd.split_ascii_whitespace();
     match (words.next(), words.next()) {
@@ -468,7 +514,60 @@ async fn run(boost: &mut Boost, cmd: &str) -> Result<(), &'static str> {
             capture_start().await;
             Ok(())
         }
+        #[cfg(feature = "led-test")]
+        (Some("up"), None) => {
+            power_up(boost).await?;
+            event!(
+                "boost",
+                "up for the headroom loop at duty {}/{PERIOD}",
+                boost.duty
+            );
+            Ok(())
+        }
+        #[cfg(feature = "led-test")]
+        (Some(word @ ("flash" | "dark" | "loop")), Some(us)) => {
+            let number = |w: Option<&str>| {
+                w.and_then(|w| w.parse::<u32>().ok())
+                    .ok_or("flash, loop or dark <us> <count> <fps>")
+            };
+            let (us, count, fps) = (
+                number(Some(us))?,
+                number(words.next())?,
+                number(words.next())?,
+            );
+            let steady = boost.is_on() && boost.duty == boost.target;
+            let regulated = (word == "loop").then_some(boost);
+            crate::led::flash(us, count, fps, word == "dark", steady, regulated).await
+        }
         _ => Err("unknown command"),
+    }
+}
+
+/// `up`: the low start of the headroom loop (FW-7, FW-22). Ramps one tick per [`RAMP_STEP`]
+/// from the idle level until `LED_K` reaches [`headroom::START_MV`], at
+/// [`headroom::DUTY_MIN`] or above. A bank still charged from before may read that at once.
+#[cfg(feature = "led-test")]
+async fn power_up(boost: &mut Boost) -> Result<(), &'static str> {
+    let mut slot = adc::LED_K.lock().await;
+    let k = slot.as_mut().ok_or("up: no ADC")?;
+    if !boost.is_on() {
+        boost.target = START_TICKS;
+        boost.begin(START_TICKS)?;
+    }
+    boost.hold(boost.duty);
+    loop {
+        if power::boost_locked() {
+            return Err("locked off: PoE was lost");
+        }
+        if boost.duty >= headroom::DUTY_MIN && k.read_one().led_k_mv >= headroom::START_MV {
+            return Ok(());
+        }
+        if boost.duty >= headroom::DUTY_MAX {
+            boost.off();
+            return Err("up: LED_K under 3 V at duty 1: boost dead or string open (FW-7)");
+        }
+        Timer::after(RAMP_STEP).await;
+        boost.hold(boost.duty + 1);
     }
 }
 
@@ -517,10 +616,7 @@ async fn capture_start() {
                 .all(|&v| u32::from(v).abs_diff(last) <= SETTLED_MV)
         })
         .map(|i| i * every);
-    let mut curve = Reply {
-        buf: [0; 192],
-        len: 0,
-    };
+    let mut curve = Reply::EMPTY;
     for v in samples.iter().step_by(10) {
         let _ = write!(curve, " {}", v / 100);
     }

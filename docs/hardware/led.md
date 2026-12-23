@@ -69,17 +69,12 @@ The enable order is stated once, as **FW-7** in [firmware rules](firmware-rules.
 a summary of it. `PWR_SRC` comes from the [power mux](power.md#power-mux); low means USB.
 
 **Power-up (on PoE only)**
-1. `BST_EN` steady high.
-2. Wait until the between-pulse `LED_K_SENSE` reading has reached FW-22's between-pulse floor
-   (V(`LED_K`) ≥ 1 V) and then stopped rising, or for the start-up time's upper bound
-   ([Recovery and start-up](#recovery-and-start-up)); also on a warm start with the bank still
-   charged. There is no +32V sense: the reading follows +32V minus the string's µA forward voltage
-   ([LED_K sense](#led_k-sense)), so it stays at zero (the zero band, the ADC error) until +32V
-   passes about 12 × VF at µA currents, and just above that it rises only by the string's share k
-   of +32V's rise. Below the floor a reading never counts as stopped rising; FW-7's comparison
-   interval Δt holds from the floor up. A reading still below the floor at the timeout is a
-   fault: a dead boost and an open string look the same.
-3. `LED_EN` pulses.
+1. `BST_EN`'s PWM from the idle-level duty, ramped slowly until the between-pulse `LED_K_SENSE`
+   reading gives V(`LED_K`) ≥ 3 V. There is no +32V sense: the reading follows +32V minus the string's
+   µA forward voltage ([LED_K sense](#led_k-sense)), so it stays at zero until +32V passes about
+   12 × VF at µA currents. A reading still below 3 V at duty 1 is a fault: a dead boost and an open
+   string look the same.
+2. `LED_EN` pulses, which raise +32V into the headroom loop's band.
 
 **Normal power-down**
 1. `LED_EN` low.
@@ -98,8 +93,8 @@ a summary of it. `PWR_SRC` comes from the [power mux](power.md#power-mux); low m
 Why this order (design reasoning, apart from the datasheet timings above):
 
 - **`LED_EN` first:** no LED pulse starts while the supply is going away.
-- **`LED_EN` only once +32V is up:** a pulse on a rail that is still rising does not have the
-  string's headroom.
+- **`LED_EN` only once the reading is up:** it shows that the boost runs and the string conducts,
+  and gives the first pulse a level to be judged against.
 
 ## Boost converter
 
@@ -142,7 +137,7 @@ p.11, Eq. 1). With R65/R66 unchanged, +32V = D × Vout(duty 1).
 |---|---|---|
 | PWM frequency | 50 kHz | Inside TI's 5–100 kHz (p.11). The low phase (1 − D) / f_PWM stays far below the 260 µs EasyScale detection time and the 2.5 ms shutdown delay (p.5, p.10), so PWM never selects EasyScale or shuts the boost down. The 40 ns on-time error adds ≤ 40 ns × f_PWM of duty (p.11); the loop absorbs it |
 | Reference in PWM mode | V(REF_PWM) 477–507 mV at a 492 mV setting (±3 %) | p.5. Open loop the set point is only that good; the loop measures the result instead |
-| Duty range | D_min … 1. 1 is steady high. D_min is the firmware's duty clamp (as FW-8 and FW-22 use it), given by the criterion D_min × Vout(duty 1) nominal × (1 + reference tolerance) < the lowest string (12 × VF min, [LED ring](#led-ring)) plus the headroom the loop needs | The loop reaches every string; an ADC fault that drives D down only dims the LEDs |
+| Duty range | D_min … 1. 1 is steady high. D_min is the firmware's duty clamp (as FW-7 and FW-22 use it), given by the criterion D_min × Vout(duty 1) nominal × (1 + reference tolerance) < the lowest string at the divider's µA current plus FW-7's 3 V | The power-up ramp ends on the reading, not on the clamp, so the loop reaches every string from below; an ADC fault that drives D down only dims the LEDs |
 | Reference ripple | ΔV_FB ≈ VREF × D(1 − D) × T_PWM / t_REF, first order through the internal filter (t_REF 180 µs, p.5; Fig. 9 p.11). The boost loop (crossover from [Compensation](#compensation)) passes ≈ f_c / f_PWM of it | Estimate of the ripple on +32V; it is small against the band below |
 
 Firmware (FW-22 in [firmware rules](firmware-rules.md#rules)) reads V(`LED_K`) through
@@ -154,28 +149,23 @@ at the end of the pulse stays in a band, whose edges are set in FW-22:
   the reading error ([LED_K sense](#led_k-sense)) and a margin above that need. U11's swing must
   reach the 4.5 V of that figure: VGS = `+5V` on PoE minus U11's swing minus V(`ISNS`).
 - **Upper edge.** The band is at least 7 duty steps wide (each step is ≤ 0.13 % of the PWM period
-  times Vout(duty 1), FW-8), so the loop settles inside it instead of hunting between two steps.
+  times Vout(duty 1), FW-8), so the loop settles inside it instead of hunting between two steps,
+  and FW-22's largest step up fits inside it.
 - **Set points.** +32V = string + R69 × I_LED + copper + droop + ESR step + V(`LED_K`), from the
   lowest string (12 × VF min) to the highest (12 × VF max with the test tolerance, at I_LED max,
   the bank's lowest capacitance, the reading error at the band's top). The highest stays under
   the full-scale minimum.
-- **Start-up.** The boost starts at duty 1 as before (FW-7, FW-8); the loop starts with the pulses.
-  Only the pulses lower +32V (the boost can't sink current): each removes Q = I_LED × t_pulse
-  from the bank, a step ΔV = Q / C_bank. Fine steps alone would need (number of steps) × (samples
-  per step) lit frames, many seconds at 120 fps, so the loop takes one coarse step first: from the
-  first averaged reading V at duty 1 it sets D = 1 − (V − V_T) / S_max, clamped to D_min … 1.
-  V_T = 1.2 V is the coarse target, a firmware decision: the band's lower edge plus the reading
-  error at the duty-1 reading (±15 mV × divider ratio plus the resistor tolerances,
-  [LED_K sense](#led_k-sense)) plus a margin. A target at the band's lower edge itself would land
-  below the band on some units. S_max is the steepest +32V(D) on any unit: Vout nominal × (1 +
-  reference tolerance + divider tolerance + on-time error), from the reference and error terms
-  above. After the step V(`LED_K`) lands never below the band's lower edge and a bounded amount
-  above its top, set by S_max and the reading error at that voltage. The bank then takes
-  (V_after − V_top) / ΔV pulses to
-  come down, and the fine steps finish. Q1 sees full-scale and near-full-scale figures in the
-  start-up burst: the lit frames that make the first average plus that bleed-down after the coarse
-  step (FW-22), then ≤ (V_after + droop / 2) × I_LED max × duty in the band. The burst is bounded
-  in [Thermal](#q1-dissipation).
+- **Start-up from below** (user decision 2026-12-23; it replaces a start at duty 1 with a coarse step
+  down). The boost ramps to a few volts short of the string's need at the pulse current (FW-7) and
+  the pulses raise it, by at most FW-22's largest step each. That takes about
+  (string at the pulse current − string at µA − 3 V + band) / largest step pulses, in which the LEDs
+  are dim: the sink is starved, V(`LED_K`) is only I × (RDS(on) + R69), and Q1 dissipates less than
+  in the band. The boost can't sink current, so only pulses lower +32V, by I_LED × t_pulse / C_bank
+  each. That is more than one duty tick even for the shortest pulse the loop accepts (0.1 ms,
+  FW-22), so stepping down one tick per pulse never leaves the duty far below the rail. On a bank
+  left charged, the first pulses drain what is above the string's need, which is at most the band
+  after a normal run. `firmware/cam-p4/src/headroom.rs` has the loop and a host simulation of it over
+  the tolerances.
 - **Fallback.** Without a valid reading the firmware turns the LEDs off (`LED_EN` low) and
   reports; it never holds D = 1 with the LEDs pulsing. The loop is a requirement, not an
   optimisation (user decision 2026-11-09): at full scale Q1's junction reaches its maximum
@@ -245,7 +235,9 @@ Both are at full scale. At the loop's set points the bank holds the same charge 
 lower voltage, so the recharge is shorter (Iout ∝ 1/Vout) and the input energy per frame falls
 with Vout: these figures are upper bounds.
 
-**Start-up.** When `BST_EN` goes high, the FB reference ramps in 32 steps of 213 µs, and the
+**Start-up.** FW-7's ramp sets the charging current, C_bank × the ramp's rate, far below what follows.
+That is the fastest the bank can charge, from a steady-high start: the bound the ramp must stay
+under. When `BST_EN` goes high, the FB reference ramps in 32 steps of 213 µs, and the
 switch current limit is half the normal value for the first 5 ms (SLVS789D p.10 §8.3.1, p.5). The
 bank needs ½ × C_bank × Vout², far more than the stage delivers during the ramp, so +32V rises at
 the current limit.
@@ -261,12 +253,6 @@ Stepping t ≈ ∫ C × V dV / (Vin × (ILIM − IP(V)/2) × η) up from +32V �
 The nominal start-up uses the p.5 typical ILIM rather than Fig. 4's lower value. While +32V
 rises the duty runs from near 0 up to the operating duty, and Fig. 4 shows a current limit near the
 typical over the middle of that range.
-
-Firmware waits on the between-pulse `LED_K_SENSE` reading, with this range's upper bound as the
-timeout (FW-7). The reading rises only by the string's share k of +32V's rise
-([LED_K sense](#led_k-sense)), least at FW-22's between-pulse floor, so FW-7 times its "stopped
-rising" comparison from the lower delivery bound of [Output capability](#output-capability) at
-Vout max and k at that floor.
 
 ### Output capacitors C46, C47
 
@@ -328,9 +314,9 @@ of Table 5-4 p.89) and R(CTRL) at its maximum, must stay below CTRL VIL 0.4 V (p
 CTRL picks one of two ways to program the feedback reference at each start from shutdown (p.10):
 PWM, the default, or TI's EasyScale. This board uses PWM ([Headroom control](#headroom-control)):
 
-- **Start:** drive `BST_EN` steady high (duty 1). Never hold it low for ≥ 260 µs within 1 ms of a
-  start from shutdown: that selects EasyScale mode, which drops the FB reference to 200 mV, so
-  +32V would fall to a few volts and the LEDs would stay dark (p.10–11).
+- **Start:** the PWM at the idle-level duty, then ramp (FW-7, FW-8). Never hold it low for ≥ 260 µs
+  within 1 ms of a start from shutdown: that selects EasyScale mode, which drops the FB reference to
+  200 mV, so +32V would fall to a few volts and the LEDs would stay dark (p.10–11).
 - **Run:** 50 kHz PWM, duty D_min ([Headroom control](#headroom-control)) … 1, set by the headroom loop. Its low phases last (1 − D) / f_PWM.
 - **Shutdown:** hold it low for ≥ 2.5 ms (p.5).
 
@@ -486,7 +472,7 @@ C48 sit next to U6.19.
 | Conversion | V(`LED_K`) = V(pin) × (R70 + R76) / R76 |
 | In a pulse | The loop's band at the pin is the band edges × R76 / (R70 + R76); at duty 1 the pin sees the highest V(`LED_K`), which is Vout max minus the string minimum and the other drops |
 | Between pulses | `LED_K` sits at +32V minus the string's forward voltage at the divider's current, ≈ 12 × VF at µA currents (an inference: the Amicc datasheet gives VF only at 1 A; first-board check 7). The bound is +32V itself: Vout max × R76 / (R70 + R76), with R70 low and R76 high within tolerance, must stay inside ATTEN3's 0–3300 mV (P4 DS Table 5-6 p.90) |
-| Rising rail | While +32V charges, V(`LED_K`) rises by k × ΔV(+32V), k = (R70 + R76)/(R70 + R76 + r_string): r_string = 12 × n_id × V_th / I_string is the string's incremental resistance at I_string = V(`LED_K`)/(R70 + R76), with n_id the LEDs' ideality factor and V_th = k_B × T / q the thermal voltage at the LED junction temperature T (not the coarse target V_T of [Headroom control](#headroom-control)). So k = V(`LED_K`)/(V(`LED_K`) + 12 × n_id × V_th), whatever the string's VF. Near zero the string carries µA and k is far below 1; it rises toward 1 as V(`LED_K`) grows. n_id is assumed 1.5–2 and the µA behaviour follows the diode law: an estimate, since the Amicc datasheet gives VF only at 1 A and no ideality factor. FW-7's power-up wait uses k at FW-22's floor with n_id = 2 and T = 85 °C, the top of the DC derating curve ([LED current](#led-current)), above the board's 15–30 °C ambient because a warm start can follow a run that heated the LEDs; first-board check 4 measures k there |
+| Rising rail | V(`LED_K`) stays at zero until +32V passes the string's forward voltage at µA currents, then follows it at a share (R70 + R76)/(R70 + R76 + r_string), r_string the string's incremental resistance at the divider's current. The share is far below 1 just above zero and rises toward 1 as V(`LED_K`) grows. FW-7 needs only that the reading passes 3 V, whatever the share |
 | Error | ±15 mV at the ADC × (R70 + R76) / R76, plus the two resistor tolerances as a share of the reading. Espressif specifies the ±15 mV with 100 nF at the pin (P4 DS p.90); with C48 and this source impedance the sampling error is unverified, so first-board check 7 measures it |
 | Source impedance, settling | R70 ∥ R76 with C48: τ = R × C48, with C48 at its tolerance and the X7R temperature coefficient (±15 %, FH MLCC datasheet p.5). From the off level to within 1 mV takes τ × ln(V_off / 1 mV), so a sample ≥ 0.1 ms into the pulse has settled. The droop slews `LED_K` at I_LED max / C_bank; the pin lags that by τ × slew |
 | R70 | Working voltage and power of its 0402 package must exceed Vout max across it and Vout max² / (R70 + R76) (UNI-ROYAL chip-resistor datasheet p.4, p.5) |
@@ -640,8 +626,8 @@ headroom loop removes most of that by lowering +32V to the string
 ### Q1 dissipation
 
 Q1 takes up whatever voltage the string doesn't use. With the [headroom loop](#headroom-control)
-running, that is the loop's band at the end of the pulse plus the bank's droop over it. At full
-scale (duty 1: only the start-up burst, the first average and the bleed-down after the coarse step, FW-22) it is
+running, that is the loop's band at the end of the pulse plus the bank's droop over it, or less while
+the loop comes up from below. At full scale (duty 1: only with a failed loop, FW-22) it is
 everything between +32V and the string.
 
 P_pulse = V_DS × I_LED, and the average is P_pulse × duty (duty = t_pulse × fps).
@@ -661,20 +647,12 @@ T_amb + P_avg × RθJA.
 - **Loop running:** the loop rows give a small rise. The loop is Q1's design basis, a requirement
   (user decision 2026-11-09).
 - **Full scale, continuous:** the duty-1 worst row at t_pulse and t_pulse × fps reaches about
-  TJ max on the datasheet figure, so it is not an operating state. FW-22 never holds duty 1 with
-  the LEDs pulsing, and its power rule cuts a loop stuck at full scale long before Q1 overheats
+  TJ max on the datasheet figure, so it is not an operating state. FW-22 never pulses the
+  LEDs without the loop, and its power rule cuts a loop stuck at full scale long before Q1 overheats
   ([Q1 protection](#q1-protection)); a firmware failure there is an
   [accepted risk](#accepted-risks).
-- **Start-up burst:** the lit frames from the first pulse until the fine steps begin. Those are the
-  n_avg frames of the first average at full scale, then the bleed-down after the coarse step: the
-  boost can't sink current, so V(`LED_K`) falls only by ΔV = I_LED × t_pulse / C_bank per pulse
-  ([Headroom control](#headroom-control)). The burst is therefore
-  n = n_avg + (V_full,max − V_T) / ΔV_min frames, with V_full,max the highest full-scale end
-  reading, V_T the coarse target and ΔV_min = I_LED min × t_pulse / C_bank,max: a few tens of
-  frames, a fraction of a second at 120 fps. Taking every frame at the full-scale worst row (an
-  upper bound: the bleed-down frames are lower), over the burst
-  TJ ≤ T_amb + P_avg × Zθ_single(n / fps) × RθJA + P_pulse × Zθ_single(t_pulse) × RθJA (the
-  single-pulse curve of Fig. 9), far inside 150 °C.
+- **Start-up:** the loop comes up from below ([Headroom control](#headroom-control)), so Q1 sees no
+  more than the band.
 
 The board gives Q1 a limited area of drain copper:
 
@@ -707,7 +685,7 @@ Parts next to Q1's drain copper (distances: `kicad_query distance` from Q1 and t
 | C47 | Rated maximum temperature (GVZ datasheet p.1) |
 
 With the loop running Q1's rise above the board is P_avg × RθJA, small. Full-scale drain-copper
-temperatures next to D15, D4, Y1 and C46 occur only in the start-up burst or with a failed loop.
+temperatures next to D15, D4, Y1 and C46 occur only with a failed loop.
 No datasheet figure gives their temperature then. Even a few degrees from copper this close may
 use up the LED heating allowance of the [current setpoint](#led-current).
 
@@ -727,10 +705,8 @@ reading or string fault (FW-22). P_limit is a firmware decision, recalculated fo
 150 °C TJ max (2026-11-09): at every LED duty up to FW-9's cap it holds the peak
 TJ = T_amb + (P_limit / duty) × Zθ(t_pulse, duty) × RθJA (HL2310A Fig. 9 p.4) well under 150 °C.
 The pulse average is the end reading plus half the worst droop, as in the
-[table](#q1-dissipation). It applies only once the fine steps begin, after the post-step hold of
-FW-22: during the start-up burst V(`LED_K`) is still bleeding down from its full-scale value and
-the rule would trip on typical units, while the burst bound of [Q1 dissipation](#q1-dissipation)
-already covers Q1 there. In the band it computes far less. P_limit sits below the typical
+[table](#q1-dissipation). It applies from the first pulse, since the loop starts from below. In
+the band it computes far less. P_limit sits below the typical
 full-scale power, so a loop stuck at full scale (or one that has drifted far above the band)
 trips the rule on most units, well before Q1 overheats; the rule shortens the exposure or drops
 `LED_EN` there.
@@ -748,7 +724,7 @@ the backstop if the firmware itself fails ([Accepted risks](#accepted-risks)).
 ## Accepted risks
 
 - **LED, C46 and Y1 temperature next to Q1 at full scale is unknown.** With the headroom loop Q1
-  dissipates only its band's power; at full scale (the start-up burst, a failed loop) the worst
+  dissipates only its band's power; at full scale (a failed loop) the worst
   case of [Q1 dissipation](#q1-dissipation) on a limited area of drain copper, close to D15 and D4
   (`kicad_query distance` from Q1), against the LED heating allowance. Accepted by measuring
   the first boards instead of lowering the current or re-floorplanning now (user decision
@@ -834,7 +810,7 @@ the backstop if the firmware itself fails ([Accepted risks](#accepted-risks)).
 3. **Current-loop response.** Scope `ISNS` (TP14, short ground lead to C44.2) against `LED_ON`
    (TP12) at both edges. Expect < 10 % overshoot, no ringing and a µs-scale rise.
 4. **Boost stability.** Scope +32V (TP13) and `BST_SW` (at L3.2/D3.2) at start-up and during
-   0.5 ms / 120 fps pulses, at duty 1 for the start-up burst only (FW-22) and at every set point
+   0.5 ms / 120 fps pulses, from the first pulse after the ramp (FW-7) and at every set point
    down to the loop's lowest (on a low-VF unit), including the loop's duty steps. Expect:
    - no ringing or sub-harmonic switching,
    - +32V within the [Output voltage](#output-voltage) range at duty 1 and within
@@ -842,17 +818,14 @@ the backstop if the firmware itself fails ([Accepted risks](#accepted-risks)).
      below it,
    - no overshoot above the output maximum, and well under U10's 40 V switch rating,
    - recovery before the next frame (droop ≤ I_LED × t_pulse / C_bank, back within
-     Q / Iout_max at duty 1, [Recovery and start-up](#recovery-and-start-up));
-   - a start-up time in the range of [Recovery and start-up](#recovery-and-start-up), with no
-     EasyScale entry or shutdown when the 50 kHz PWM follows the soft start. Scope `BST_EN` for
+     Q / Iout_max, [Recovery and start-up](#recovery-and-start-up));
+   - +32V following FW-7's ramp, with no EasyScale entry or shutdown when the 50 kHz PWM starts
+     from shutdown. Scope `BST_EN` for
      this at U6.71's land on the bottom side, which reaches past the module body (no test pad,
      user decision 2026-11-13), with a short ground spring to U6.73, the GND land beside it.
    On a low-VF and a high-VF unit, log the between-pulse `LED_K_SENSE` reading through the
    start-up against TP13, from cold and once more after a reset of the P4 alone with the bank
-   still charged: the reading must pass FW-22's between-pulse floor while +32V is still rising and
-   stop rising only when +32V reaches its set point, which FW-7's power-up wait relies on. At the
-   floor, work out the slope ratio, the slope of `LED_K_SENSE` × (R70 + R76)/R76 over the slope
-   of TP13: it must be at least FW-7's k_floor; if it is lower, FW-7's Δt grows by the same factor.
+   still charged: the reading must pass FW-7's 3 V below the string's need at the pulse current.
    Scope `+5V` (at C36) during the recovery to see whether the boost runs at its current limit
    there, as [estimated](#recovery-and-start-up).
 5. **Timeout.** With `LED_EN` high:
@@ -875,22 +848,20 @@ the backstop if the firmware itself fails ([Accepted risks](#accepted-risks)).
    - step the duty down until the current at the end of the pulse starts to sag, and record
      V(`LED_K`) there: the band's lower edge must stay ≥ 0.3 V above it;
    - repeat check 3 at the band's lower edge, where Q1 runs nearest its linear region;
-   - on a low-VF and a high-VF unit, at the lowest set point and in the start-up burst at duty 1, log the in-pulse and
+   - on a low-VF and a high-VF unit, at the lowest set point and from the first pulse after the
+     ramp, log the in-pulse and
      the between-pulse `LED_K_SENSE` readings of each frame and their difference; then hold Q1
      off (`LED_EN` low with STROBE running, or Q1's gate shorted) and log the same pair. Set
      FW-22's sink-off threshold (a first value) between the two differences, and record
      VF per LED at the divider current;
-   - from power-up, log the coarse step and the settling: V(`LED_K`) right after the coarse step
-     must land at or above the band's need and within the bounded excess of
-     [Headroom control](#headroom-control), then settle inside the band within the estimated
-     time;
+   - from power-up, cold and with the bank still charged, log every pulse until the loop settles:
+     from cold V(`LED_K`) must come up from below into the band without passing its upper edge
+     ([Headroom control](#headroom-control)), and the drop of V(`LED_K`) in a pulse must exceed
+     FW-7's 3 V by a clear margin on both units;
    - time the `LED_K_SENSE` one-shot conversion: it must fit the last 0.05 ms of a
      pulse;
-   - on a low-VF unit, a test build that holds the duty at 1 in place of the fine steps: FW-22's
-     power rule must shorten the exposure or drop `LED_EN` within one average;
-   - from power-up on a low-VF and a high-VF unit, count the lit frames until the fine steps
-     begin (the start-up burst of [Q1 dissipation](#q1-dissipation)) and check that the power rule
-     doesn't trip before them or in the band.
+   - on a low-VF unit, a test build that holds the duty at 1 in place of the loop: FW-22's
+     power rule must shorten the exposure or drop `LED_EN` at the first pulse.
 8. **Joints beside big parts:** AOI or a visual check of R5 and C8 (beside C46) for wetting,
    tombstoning and shifted parts.
 9. **Ring orientation, before the first power-up.** The footprint takes pad 1 as the cathode and

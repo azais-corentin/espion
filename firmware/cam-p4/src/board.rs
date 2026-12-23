@@ -11,7 +11,7 @@
 //! | 7 | `XVS` | low until the camera answers on SCCB (FW-15) |
 //! | 8, 9 | `SCCB_SDA`, `SCCB_SCL` | held low while the camera is off (FW-17) |
 //! | 10 | `CAM_EN` | high, the module off, except while the camera test runs (FW-17) |
-//! | 11 | `LED_EN` | low ([`crate::power::LedPower`], FW-6, FW-7) |
+//! | 11 | `LED_EN` | low ([`crate::power::LedPower`], FW-6, FW-7) except in a `led-test` burst |
 //! | 12 | `STROBE` | input only, never an output (FW-16) |
 //! | 13 | `STATUS_LED` | RMT, D1 ([`crate::status_led`], FW-21) |
 //! | 22 | `PHY_RST_N` | push-pull, low from boot: the start of FW-11's pulse ([`crate::phy`]) |
@@ -66,6 +66,12 @@ impl CameraOff {
         Output::new(self.sccb_sda.reborrow(), Level::Low, open_drain);
         Output::new(self.sccb_scl.reborrow(), Level::Low, open_drain);
         Output::new(self.xvs.reborrow(), Level::Low, OutputConfig::default());
+    }
+
+    /// The camera's off state: its lines low, then `CAM_EN` at [`CAM_EN_OFF`].
+    pub fn power_off(&mut self) {
+        self.hold_lines();
+        self.cam_en.set_level(CAM_EN_OFF);
     }
 }
 

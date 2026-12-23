@@ -28,6 +28,7 @@ use esp_hal::Blocking;
 use esp_hal::gpio::{Event, Input, InputConfig, Level, Output, OutputConfig, Pull};
 use esp_hal::i2c::master::{Config as I2cConfig, I2c};
 use esp_hal::peripherals::{GPIO7, GPIO8, GPIO9, GPIO12, I2C1, VDMA_CH0};
+use esp_hal::ram;
 use esp_hal::rmt::{ChannelCreator, LoopMode, PulseCode, TxChannelConfig, TxChannelCreator};
 use esp32p4_csi::{Config as CsiConfig, Csi, LdoChannel, Stats, enable_ldo};
 use ov9281::{Address, Exposure, Format, Mode, Ov9281, Readout, Strobe, Tolerance, limits};
@@ -62,8 +63,11 @@ const FIRST_FRAMES: Duration = Duration::from_millis(17);
 /// Frames the CSI driver rotates.
 const BUFFERS: usize = 3;
 /// Every buffer holds the largest frame (1280×800 RAW8), rounded to the 128-byte PSRAM line.
-const BUFFER_LEN: usize =
+pub const BUFFER_LEN: usize =
     Csi::buffer_len(&CsiConfig::new(1280, 800, limits::LANE_MBPS)).next_multiple_of(128);
+/// PSRAM the capture passes take.
+#[cfg(feature = "led-test")]
+pub const PSRAM_LEN: usize = BUFFERS * BUFFER_LEN;
 
 /// What the camera test takes from `main`.
 pub struct Resources {
@@ -83,15 +87,15 @@ struct Capture {
 }
 
 /// The sensor on the SCCB bus.
-type Cam<'d> = Ov9281<I2c<'d, esp_hal::Async>>;
+pub type Cam<'d> = Ov9281<I2c<'d, esp_hal::Async>>;
 
 /// STROBE edges as the GPIO interrupt saw them.
 #[derive(Clone, Copy)]
-struct StrobeStats {
-    rises: u32,
+pub struct StrobeStats {
+    pub rises: u32,
     last_rise_us: u64,
-    width_min_us: u64,
-    width_max_us: u64,
+    pub width_min_us: u64,
+    pub width_max_us: u64,
     period_min_us: u64,
     period_max_us: u64,
 }
@@ -111,7 +115,9 @@ static STROBE_PIN: Mutex<RefCell<Option<Input<'static>>>> = Mutex::new(RefCell::
 static STROBE: Mutex<Cell<StrobeStats>> = Mutex::new(Cell::new(StrobeStats::NEW));
 
 /// Called by the GPIO interrupt handler ([`crate::power`] owns it) on every GPIO interrupt:
-/// timestamps a STROBE edge when there is one.
+/// timestamps a STROBE edge when there is one. In RAM, like the handler: a flash cache miss
+/// would show in the timestamps.
+#[ram]
 pub fn on_gpio(cs: CriticalSection<'_>) {
     let mut slot = STROBE_PIN.borrow_ref_mut(cs);
     let Some(pin) = slot.as_mut() else { return };
@@ -121,6 +127,8 @@ pub fn on_gpio(cs: CriticalSection<'_>) {
     let now = esp_hal::time::Instant::now()
         .duration_since_epoch()
         .as_micros();
+    #[cfg(feature = "led-test")]
+    let at = Instant::now();
     let high = pin.is_high();
     pin.clear_interrupt();
     let cell = STROBE.borrow(cs);
@@ -139,6 +147,54 @@ pub fn on_gpio(cs: CriticalSection<'_>) {
         s.width_max_us = s.width_max_us.max(w);
     }
     cell.set(s);
+    #[cfg(feature = "led-test")]
+    crate::led::on_strobe(cs, high, at);
+}
+
+/// Counts STROBE's edges from zero, in the GPIO interrupt, until [`unwatch_strobe`].
+pub fn watch_strobe(strobe: GPIO12<'static>) {
+    let pin = Input::new(strobe, InputConfig::default().with_pull(Pull::None));
+    critical_section::with(|cs| {
+        STROBE.borrow(cs).set(StrobeStats::NEW);
+        STROBE_PIN
+            .borrow_ref_mut(cs)
+            .insert(pin)
+            .listen(Event::AnyEdge);
+    });
+}
+
+pub fn unwatch_strobe() {
+    critical_section::with(|cs| {
+        if let Some(mut pin) = STROBE_PIN.borrow_ref_mut(cs).take() {
+            pin.unlisten();
+        }
+    });
+}
+
+/// The edges since [`watch_strobe`].
+pub fn strobe_stats() -> StrobeStats {
+    critical_section::with(|cs| STROBE.borrow(cs).get())
+}
+
+/// Powers the module and finds the sensor, for a session after the boot checks. `None`: no
+/// answer; the caller turns the camera off ([`CameraOff::power_off`]) either way.
+#[cfg(feature = "led-test")]
+#[allow(
+    clippy::large_stack_frames,
+    reason = "awaited inside the service task's future, in static storage; the lint adds up its locals"
+)]
+pub async fn power_on<'a>(i2c1: I2C1<'a>, pins: &'a mut CameraOff) -> Option<Cam<'a>> {
+    let cfg = I2cConfig::default().with_frequency(esp_hal::time::Rate::from_khz(SCCB_KHZ));
+    pins.cam_en.set_level(board::CAM_EN_ON);
+    Timer::after(CAM_EN_SETTLE).await;
+    board::i2c_recover(pins.sccb_sda.reborrow(), pins.sccb_scl.reborrow());
+    let i2c = sccb(i2c1, &mut pins.sccb_sda, &mut pins.sccb_scl, cfg)?;
+    let mut cam = Ov9281::new(i2c, Address::Primary);
+    if cam.identify().await.is_err() {
+        cam = Ov9281::new(cam.release(), Address::Alternate);
+        cam.identify().await.ok()?;
+    }
+    Some(cam)
 }
 
 /// Runs the probe and, with a module present, the capture test; leaves the camera off.
@@ -160,8 +216,7 @@ pub async fn run(pins: &mut CameraOff, r: Resources) {
     // Releases SCL, then SDA (a STOP), then FW-20's 9 clocks and STOP.
     let free = board::i2c_recover(pins.sccb_sda.reborrow(), pins.sccb_scl.reborrow());
     let Some(i2c) = sccb(i2c1.reborrow(), &mut pins.sccb_sda, &mut pins.sccb_scl, cfg) else {
-        pins.hold_lines();
-        pins.cam_en.set_level(board::CAM_EN_OFF);
+        pins.power_off();
         return;
     };
     let mut cam = Ov9281::new(i2c, Address::Primary);
@@ -170,8 +225,7 @@ pub async fn run(pins: &mut CameraOff, r: Resources) {
         cam = Ov9281::new(cam.release(), Address::Alternate);
         if let Err(e) = cam.identify().await {
             drop(cam);
-            pins.hold_lines();
-            pins.cam_en.set_level(board::CAM_EN_OFF);
+            pins.power_off();
             check!(
                 Verdict::Skip,
                 "cam.probe",
@@ -200,8 +254,7 @@ pub async fn run(pins: &mut CameraOff, r: Resources) {
         log::error!("cam: stop failed: {e:?}");
     }
     drop(cam);
-    pins.hold_lines();
-    pins.cam_en.set_level(board::CAM_EN_OFF);
+    pins.power_off();
     check!(
         Verdict::Pass,
         "cam.off",
@@ -350,21 +403,10 @@ async fn capture(cam: &mut Cam<'_>, mut r: Capture, xvs: &mut GPIO7<'static>) {
         );
         return;
     }
-    // The interrupt reads the pin from a static: it takes the pin for good.
-    let strobe = Input::new(r.strobe, InputConfig::default().with_pull(Pull::None));
-    critical_section::with(|cs| {
-        STROBE.borrow(cs).set(StrobeStats::NEW);
-        let mut slot = STROBE_PIN.borrow_ref_mut(cs);
-        let pin = slot.insert(strobe);
-        pin.listen(Event::AnyEdge);
-    });
+    watch_strobe(r.strobe);
     let stats = run_free(cam, &mut csi, &mode).await;
-    let strobe = critical_section::with(|cs| {
-        if let Some(mut pin) = STROBE_PIN.borrow_ref_mut(cs).take() {
-            pin.unlisten();
-        }
-        STROBE.borrow(cs).get()
-    });
+    unwatch_strobe();
+    let strobe = strobe_stats();
     let Some((frames, short, elapsed, s)) = stats else {
         return;
     };
@@ -411,7 +453,7 @@ async fn capture(cam: &mut Cam<'_>, mut r: Capture, xvs: &mut GPIO7<'static>) {
 }
 
 /// Writes `mode` and the exposure; the sensor stays in standby.
-async fn configure(
+pub async fn configure(
     cam: &mut Cam<'_>,
     mode: &Mode,
     exposure_lines: u16,
