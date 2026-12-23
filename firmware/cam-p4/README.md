@@ -298,9 +298,10 @@ MAC e8:f6:0a:eb:78:65, in the enclosure, on PoE with USB attached. Every check p
   first pulse at duty 380/800 with `LED_K` 3.28 V between pulses; in the band from the 19th pulse,
   150 ms later, at duty 488; then 0.62–0.68 V to the end of the second, the duty unchanged. The
   highest reading of all was 0.68 V. No sample was late, and `PWR_SRC` stayed high.
-- **Warming at the worst duty** (0.5 ms at 120 fps, on PoE, in the PLA case, room at 19–20 °C; LED ring
-  read by hand, to about 1 °C, 2026-12-23). Lying with the LEDs up: 25 °C before, 25 after 1 s, 26 after
-  10 s, 29 at most in 100 s. Upright, 10 minutes:
+- **Warming at the worst duty** (0.5 ms at 120 fps, on PoE, in the PLA case, room at 19–20 °C; LED
+  ring read by hand, 2026-12-23: the reading depends on the exact spot, 33 and 35 °C side by side at
+  the end, so good to about ±2 °C and not the LEDs' case temperature). Lying with the LEDs up: 25 °C
+  before, 25 after 1 s, 26 after 10 s, 29 at most in 100 s. Upright, 10 minutes:
 
   | Time | Ring | Fall of the string's voltage since the 4th second |
   |---|---|---|
@@ -311,17 +312,18 @@ MAC e8:f6:0a:eb:78:65, in the enclosure, on PoE with USB attached. Every check p
   | 8 min | 34 °C | 0.19 V |
   | 10 min | 35 °C | 0.21 V |
 
-  Still rising: about 37–39 °C when settled `[INFERENCE]` (fits of both columns). The string's voltage is
-  41 mV × duty less `LED_K`, so the replies give the warming: 20–30 mV per °C of the ring. Over the 10
-  minutes the loop lowered the duty from 490 to 487 with `LED_K` at 0.78–0.86 V on average, Q1's bound
+  Still rising: about 35–40 °C when settled `[INFERENCE]` (fits of both columns, and the spread
+  above). The string's voltage is 41 mV × duty less `LED_K`, so the replies give the warming: 20–30
+  mV per °C of the ring, and its trend does not depend on where one measures. Over the 10 minutes
+  the loop lowered the duty from 490 to 487 with `LED_K` at 0.78–0.86 V on average, Q1's bound
   stayed near 70 mW, and all 72 000 pulses were 491.3 µs long.
 
 ## Not covered yet
 
-- The LEDs: led.md check 1 in full (30 minutes, the temperatures of the LEDs' cases, C46, Y1 and Q1; the
-  runs so far suggest that the LED current is above the derating curve in a 30 °C room), the LED
-  current. The boost's stability on a scope (led.md check 4). One `LED_K` reading in 72 000 was still
-  high (1.23 V) with the sample taken 50 µs before the pulse's end.
+- The LEDs: led.md check 1 in full (30 minutes, the temperatures of the LEDs' cases, C46, Y1 and Q1;
+  the runs so far suggest, without proving it, that the LED current is above the derating curve in a
+  30 °C room), the LED current. The boost's stability on a scope (led.md check 4). One `LED_K`
+  reading in 72 000 was still high (1.23 V) with the sample taken 50 µs before the pulse's end.
 - PoE: pulling it with USB attached, power at load, 44 V and 57 V PSEs, modes A and B (board 1–5,
   21).
 - 10 Mbit/s, half duplex and the crossover cable; a link-down event; `eth.emac`'s FAIL path
