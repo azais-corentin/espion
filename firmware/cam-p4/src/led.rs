@@ -1,11 +1,11 @@
 //! Counted LED pulses under host control, for the LED driver's first-board checks. Feature
 //! `led-test` only (it includes `boost-test`, whose UDP service carries its commands).
 //!
-//! `LED_ON = STROBE ∧ LED_EN` in hardware: the sensor's STROBE times each pulse, and `LED_EN`
-//! only picks which exposures are lit. [`flash`] runs the camera free-running at 1280×800,
+//! `LED_ON = STROBE ∧ LED_EN` in hardware: the sensor's STROBE times each pulse, inside an
+//! exposure [`EXPOSURE_EXTRA`] lines longer, and `LED_EN` only picks which exposures are lit. [`flash`] runs the camera free-running at 1280×800,
 //! checks STROBE's width on dark frames, then lets exactly `count` exposures through: the GPIO
 //! interrupt raises `LED_EN` at the end of a dark STROBE pulse and drops it at the end of the
-//! last lit one ([`on_strobe`]), so the count doesn't depend on any task's timing. The first
+//! last lit one ([`on_end`]), so the count doesn't depend on any task's timing. The first
 //! [`WARM_UP`] pulses go through the same code dark: its first run from flash is slow enough
 //! to miss a pulse.
 //!
@@ -14,10 +14,10 @@
 //!   still drops `LED_EN` first);
 //! - +32V up and steady before the first pulse;
 //! - at most [`PULSE_MAX_US`] per pulse (FW-9) and one second per burst; a lit pulse longer
-//!   than the exposure plus [`STROBE_TOLERANCE_US`], as hardware timed it, drops `LED_EN` in the
+//!   than asked plus [`STROBE_TOLERANCE_US`], as hardware timed it, drops `LED_EN` in the
 //!   interrupt;
-//! - `LED_K` read near the end of every pulse of [`JUDGED_MIN_US`] or more and between pulses: a first pulse without the
-//!   sink conducting ends the burst (FW-22's sink-off fault), and so does Q1's power above
+//! - `LED_K` read near the end of every pulse of [`JUDGED_MIN_US`] or more and between pulses: a
+//!   first pulse without the sink conducting ends the burst (FW-22's sink-off fault), and so does Q1's power above
 //!   [`P_LIMIT_MW`]: from the first pulse in a `loop`, after [`POWER_AFTER`] in a `flash`;
 //! - TIMG0's watchdog resets the chip if a burst doesn't end: `LED_EN` then falls to R56.
 //!
@@ -64,11 +64,15 @@ const JUDGED_MIN_US: u32 = 100;
 const PULSE_MAX_US: u32 = 500;
 /// Frame rates accepted.
 const FPS: core::ops::RangeInclusive<u32> = 10..=120;
-/// The in-pulse sample starts this long before the exposure's end (FW-22: within the last
+/// The in-pulse sample starts this long before the pulse's end (FW-22: within the last
 /// 50 µs), to leave room for the task's wake-up.
 const SAMPLE_LEAD_US: u64 = 40;
-/// A sample started closer than this to the exposure's end is late.
+/// A sample started closer than this to the pulse's end is late.
 const SAMPLE_HOLD_US: u64 = 10;
+/// How much longer than the pulse the camera exposes, in sensor lines. Up to 2, STROBE lasts
+/// 12.4 µs too long, past the exposure, and with 0 pulses of one and two lines give no light in the
+/// picture; from 3 it is exact (README, third board). One more for margin.
+const EXPOSURE_EXTRA: u16 = 4;
 /// Dark pulses before the lit ones.
 const WARM_UP: u32 = 2;
 /// Dark frames before a burst: STROBE's width is checked on them, and the last one is kept.
@@ -190,7 +194,7 @@ pub fn on_end(cs: CriticalSection<'_>, at: Instant, width_ns: u32) {
                 b.width_max_ns = b.width_max_ns.max(width_ns);
                 b.lit += 1;
                 if width_ns > b.limit_ns {
-                    b.fault = Some("STROBE longer than the exposure (FW-9)");
+                    b.fault = Some("STROBE longer than asked (FW-9)");
                 }
             }
             b.seen += 1;
@@ -242,7 +246,9 @@ struct Outcome {
     us: u32,
     count: u32,
     fps: u32,
-    /// The exposure set: `us` in whole lines.
+    /// The pulse set: `us` in whole lines.
+    pulse_ns: u32,
+    /// The camera's exposure around it.
     exposure_ns: u32,
     lit: u32,
     width_min_ns: u32,
@@ -264,7 +270,7 @@ struct Readings {
     /// The headroom loop's duty for the first pulse and after the last; 0 without it.
     first_duty: u16,
     last_duty: u16,
-    /// Samples that ended after the exposure did, left out.
+    /// Samples started too close to the pulse's end, left out.
     late: u32,
     /// Longest time from a pulse's start to its rise reaching the task, and longest conversion.
     wake_us: u64,
@@ -292,10 +298,11 @@ impl fmt::Display for Status {
         let r = o.readings;
         write!(
             f,
-            " flash={}us/{}/{}fps exp={}us lit={} width={}..{}us",
+            " flash={}us/{}/{}fps set={}us exp={}us lit={} width={}..{}us",
             o.us,
             o.count,
             o.fps,
+            Micros(o.pulse_ns),
             Micros(o.exposure_ns),
             o.lit,
             Micros(o.width_min_ns.min(o.width_max_ns)),
@@ -421,15 +428,18 @@ impl Led {
         // this function, behind `&mut self`, uses them after.
         let (i2c1, vdma, strobe) = unsafe { (I2C1::steal(), VDMA_CH0::steal(), GPIO12::steal()) };
 
-        let mode = Mode::builder()
-            .format(Format::Raw8)
-            .size(1280, 800)
-            .frame_rate(ov9281::Rate::hz(fps as f32), Tolerance::hz(1.0))
-            .strobe(Strobe::Exposure)
-            .build()
-            .map_err(|_| "flash: no sensor mode")?;
+        let mode = |strobe| {
+            Mode::builder()
+                .format(Format::Raw8)
+                .size(1280, 800)
+                .frame_rate(ov9281::Rate::hz(fps as f32), Tolerance::hz(1.0))
+                .strobe(strobe)
+                .build()
+                .map_err(|_| "flash: no sensor mode")
+        };
+        let line_ns = mode(Strobe::Off)?.line_ns();
         // Rounded down: never longer than asked.
-        let lines = us * 1000 / mode.line_ns();
+        let lines = us * 1000 / line_ns;
         if lines == 0 {
             return Err("flash: under one sensor line (9.1 us)");
         }
@@ -442,14 +452,19 @@ impl Led {
             return Err("loop: under 100 us the duty holds: settle it with longer pulses first");
         }
         let is_loop = regulated.is_some();
-        let exposure_us = u64::from(lines * mode.line_ns() / 1000);
+        let pulse_us = u64::from(lines * line_ns / 1000);
+        let mode = mode(Strobe::Pulse {
+            shift: 0,
+            lines: lines as u16,
+        })?;
+        let exposure_lines = lines as u16 + EXPOSURE_EXTRA;
 
         let mut cam = camera::power_on(i2c1, &mut self.pins)
             .await
             .ok_or("flash: the camera does not answer")?;
         let config = CsiConfig::new(1280, 800, limits::LANE_MBPS);
         let mut csi = Csi::new(vdma, buffers, config).map_err(|_| "flash: CSI set-up")?;
-        camera::configure(&mut cam, &mode, lines as u16)
+        camera::configure(&mut cam, &mode, exposure_lines)
             .await
             .map_err(|_| "flash: sensor set-up")?;
         csi.start().map_err(|_| "flash: CSI start")?;
@@ -463,8 +478,8 @@ impl Led {
             held = Some(next_frame(&mut csi, held.take()).await?);
         }
         let strobe = camera::strobe_stats();
-        if strobe.pulses + 2 < DARK_FRAMES || !camera::strobe_matches(&strobe, exposure_us) {
-            return Err("flash: STROBE is not the exposure on the dark frames");
+        if strobe.pulses + 2 < DARK_FRAMES || !camera::strobe_matches(&strobe, pulse_us) {
+            return Err("flash: STROBE is not the pulse asked for on the dark frames");
         }
         let frame = held.take().ok_or("flash: no frame")?;
         dark_frame[..FRAME_BYTES].copy_from_slice(&frame);
@@ -473,7 +488,7 @@ impl Led {
         start_watchdog(&mut self.wdt);
         arm(
             count,
-            ((exposure_us + STROBE_TOLERANCE_US) * 1000) as u32,
+            ((pulse_us + STROBE_TOLERANCE_US) * 1000) as u32,
             dark,
         );
         let deadline = Instant::now() + period * (WARM_UP + count + 4);
@@ -483,7 +498,7 @@ impl Led {
                 regulated,
                 Pulses {
                     count,
-                    exposure_us,
+                    pulse_us,
                     judged,
                     period,
                     lit_us_per_s: us * fps,
@@ -518,7 +533,8 @@ impl Led {
             us,
             count,
             fps,
-            exposure_ns: lines * mode.line_ns(),
+            pulse_ns: lines * line_ns,
+            exposure_ns: u32::from(exposure_lines) * line_ns,
             lit: burst.lit,
             width_min_ns: burst.width_min_ns,
             width_max_ns: burst.width_max_ns,
@@ -560,7 +576,7 @@ async fn next_frame(csi: &mut Csi<'_>, previous: Option<Frame>) -> Result<Frame,
 /// The pulses [`sample`] follows.
 struct Pulses {
     count: u32,
-    exposure_us: u64,
+    pulse_us: u64,
     /// Long enough for `LED_K` to settle in them ([`JUDGED_MIN_US`]).
     judged: bool,
     period: Duration,
@@ -582,7 +598,7 @@ async fn sample(
 ) -> (Readings, Option<&'static str>) {
     let Pulses {
         count,
-        exposure_us,
+        pulse_us,
         judged,
         period,
         lit_us_per_s,
@@ -617,11 +633,11 @@ async fn sample(
             r.first_duty = r.last_duty;
             continue;
         }
-        Timer::at(rise + Duration::from_micros(exposure_us - SAMPLE_LEAD_US)).await;
+        Timer::at(rise + Duration::from_micros(pulse_us - SAMPLE_LEAD_US)).await;
         let start = Instant::now();
         let inside = k.read_one().led_k_mv;
         r.adc_us = r.adc_us.max(start.elapsed().as_micros());
-        let late = (start - rise).as_micros() + SAMPLE_HOLD_US > exposure_us;
+        let late = (start - rise).as_micros() + SAMPLE_HOLD_US > pulse_us;
         // At once, for the boost to have the rest of the frame.
         if pulse >= WARM_UP
             && !late
@@ -635,7 +651,7 @@ async fn sample(
                 }
             }
         }
-        Timer::at(rise + Duration::from_micros(exposure_us) + period / 2).await;
+        Timer::at(rise + Duration::from_micros(pulse_us) + period / 2).await;
         let between = k.read_one().led_k_mv;
         let Some(n) = pulse.checked_sub(WARM_UP) else {
             continue;

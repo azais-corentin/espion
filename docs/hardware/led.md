@@ -833,8 +833,8 @@ the backstop if the firmware itself fails ([Accepted risks](#accepted-risks)).
    - a STROBE held high (a long exposure) must end `LED_ON` within the window of
      [Timeout](#timeout), worked out from the schematic (user decision 2026-11-09);
    - `LED_ON` must follow the next normal frame unchanged;
-   - STROBE's width must match the configured exposure within 50 µs over the exposure range
-     (FW-9's pulse-width limit, the exposure cap plus 50 µs, assumes it), and a longer STROBE, e.g. 0.6 ms, must make firmware
+   - STROBE's width must match the configured pulse within 50 µs over its range
+     (FW-9's pulse-width limit, the pulse cap plus 50 µs, assumes it), and a longer STROBE, e.g. 0.6 ms, must make firmware
      drop `LED_EN` before the next frame.
 6. **Default-off and USB.** At reset and in download mode, nothing drives the two enables:
    `BST_EN` (U10's internal pull-down) and `LED_EN` (R56); R68 also holds Q1's gate low. Then +32V

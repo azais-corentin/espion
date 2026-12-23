@@ -136,9 +136,10 @@ charged for minutes after `off`.
 `flash <us> <count> <fps>` runs the camera at 1280×800, checks STROBE's width on six dark frames,
 lets two more pulses pass dark, then lights exactly `count` exposures: the STROBE interrupt raises
 and drops `LED_EN` between pulses. Limits in the firmware: one sensor line (9.1 µs) to 500 µs per
-pulse (FW-9), rounded down to whole lines, 10–120 fps, one second of pulses. TG1 timer 1 times each
+pulse (FW-9), rounded down to whole lines, 10–120 fps, one second of pulses. The camera exposes 4
+lines longer than the pulse. TG1 timer 1 times each
 pulse through ETM (FW-16). Under 100 µs `LED_K` isn't judged in the pulse, only between pulses.
-A burst ends early when a pulse is longer than the exposure plus 50 µs, when `LED_K` doesn't fall
+A burst ends early when a pulse is more than 50 µs longer than asked, when `LED_K` doesn't fall
 by 1.5 V in the pulse (the sink isn't conducting), or from the eighth pulse on when Q1's power
 passes FW-22's 0.40 W; TIMG0's watchdog resets the chip if a burst hangs. The duty is the host's
 choice, and stays fixed.
@@ -155,11 +156,12 @@ rustc --edition 2024 -O --test src/headroom.rs -o /tmp/headroom-test && /tmp/hea
 ```
 
 `dark <us> <count> <fps>` is the same burst with `LED_EN` kept low, on any supply and with the
-boost on or off. On the second board, up to 120 pulses of 500 µs at 120 fps: widths 3–9 µs over
-the exposure asked for.
+boost on or off.
 
-The reply and `EVENT led` give the exposure set (`exp`), the pulses lit, their width, `LED_K` at
-the first and last pulse's end (`in`) and between pulses (`between`), the duty the loop moved from and to (`loop`), Q1's
+The reply and `EVENT led` give the pulse set (`set`), the exposure around it (`exp`), the pulses
+lit, their width, `LED_K` at
+the first and last pulse's end (`in`) and between pulses (`between`), the duty the loop moved
+from and to (`loop`), Q1's
 power bound, and the mean pixel of the last dark
 frame and of a lit one. `tools/led_test.py` runs steps and turns the boost off at the end:
 
@@ -281,14 +283,14 @@ MAC e8:f6:0a:eb:78:65, in the enclosure, on PoE with USB attached. Every check p
   30 fps came late and was left out.
 - **Light:** with a sheet of paper in front, the mean pixel goes from 7 to 134 at 500 µs, with the paper
   saturated (39 % of the frame).
-- **STROBE's width, timed by hardware** (dark pulses, spread 0.1 µs over 120 pulses at 120 fps): 9.0
-  and 18.1 µs at 1 and 2 lines (9.1 and 18.2 µs), but 12.4 µs over the exposure from 3 lines up: 39.7,
-  48.9, 103.4 and 503.8 µs at 3, 4, 10 and 54 lines.
-- **Light of short pulses** (paper in front, single pulses, the duty held at 491/800; mean over the
-  paper less the frame without LEDs): 0.0, 1.5, 43.6, 61.6 and 97.3 at 1, 2, 3, 4 and 6 lines. From 2
-  lines up that is one straight line that crosses zero at 17.6 µs of STROBE: the first 17.6 µs give no
-  light in the picture. So 3 lines is the shortest useful pulse. Open: whether the LED current
-  rises that late or the pixels start to integrate that late.
+- **STROBE against the exposure, timed by hardware** (dark pulses). With the exposure 3 lines or more
+  longer than the pulse, STROBE is exact: 9.0, 18.1, 27.2, 90.9 and 491.3 µs at 1, 2, 3, 10 and 54 lines
+  (9.1 µs each). With 2 or fewer it lasts 12.4 µs longer, past the end of the exposure. With 0,
+  as first tried, one line gave no light in the picture and two almost none.
+- **LED turn-on:** 5.6 µs, from the light of 1 to 4 line pulses inside a 12-line exposure (paper in front,
+  duty held at 491/800; mean over the paper less the frame without LEDs): 6.9, 24.9, 43.2 and 61.5, a
+  straight line of 2.0 per µs that crosses zero there. The build now exposes 4 lines longer than the
+  pulse.
 
 ## Not covered yet
 

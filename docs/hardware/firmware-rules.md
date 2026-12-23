@@ -202,10 +202,14 @@ there can latch fibre mode, so GPIO28 keeps its internal pulls off (FW-11). Deta
   accepted as a backstop only (user decision 2026-11-02; window widened by the X7R C33, user
   decision 2026-11-09). The firmware keeps the sensor's strobe width within 0.5 ms; this rule, not the
   timeout, is the limit. [led.md](led.md#strobe-gating-and-timeout)
+  - **Expose longer than the pulse:** set STROBE's length by its own span (`Strobe::Pulse` in
+    `firmware/ov9281`) and the exposure at least 3 lines longer. With less, the sensor holds STROBE
+    12.4 µs past the exposure: the LEDs heat without lighting the picture, and pulses of one and two
+    lines give no light in it (measured, `firmware/ov9281` README).
   - **Pulse-width fault:** time every STROBE pulse from both edges (FW-16). If a lit pulse is
-    longer than the exposure cap plus 50 µs, drive `LED_EN` low before the next frame and report;
+    longer than the pulse cap plus 50 µs, drive `LED_EN` low before the next frame and report;
     raise it again only once the exposure is back within 0.5 ms. The 50 µs assumes STROBE's width
-    matches the set exposure within 50 µs, which [led.md](led.md#first-board-checks) check 5
+    matches the set pulse within 50 µs, which [led.md](led.md#first-board-checks) check 5
     measures. At full boost output a run of pulses at the upper end of the timeout window would
     overheat Q1 beyond its 150 °C junction limit ([led.md](led.md#q1-protection)).
   - **Pending (first-board measurement):** a firmware LED limit on PoE power. The PoE power
