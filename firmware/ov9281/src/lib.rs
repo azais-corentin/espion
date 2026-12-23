@@ -22,8 +22,9 @@
 //! [`Error::TooFast`]. [`Ov9281::start`] arms the trigger, [`Ov9281::stop`] disarms it.
 //! [`ModeBuilder::strobe`] with [`Strobe::Exposure`] drives STROBE high from the start of each
 //! exposure for as long as the exposure, and [`Ov9281::set_exposure`] keeps the width equal to
-//! it. Both come from the datasheet and other drivers and have not run on a sensor here yet;
-//! `README.md` and `regs.rs` give the registers and their sources.
+//! it; with [`Strobe::Pulse`] the pulse has its own delay and length, to light a frame for less
+//! time than it is exposed. `README.md` and `regs.rs` give the registers, their sources and what
+//! was measured.
 //!
 //! # Frame rate
 //!

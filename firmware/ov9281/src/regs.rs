@@ -19,7 +19,7 @@
 //! tables had 0x30 or 0x04), and 0x4F00 is 0x0C only from crop `h + 95` / binned `h + 75` up.
 //!
 //! Two optional blocks follow the window block, each with its sources at its definition:
-//! [`STROBE`] when the mode's [`Strobe`] is [`Strobe::Exposure`] (with [`STROBE_FREE_RUNNING`]
+//! [`STROBE`] unless the mode's [`Strobe`] is [`Strobe::Off`] (with [`STROBE_FREE_RUNNING`]
 //! when it is not triggered), then [`TRIGGER`] when it is triggered. A free-running mode with
 //! STROBE off writes neither: its list is the one above, write for write. None of the two
 //! blocks has run on a sensor yet.
@@ -134,8 +134,11 @@ enum Field {
     Width,
     /// Output height.
     Height,
-    /// The default exposure in lines ([`Mode::default_exposure_lines`]).
-    Exposure,
+    /// strobe_frame_shift, in lines.
+    StrobeShift,
+    /// strobe_frame_span, in lines: the default exposure ([`Mode::default_exposure_lines`]) or
+    /// the pulse's own.
+    StrobeSpan,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -345,9 +348,10 @@ const SEQUENCE: [Step; 120] = [
     ),
 ];
 
-/// STROBE output, after the window block when the mode's [`Strobe`] is [`Strobe::Exposure`]:
-/// a pulse from the start of the integration (strobe_frame_shift 0), as long as the exposure
-/// (strobe_frame_span = the exposure in lines). Sources:
+/// STROBE output, after the window block when the mode's [`Strobe`] is not [`Strobe::Off`]. With
+/// [`Strobe::Exposure`], a pulse from the start of the integration (strobe_frame_shift 0), as
+/// long as the exposure (strobe_frame_span = the exposure in lines); with [`Strobe::Pulse`], its
+/// own shift and span. Sources:
 /// - 0x3006 bit 3, the STROBE pad output ([`PAD_OUTPUT_ENABLE`]); Rockchip's `ov9281.c`
 ///   writes 0x0A there, which also makes FSIN an output, so the crate keeps bit 1 clear.
 /// - strobe_frame_shift {0x3921..=0x3924} and strobe_frame_span {0x3925..=0x3928}: datasheet
@@ -366,17 +370,18 @@ const SEQUENCE: [Step; 120] = [
 ///   those drivers run with; `[INFERENCE]` 0xFF strobes every frame and the pulse is active
 ///   high.
 ///
-/// The span follows [`Ov9281::set_exposure`](crate::Ov9281::set_exposure).
+/// With [`Strobe::Exposure`] the span follows
+/// [`Ov9281::set_exposure`](crate::Ov9281::set_exposure).
 const STROBE: [Step; 9] = [
     Reg(PAD_OUTPUT_ENABLE, PAD_ILPWM | PAD_STROBE),
     Reg(0x3921, 0x00), // shift direction (bit 7, 0 positive) and strobe_frame_shift[30:24]
     Reg(0x3922, 0x00),
-    Reg(0x3923, 0x00),
-    Reg(0x3924, 0x00), // strobe_frame_shift[7:0]: 0 (default 5)
-    Reg(0x3925, 0x00), // strobe_frame_span[31:24]
+    V(0x3923, Hi(StrobeShift)),
+    V(0x3924, Lo(StrobeShift)), // strobe_frame_shift[7:0] (default 5)
+    Reg(0x3925, 0x00),          // strobe_frame_span[31:24]
     Reg(0x3926, 0x00),
-    V(STROBE_SPAN_REG, Hi(Exposure)),
-    V(STROBE_SPAN_REG + 1, Lo(Exposure)), // span = the default exposure, in lines
+    V(STROBE_SPAN_REG, Hi(StrobeSpan)),
+    V(STROBE_SPAN_REG + 1, Lo(StrobeSpan)), // in lines
 ];
 
 /// STROBE in a free-running mode, after [`STROBE`]: SC_CLKRST1 (0x3017) bit 1 (rst_psv_ctrl)
@@ -451,7 +456,14 @@ impl Mode {
             YEnd => y + self.height() * s + limits::WINDOW_MARGIN - 1,
             Width => self.width(),
             Height => self.height(),
-            Exposure => self.default_exposure_lines(),
+            StrobeShift => match self.strobe() {
+                Strobe::Pulse { shift, .. } => shift,
+                Strobe::Off | Strobe::Exposure => 0,
+            },
+            StrobeSpan => match self.strobe() {
+                Strobe::Pulse { lines, .. } => lines,
+                Strobe::Off | Strobe::Exposure => self.default_exposure_lines(),
+            },
         }
     }
 
@@ -496,7 +508,7 @@ pub struct Registers<'a> {
 
 impl<'a> Registers<'a> {
     pub(crate) const fn new(mode: &'a Mode) -> Self {
-        let strobe = matches!(mode.strobe(), Strobe::Exposure);
+        let strobe = !matches!(mode.strobe(), Strobe::Off);
         let triggered = mode.trigger().is_some();
         Self {
             mode,

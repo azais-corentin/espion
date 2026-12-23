@@ -154,13 +154,29 @@ strobe_frame_shift_direction, strobe_frame_shift\[30:0\], a pulse with a width o
 strobe_frame_span\[31:0\] is generated. The step width of shift and span is programmable under
 system clock domain."
 
-The datasheet does not give the step of shift and span. Three drivers make it one line, so the
-crate writes the span as the exposure in lines and the shift as 0:
+The datasheet does not give the step of shift and span. Three drivers make it one line, so
+with `Strobe::Exposure` the crate writes the span as the exposure in lines and the shift as 0:
 
 - Rockchip's `ov9281.c` ("strobe ok": span = the exposure in lines, shift 0);
 - Vision Components' `vc_mipi_core` (span = exposure / 9.1 us, one line at HTS 728 and
   80 MHz);
 - the Linux strobe series (R. Leitner, 2025): span = us x 192 / (2 x HTS), one line at 96 MHz.
+
+`Strobe::Pulse { shift, lines }` gives the pulse its own delay and length in those registers, and
+`set_exposure` then leaves it alone.
+
+Measured on one sensor (2026-12-23, `cam-p4`'s third board, 1280x800 at 30 and 120 fps, 80 MHz, HTS
+728; STROBE timed by hardware to 25 ns, the light by an LED ring on STROBE in the frames):
+
+- One step of the span is one line: 9.0, 18.1, 27.2, 90.9 and 491.3 us at 1, 2, 3, 10 and 54 lines.
+- That holds only while the exposure is at least 3 lines longer than the span. With 2 or fewer, STROBE
+  lasts 12.4 us longer. With the two equal (`Strobe::Exposure`) that extra time gives no light in
+  the picture, and spans of 1 and 2 lines have no extra time but give no light either.
+- One step of the shift is about one line. With a 12-line exposure a one-line pulse gives the same light at
+  shifts 0 to 9, a quarter of it at 11 and none at 12: the exposure starts with STROBE's rising
+  edge at shift 0, to within the LEDs' 5.6 us turn-on.
+
+So for a light source on STROBE, use `Strobe::Pulse` with shift 0 and expose at least 3 lines longer.
 
 `set_exposure` writes the span after the exposure. When the span takes effect against the
 one-frame exposure delay is not documented. The board's 0.5 ms LED limit is the firmware's to
@@ -204,8 +220,7 @@ Not used:
   half a row. No working register set for it was found.
 
 To check on the board: the delay from XVS to the STROBE rising edge (which wake-up figure is
-right), the strobe width against the set exposure (the one-line step), the polarity, one pulse
-per frame in both modes, and that `stop` ends the frames.
+right), and that `stop` ends the frames.
 
 ## Measured limits
 

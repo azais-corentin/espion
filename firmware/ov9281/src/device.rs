@@ -204,7 +204,7 @@ impl<I2C: I2c> Ov9281<I2C> {
 
     /// Sets the exposure, effective one frame later. Three register writes, not atomic
     /// against the frame boundary. With [`Strobe::Exposure`], two more set the strobe width
-    /// (strobe_frame_span) to the same number of lines; `[INFERENCE]` the span may take effect
+    /// (strobe_frame_span) to the same number of lines ([`Strobe::Pulse`] keeps its own); `[INFERENCE]` the span may take effect
     /// a frame before the exposure does (its latching is not documented).
     pub async fn set_exposure(
         &mut self,

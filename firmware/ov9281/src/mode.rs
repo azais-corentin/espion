@@ -64,6 +64,15 @@ pub enum Strobe {
     /// (strobe_frame_span = the exposure in lines, strobe_frame_shift = 0). Every frame strobes
     /// (strobe_pattern 0x3920 = 0xFF). See `regs.rs` for the registers and their sources.
     Exposure,
+    /// Output, one pulse per frame of its own length, wherever the exposure is set: it rises
+    /// `shift` lines later than with [`Strobe::Exposure`] (strobe_frame_shift) and lasts `lines`
+    /// lines (strobe_frame_span). To light a frame for less time than it is exposed.
+    Pulse {
+        /// Delay, in lines ([`Mode::line_ns`]).
+        shift: u16,
+        /// Length, in lines.
+        lines: u16,
+    },
 }
 
 /// Sensor system clock (PLL2 SCLK). HTS counts its cycles.
@@ -437,8 +446,8 @@ impl<F, S, R> ModeBuilder<F, S, R> {
         self
     }
 
-    /// STROBE output: [`Strobe::Off`] (default) or [`Strobe::Exposure`]. Works free-running
-    /// and triggered.
+    /// STROBE output: [`Strobe::Off`] (default), [`Strobe::Exposure`] or [`Strobe::Pulse`].
+    /// Works free-running and triggered.
     pub const fn strobe(mut self, strobe: Strobe) -> Self {
         self.strobe = strobe;
         self

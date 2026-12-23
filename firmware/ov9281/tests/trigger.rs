@@ -235,6 +235,37 @@ fn strobe_list_appends_the_strobe_block() {
     assert_eq!(m.registers().len(), expected.len());
 }
 
+/// A pulse of its own length: the same writes as [`Strobe::Exposure`] but the shift and span.
+#[test]
+fn strobe_pulse_list_has_its_own_shift_and_span() {
+    let build = |strobe: Strobe| {
+        Mode::builder()
+            .format(Raw8)
+            .size(1280, 800)
+            .strobe(strobe)
+            .frame_rate(Rate::hz(120.0), Tolerance::hz(1.0))
+            .build()
+            .unwrap()
+    };
+    let mut expected = registers(&build(Strobe::Exposure));
+    let mut set = |reg, value| {
+        let w = expected
+            .iter_mut()
+            .find(|w| matches!(w, Write::Reg(r, _) if *r == reg))
+            .unwrap();
+        *w = Write::Reg(reg, value);
+    };
+    set(0x3923, 0x01);
+    set(0x3924, 0x02);
+    set(0x3927, 0x03);
+    set(0x3928, 0x04);
+    let pulse = Strobe::Pulse {
+        shift: 0x0102,
+        lines: 0x0304,
+    };
+    assert_eq!(registers(&build(pulse)), expected);
+}
+
 /// STROBE and trigger: the strobe block (without 0x3017), then the trigger block.
 #[test]
 fn triggered_strobe_list_has_both_blocks() {

@@ -112,6 +112,17 @@ fn strobe_span_follows_the_exposure() {
     );
 }
 
+/// A strobe pulse of its own length keeps it when the exposure changes.
+#[test]
+fn strobe_pulse_ignores_the_exposure() {
+    let pulse = Strobe::Pulse { shift: 2, lines: 1 };
+    let (result, writes) = writes_after_configure(&triggered(pulse), async |cam| {
+        cam.set_exposure(Exposure::lines(50)).await
+    });
+    result.unwrap();
+    assert_eq!(writes, [(0x3500, 0x00), (0x3501, 0x03), (0x3502, 0x20)]);
+}
+
 /// Free-running with STROBE on: start and stop are the plain stream switch.
 #[test]
 fn free_running_strobe_mode_streams() {
