@@ -106,8 +106,8 @@ command arrives, and goes off after 3 s without one, on `off`, and for good afte
 falling edge (the power-down routes the pad back to the GPIO, low, even while the RMT drives it).
 
 - Below duty 1, `BST_EN` is a 50 kHz PWM from RMT channel 2 (800 ticks at 40 MHz), its one code
-  word rewritten in place. A start from off begins at duty 0.15 (the idle level, no inrush) and
-  ramps up one tick per 4 ms; lower duties are set at once.
+  word (low phase first, at least 2 ticks) rewritten in place. A start from off begins at duty
+  0.15 (the idle level, no inrush) and ramps up one tick per 4 ms; lower duties are set at once.
 - Duty 1 is the GPIO driven high, not an RMT code (Findings, boost).
 - `start` is FW-8's start from shutdown: steady high at once, with `LED_K_SENSE` sampled every
   2 ms for 400 ms (`EVENT boost.start`).
@@ -176,12 +176,40 @@ charged for minutes after `off`.
     1.432 V read 1.261 V. That is an offset and a gain error both, as large as FW-22's band:
     FW-7 and FW-22 need a calibration of this input (one board so far: check it on the others).
 
+## Findings on the second board (2026-12-23)
+
+MAC e8:f6:0a:eb:78:74, every check passed.
+
+- **ADC:** `adc.reference` reads 4 mV at 0 V and 3363 mV at +3V3, inside FW-10's ±15 mV, unlike
+  the first board. `LED_K_SENSE` with the boost off reads the ADC zero.
+- **Boost, USB power, LEDs off:** TP13 5.05 V with the boost off, 8.192 V at duty 0.25, 16.29 V
+  at 0.50, 24.38 V at 0.75, 29.22 V at 0.90 and 32.42 V at 1.00 (meter). `LED_K` reads 3.52,
+  11.05, 15.74 and 18.88 V from 0.50 up, as the first board's meter readings within 0.15 V.
+- **RMT loop stuck low.** With the code word high first, the pad read back low for good at duty
+  0.980 (a 400 ns low phase) and above, and ran at 0.975 (500 ns): the boost shut down and +32V
+  bled, then duty 1 restarted it at the current limit (about 1.3 A for 1.5 ms). USB hid it; a
+  Power Profiler Kit II sagged below the mux threshold and FW-7 locked the boost off. With the
+  low phase first the loop runs down to 2 ticks (50 ns) and still sticks at 1.
+- **Boost, 5.0 V from a Power Profiler Kit II on `+5V_POE` (C13), LEDs off,** with that fix:
+  baseline 70–76 mA, at most about 5 mA more at any hold, 134 mA at the ramp's peak (10 ms mean),
+  steady at duty 1 (`LED_K` 18.89 V; TP13 not measured in this run).
+- **DP1435 fed from its output** (USB powering the board, no PoE): 0.2 mA at 4.0 V, about
+  0.06 mA of it R18 + R19.
+- **Power mux:** USB → `+5V_POE` at about 4.4 V, and back to USB when that supply was cut (boost
+  off), without a reset. `LED_EN` and `BST_EN` low 1.2 µs after the interrupt handler's entry
+  with the boost off, 19–33 µs when that supply sagged with it running.
+- **PoE (802.3af/at switch), USB attached:** `+5V_POE` 5.175 V with the boost off (meter); one
+  clean USB → PoE edge without a reset, and the link back at 100 Mbit/s full duplex. The boost
+  ramped to duty 1 on it: TP13 32.42 V, `LED_K` 18.90 V, `PWR_SRC` high throughout. The hard
+  start (`start`, bank at 5.05 V) passed FW-22's 1 V floor within 16 ms and settled within
+  80 ms at 18.95 V on `LED_K`, `PWR_SRC` still high.
+
 ## Not covered yet
 
-- The LEDs: `LED_EN` stays low (the LED round). The boost on PoE (FW-6, FW-7's power-up wait and
-  power-down), its stability on a scope (led.md check 4) and `LED_K_SENSE` following `LED_K`
-  while the boost runs.
-- PoE: power source switchover, the PSE modes (board 3, 4; eth 9).
+- The LEDs: no pulse yet; the headroom loop (FW-22). The boost's stability on a scope (led.md
+  check 4).
+- PoE: pulling it with USB attached, power at load, 44 V and 57 V PSEs, modes A and B (board 1–5,
+  21).
 - 10 Mbit/s, half duplex and the crossover cable; a link-down event; `eth.emac`'s FAIL path
   without REF_CLK.
 - Camera check 2 (the module alone: DOVDD, SDA/SCL idle levels): skipped; the XVS divider's

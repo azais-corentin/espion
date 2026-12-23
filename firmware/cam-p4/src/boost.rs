@@ -3,17 +3,21 @@
 //! (user decision 2026-12-12); `LED_EN` stays low throughout.
 //!
 //! `BST_EN` (GPIO53, CTRL) carries a 50 kHz PWM from RMT channel 2 in loop mode: one pulse
-//! code of [`PERIOD`] ticks at 40 MHz. V_FB = duty × 1.229 V (TI SLVS789D §8.4.2 p.11), so
-//! +32V = duty × Vout(duty 1). The duty changes without a gap: the loop rereads its channel
-//! RAM every period, and the one code word is rewritten in place (a single 32-bit store). The
-//! low phases are at most `PERIOD` / 40 MHz = 20 µs, far below EasyScale's 260 µs detection
-//! time and the 2.5 ms shutdown delay (p.5), so a PWM start from shutdown stays in PWM mode.
+//! code of [`PERIOD`] ticks at 40 MHz, low first. V_FB = duty × 1.229 V (TI SLVS789D §8.4.2
+//! p.11), so +32V = duty × Vout(duty 1). The duty changes without a gap: the loop rereads its
+//! channel RAM every period, and the one code word is rewritten in place (a single 32-bit
+//! store). The low phases are at most `PERIOD` / 40 MHz = 20 µs, far below EasyScale's 260 µs
+//! detection time and the 2.5 ms shutdown delay (p.5), so a PWM start from shutdown stays in
+//! PWM mode.
+//!
+//! The low phase comes first and lasts at least [`LOW_MIN`]: read back at the pad, the loop
+//! stuck low for good (boost off) when the code ended on a low phase of 16 ticks or fewer, and
+//! with the low phase first only at 1 tick (2026-12-23).
 //!
 //! Duty 1 (steady high) is not an RMT code: on the first board a loop of one code high in both
-//! halves left the TPS61170 in shutdown (2026-12-12; most likely CTRL low, not seen on a
-//! scope). At duty 1 the pad leaves the RMT for the GPIO, driven high; below 1 it goes back to
-//! the RMT. Both moves are one write of the pad's GPIO-matrix routing, in a critical section
-//! with the `PWR_SRC` interrupt's power-down.
+//! halves left the TPS61170 in shutdown (2026-12-12). At duty 1 the pad leaves the RMT for the
+//! GPIO, driven high; below 1 it goes back to the RMT. Both moves are one write of the pad's
+//! GPIO-matrix routing, in a critical section with the `PWR_SRC` interrupt's power-down.
 //!
 //! Commands, one ASCII datagram each on UDP [`PORT`] (`host/espion-bringup boost`):
 //! - `duty <ticks>` (1..=800): from off, the PWM starts at [`START_TICKS`] (or the target if
@@ -59,6 +63,8 @@ use crate::{adc, event, power};
 pub const PORT: u16 = 5010;
 /// RMT ticks per PWM period: 40 MHz / 50 kHz (FW-8).
 pub const PERIOD: u16 = 800;
+/// The shortest low phase the RMT loop keeps running with, in ticks.
+const LOW_MIN: u16 = 2;
 /// The duty a start from off begins at: 0.15 × Vout(duty 1) ≈ 4.9 V, just above the idle
 /// level, so the bank does not charge at the current limit.
 const START_TICKS: u16 = 120;
@@ -148,10 +154,11 @@ impl fmt::Display for Status {
     }
 }
 
-/// The pulse code of a duty of `ticks` / [`PERIOD`], below 1.
+/// The pulse code of a duty of `ticks` / [`PERIOD`], below 1: low first, for at least
+/// [`LOW_MIN`] (so 799 ticks run as 798).
 fn code(ticks: u16) -> PulseCode {
-    let ticks = ticks.min(PERIOD - 1);
-    PulseCode::new(Level::High, ticks, Level::Low, PERIOD - ticks)
+    let ticks = ticks.min(PERIOD - LOW_MIN);
+    PulseCode::new(Level::Low, PERIOD - ticks, Level::High, ticks)
 }
 
 enum Out {
