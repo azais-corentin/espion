@@ -5,14 +5,16 @@ usage: led_test.py fe80::…%IF STEP...
   "duty 0.85"        ramp the boost and wait until it holds
   "wait 2"           hold for that many seconds
   "up"               start the boost low, for `loop`
-  "loop 500 1 30"    one burst with the headroom loop: pulse in us, pulses, frames per second
+  "loop 500 1 30"    one burst with the headroom loop: pulse in us, pulses, frames per second;
+                     up to 10 minutes of pulses, with the progress printed as it goes
   "single 500 40"    that many `loop` commands of one pulse each
   "flash 100 1 30"   one burst at the duty set
   "dark 100 1 30"    the same burst with the LEDs off
   "save NAME"        the kept frames, to NAME-dark.png and NAME-lit.png
   "off"              boost off
 The boost goes off at the end, on an error and on Ctrl-C. The first step the board refuses ends
-the run. The board's own limits (src/led.rs) hold whatever is sent.
+the run. The board's own limits (src/led.rs) hold whatever is sent. In a long burst, `LED_K` + duty
+follow the string's voltage: `string` is its change since the third second (it falls as the LEDs warm).
 """
 
 import re
@@ -66,6 +68,40 @@ class Board:
             reply = self.text("ping")
         return reply
 
+    def burst(self, line: str) -> str:
+        """One burst, sent once only: a repeat after a lost reply would light a second one."""
+        _, count, fps = map(int, line.split()[1:])
+        self.sock.sendto(line.encode(), self.to)
+        start = last = time.monotonic()
+        end = start + count / fps * 1.1 + 4
+        shown, first = 0, None
+        while (now := time.monotonic()) < end:
+            # Fed twice a second; never in the first second, whose first pulse must be judged.
+            if now - last > (1.0 if last == start else 0.5):
+                self.sock.sendto(b"ping", self.to)
+                last = now
+            self.sock.settimeout(0.1)
+            try:
+                reply = self.sock.recv(2048).decode(errors="replace")
+            except TimeoutError:
+                continue
+            if reply.startswith("ok"):
+                return reply
+            if not reply.startswith("run"):
+                raise SystemExit(f"stopped: {reply}")
+            m = re.search(r"duty=(\d+) in=(\d+)mV .* between=(\d+)mV judged=(\d+)", reply)
+            if count > 2 * fps and m and int(m[4]):
+                # A duty tick is 41 mV on +32V.
+                string = int(m[1]) * 41 - int(m[2])
+                if first is None and now - start > 4:
+                    first = string
+                shown += 1
+                # Every second, or 60 lines in a longer burst.
+                if shown % (2 * max(1, count // fps // 60)) == 0:
+                    change = "" if first is None else f" string={string - first:+d}mV"
+                    print(f"  {now - start:5.1f} s {reply[4:]}{change}", flush=True)
+        raise SystemExit("the board did not answer at the end of the burst")
+
     def duty(self, fraction: float) -> str:
         ticks = round(fraction * PERIOD)
         self.text(f"duty {ticks}")
@@ -114,8 +150,7 @@ def step(board: Board, line: str) -> None:
             return
         case "flash" | "dark" | "loop", [_, _, _]:
             board.text("ping")
-            # Once only: a repeat after a lost reply would light a second burst.
-            out = board.text(line, timeout=4, tries=1)
+            out = board.burst(line)
         case "save", [name]:
             for which in ("dark", "lit"):
                 png(f"{name}-{which}.png", board.frame(which))

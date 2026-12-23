@@ -35,15 +35,23 @@
 //!
 //! Every datagram is answered: `ok state=<off|ramp|on> duty=<ticks> target=<ticks>
 //! ledk=<mV> pin=<mV> ms=<ms in this state>`, or `err <reason>` and the same fields.
-//! Without a datagram for [`WATCHDOG`] the boost goes off. After a `PWR_SRC` falling edge
+//! Without a datagram for [`WATCHDOG`] the boost goes off, also in the middle of a long burst of
+//! the `led-test` build ([`attended`]). After a `PWR_SRC` falling edge
 //! (FW-6, FW-7) the interrupt handler has already forced `BST_EN` low; the boost then stays
 //! off until reset.
 
 use core::fmt::{self, Write as _};
+#[cfg(feature = "led-test")]
+use core::pin::pin;
 use core::ptr;
 use core::sync::atomic::{AtomicU16, AtomicU32, Ordering};
 
 use embassy_executor::Spawner;
+#[cfg(feature = "led-test")]
+use embassy_futures::{
+    poll_once,
+    select::{Either, select},
+};
 use embassy_net::Stack;
 use embassy_net::udp::{PacketMetadata, UdpSocket};
 use embassy_time::{Duration, Instant, Timer, with_timeout};
@@ -436,7 +444,14 @@ async fn service(stack: Stack<'static>, mut boost: Boost) -> ! {
             if let Some(len) = chunk {
                 reply.len = len;
             } else {
-                let result = run(&mut boost, cmd).await;
+                #[cfg(feature = "led-test")]
+                let (result, off) = attended(run(&mut boost, cmd), &socket).await;
+                #[cfg(not(feature = "led-test"))]
+                let (result, off) = (run(&mut boost, cmd).await, false);
+                if off && boost.is_on() {
+                    boost.off();
+                    event!("boost", "off (host)");
+                }
                 // A long command must not count as the host's silence.
                 last_cmd = Instant::now();
                 let reading = read_led_k().await;
@@ -474,6 +489,41 @@ async fn service(stack: Stack<'static>, mut boost: Boost) -> ! {
             );
         }
         boost.step();
+    }
+}
+
+/// Runs a command to its end while answering the host with the progress of its burst. On `off`,
+/// or after [`WATCHDOG`] without a datagram, the LEDs go off at once and the second value is
+/// true: the boost is to go off too.
+#[cfg(feature = "led-test")]
+#[allow(
+    clippy::large_stack_frames,
+    reason = "awaited inside the service task's future, in static storage; the lint adds up its locals"
+)]
+async fn attended<R>(work: impl Future<Output = R>, socket: &UdpSocket<'_>) -> (R, bool) {
+    let mut work = pin!(work);
+    let mut off = false;
+    let mut datagram = [0u8; 64];
+    loop {
+        let host = with_timeout(WATCHDOG, socket.recv_from(&mut datagram));
+        match select(work.as_mut(), host).await {
+            Either::First(result) => return (result, off),
+            Either::Second(Ok(Ok((n, meta)))) => {
+                if datagram[..n].trim_ascii() == b"off" {
+                    crate::led::stop("stopped by the host");
+                    off = true;
+                }
+                let mut reply = Reply::EMPTY;
+                let _ = crate::led::progress(&mut reply);
+                // Polled once: a full transmit buffer must not hold up `work`.
+                let _ = poll_once(socket.send_to(&reply.buf[..reply.len], meta.endpoint));
+            }
+            Either::Second(Ok(Err(_))) => {}
+            Either::Second(Err(_)) => {
+                crate::led::stop("the host is silent");
+                off = true;
+            }
+        }
     }
 }
 

@@ -2,8 +2,8 @@
 //! `led-test` only (it includes `boost-test`, whose UDP service carries its commands).
 //!
 //! `LED_ON = STROBE ∧ LED_EN` in hardware: the sensor's STROBE times each pulse, inside an
-//! exposure [`EXPOSURE_EXTRA`] lines longer, and `LED_EN` only picks which exposures are lit. [`flash`] runs the camera free-running at 1280×800,
-//! checks STROBE's width on dark frames, then lets exactly `count` exposures through: the GPIO
+//! exposure [`EXPOSURE_EXTRA`] lines longer, and `LED_EN` only picks which exposures are lit.
+//! [`flash`] runs the camera free-running at 1280×800, checks STROBE's width on dark frames, then lets exactly `count` exposures through: the GPIO
 //! interrupt raises `LED_EN` at the end of a dark STROBE pulse and drops it at the end of the
 //! last lit one ([`on_end`]), so the count doesn't depend on any task's timing. The first
 //! [`WARM_UP`] pulses go through the same code dark: its first run from flash is slow enough
@@ -13,19 +13,24 @@
 //! - on PoE only, and never after a power-down since reset (FW-6, FW-7; `PWR_SRC`'s interrupt
 //!   still drops `LED_EN` first);
 //! - +32V up and steady before the first pulse;
-//! - at most [`PULSE_MAX_US`] per pulse (FW-9) and one second per burst; a lit pulse longer
-//!   than asked plus [`STROBE_TOLERANCE_US`], as hardware timed it, drops `LED_EN` in the
+//! - at most [`PULSE_MAX_US`] per pulse (FW-9), and per burst [`LOOP_MAX_S`] with the headroom
+//!   loop, one second without; a lit pulse longer than asked plus [`STROBE_TOLERANCE_US`], as hardware timed it, drops `LED_EN` in the
 //!   interrupt;
 //! - `LED_K` read near the end of every pulse of [`JUDGED_MIN_US`] or more and between pulses: a
-//!   first pulse without the sink conducting ends the burst (FW-22's sink-off fault), and so does Q1's power above
-//!   [`P_LIMIT_MW`]: from the first pulse in a `loop`, after [`POWER_AFTER`] in a `flash`;
-//! - TIMG0's watchdog resets the chip if a burst doesn't end: `LED_EN` then falls to R56.
+//!   first pulse without the sink conducting ends the burst (FW-22's sink-off fault), and so does
+//!   Q1's power above
+//!   [`P_LIMIT_MW`]: from the first pulse in a `loop`, after [`POWER_AFTER`] in a `flash`; so do
+//!   [`LATE_MAX`] pulses in a row not judged;
+//! - the host's `off`, or its silence ([`stop`]);
+//! - TIMG0's watchdog resets the chip if the sampling of a burst hangs: `LED_EN` then falls to
+//!   R56.
 //!
 //! Commands on the boost service's port:
 //! - `loop <us> <count> <fps>`: the burst, with the headroom loop ([`crate::headroom`]) setting
 //!   the boost's duty after each pulse. The duty stays for the next `loop`, so single pulses
 //!   settle it too. Pulses under [`JUDGED_MIN_US`] keep the duty it last settled at, and are
-//!   refused without one. `up` ([`crate::boost`]) starts the boost for it;
+//!   refused without one. `up` ([`crate::boost`]) starts the boost for it. While it runs, any
+//!   datagram is answered with its progress ([`progress`]);
 //! - `flash <us> <count> <fps>`: the burst at the duty the host has set; the reply and
 //!   `EVENT led` give its figures;
 //! - `dark <us> <count> <fps>`: its rehearsal, the same in everything but `LED_EN`, which stays
@@ -66,13 +71,18 @@ const PULSE_MAX_US: u32 = 500;
 const FPS: core::ops::RangeInclusive<u32> = 10..=120;
 /// The in-pulse sample starts this long before the pulse's end (FW-22: within the last
 /// 50 µs), to leave room for the task's wake-up.
-const SAMPLE_LEAD_US: u64 = 40;
-/// A sample started closer than this to the pulse's end is late.
-const SAMPLE_HOLD_US: u64 = 10;
+const SAMPLE_LEAD_US: u64 = 50;
+/// A sample started closer than this to the pulse's end is late. At 10 µs some conversions caught
+/// `LED_K` rising after the pulse: 1.9 V among readings of 0.7 V.
+const SAMPLE_HOLD_US: u64 = 25;
 /// How much longer than the pulse the camera exposes, in sensor lines. Up to 2, STROBE lasts
 /// 12.4 µs too long, past the exposure, and with 0 pulses of one and two lines give no light in the
 /// picture; from 3 it is exact (README, third board). One more for margin.
 const EXPOSURE_EXTRA: u16 = 4;
+/// Longest `loop` burst, and its rehearsal, for the thermal test (led.md, first-board check 1).
+const LOOP_MAX_S: u32 = 600;
+/// Pulses in a row whose sample came late: the loop is blind.
+const LATE_MAX: u32 = 12;
 /// Dark pulses before the lit ones.
 const WARM_UP: u32 = 2;
 /// Dark frames before a burst: STROBE's width is checked on them, and the last one is kept.
@@ -90,7 +100,7 @@ const POWER_AFTER: u32 = 8;
 const I_LED_MAX_MA: u32 = 933;
 /// Half the bank's droop over a [`PULSE_MAX_US`] pulse at [`I_LED_MAX_MA`] and 660 µF − 20 %.
 const HALF_DROOP_MV: u32 = 450;
-/// Longer than any burst with its warm-up and the frames after.
+/// Fed after every pulse; longer than the frames after a burst.
 const WATCHDOG: esp_hal::time::Duration = esp_hal::time::Duration::from_millis(2500);
 /// CSI buffers: two frames are held while the DMA fills a third.
 const CSI_BUFFERS: usize = 4;
@@ -105,6 +115,9 @@ const FRAME_BYTES: usize = 1280 * 800;
 /// checks.
 static LED: Mutex<CriticalSectionRawMutex, Option<Led>> = Mutex::new(None);
 static LAST: CsMutex<Cell<Option<Outcome>>> = CsMutex::new(Cell::new(None));
+/// Why the running burst must not light another pulse ([`stop`]).
+static STOP: CsMutex<Cell<Option<&'static str>>> = CsMutex::new(Cell::new(None));
+static PROGRESS: CsMutex<Cell<Progress>> = CsMutex::new(Cell::new(Progress::NONE));
 
 struct Led {
     pins: CameraOff,
@@ -214,13 +227,35 @@ pub fn on_end(cs: CriticalSection<'_>, at: Instant, width_ns: u32) {
 fn arm(count: u32, limit_ns: u32, dark: bool) {
     RISE.reset();
     critical_section::with(|cs| {
+        let fault = STOP.borrow(cs).get();
         BURST.borrow(cs).set(Burst {
-            phase: Phase::Armed,
+            phase: if fault.is_some() {
+                Phase::Idle
+            } else {
+                Phase::Armed
+            },
+            fault,
             count,
             dark,
             limit_ns,
             ..Burst::IDLE
         });
+    });
+}
+
+/// Ends the running burst at once, before its first pulse if it is still being set up. Its
+/// command then fails with `why`. Without one, nothing.
+pub fn stop(why: &'static str) {
+    critical_section::with(|cs| {
+        power::set_led_en(cs, false);
+        STOP.borrow(cs).set(Some(why));
+        let cell = BURST.borrow(cs);
+        let mut b = cell.get();
+        if b.phase != Phase::Idle {
+            b.phase = Phase::Idle;
+            b.fault = Some(why);
+            cell.set(b);
+        }
     });
 }
 
@@ -277,6 +312,66 @@ struct Readings {
     adc_us: u64,
     /// Q1's mean power bound at the last pulse.
     q1_mw: u32,
+}
+
+/// A running burst: the last pulse, and the sums over the pulses judged since [`progress`] last
+/// took them.
+#[derive(Clone, Copy)]
+struct Progress {
+    pulse: u32,
+    count: u32,
+    duty: u16,
+    judged: u32,
+    in_mv: u32,
+    between_mv: u32,
+    in_max_mv: u32,
+}
+
+impl Progress {
+    const NONE: Self = Self {
+        pulse: 0,
+        count: 0,
+        duty: 0,
+        judged: 0,
+        in_mv: 0,
+        between_mv: 0,
+        in_max_mv: 0,
+    };
+
+    fn add(&mut self, inside: u32, between: u32) {
+        self.judged += 1;
+        self.in_mv += inside;
+        self.between_mv += between;
+        self.in_max_mv = self.in_max_mv.max(inside);
+    }
+}
+
+/// `run <pulse>/<count>`, the duty, and `LED_K`'s means over the pulses judged since the last
+/// call, in mV.
+pub fn progress(f: &mut impl fmt::Write) -> fmt::Result {
+    let p = critical_section::with(|cs| {
+        let cell = PROGRESS.borrow(cs);
+        let p = cell.get();
+        cell.set(Progress {
+            pulse: p.pulse,
+            count: p.count,
+            duty: p.duty,
+            ..Progress::NONE
+        });
+        p
+    });
+    let n = p.judged.max(1);
+    write!(
+        f,
+        "run {}/{} duty={} in={}mV max={}mV between={}mV judged={}",
+        p.pulse,
+        p.count,
+        p.duty,
+        p.in_mv / n,
+        p.in_max_mv,
+        p.between_mv / n,
+        p.judged,
+    )
 }
 
 /// The last burst, for the replies: nothing before the first one.
@@ -355,11 +450,23 @@ pub async fn flash(
     boost_steady: bool,
     regulated: Option<&mut Boost>,
 ) -> Result<(), &'static str> {
+    critical_section::with(|cs| {
+        STOP.borrow(cs).set(None);
+        PROGRESS.borrow(cs).set(Progress {
+            count,
+            ..Progress::NONE
+        });
+    });
     if us > PULSE_MAX_US {
         return Err("flash: at most 500 us");
     }
-    if !FPS.contains(&fps) || !(1..=fps).contains(&count) {
-        return Err("flash: 10..=120 fps, at most one second of pulses");
+    let seconds = if dark || regulated.is_some() {
+        LOOP_MAX_S
+    } else {
+        1
+    };
+    if !FPS.contains(&fps) || !(1..=fps * seconds).contains(&count) {
+        return Err("flash: 10..=120 fps, at most 1 s of pulses, 600 s for `loop` and `dark`");
     }
     if !dark && (!power::on_poe() || power::boost_locked()) {
         return Err("flash: only on PoE, without a power-down since reset (FW-6)");
@@ -491,11 +598,13 @@ impl Led {
             ((pulse_us + STROBE_TOLERANCE_US) * 1000) as u32,
             dark,
         );
-        let deadline = Instant::now() + period * (WARM_UP + count + 4);
+        // The sensor's rate is within 1 Hz of `fps`: a tenth more covers it.
+        let deadline = Instant::now() + period * (WARM_UP + count + count / 10 + 4);
         let ((readings, stopped), frames) = join(
             sample(
                 k,
                 regulated,
+                &mut self.wdt,
                 Pulses {
                     count,
                     pulse_us,
@@ -594,6 +703,7 @@ struct Pulses {
 async fn sample(
     k: &mut LedKSense,
     mut regulated: Option<&mut Boost>,
+    wdt: &mut Wdt<TIMG0<'static>>,
     pulses: Pulses,
 ) -> (Readings, Option<&'static str>) {
     let Pulses {
@@ -607,7 +717,9 @@ async fn sample(
     let mut r = Readings::default();
     let mut headroom = Headroom::default();
     let first_duty = regulated.as_ref().map_or(0, |b| b.duty());
+    let mut late_run = 0;
     for pulse in 0..WARM_UP + count {
+        wdt.feed();
         if pulse == WARM_UP {
             r = Readings::default();
         }
@@ -656,6 +768,21 @@ async fn sample(
         let Some(n) = pulse.checked_sub(WARM_UP) else {
             continue;
         };
+        critical_section::with(|cs| {
+            let cell = PROGRESS.borrow(cs);
+            let mut p = cell.get();
+            p.pulse = n + 1;
+            p.duty = regulated.as_ref().map_or(0, |b| b.duty());
+            if !late {
+                p.add(inside, between);
+            }
+            cell.set(p);
+        });
+        late_run = if late { late_run + 1 } else { 0 };
+        if late_run >= LATE_MAX && !dark {
+            disarm();
+            return (r, Some("LED_K sampled too late for 12 pulses in a row"));
+        }
         if late {
             r.late += 1;
             if n == 0 && !dark {
