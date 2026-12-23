@@ -2,12 +2,12 @@
 include = ["esp-config.toml"]
 
 [target.riscv32imafc-unknown-none-elf]
-runner = "espflash flash --monitor --chip esp32p4"
+# Updates the boards over Ethernet and follows their logs; the first flash goes over USB
+# (tools/flash-usb.sh).
+runner = "tools/run.sh"
 
 [build]
 target = "riscv32imafc-unknown-none-elf"
 # No `-C force-frame-pointers`: frame pointers cost the detector 1 to 3 % of its cycles
-# (firmware/poc-p4-eth/README.md, "Frame pointers"). Without them a panic prints its message
-# and location, then a stack dump that `espflash monitor --elf` decodes into a backtrace (not
-# with `--no-addresses`). For esp-backtrace's frame-pointer walk instead, build with
-#   cargo build --release --config .cargo/backtrace.toml
+# (firmware/poc-p4-eth/README.md, "Frame pointers"). A panic's registers and stack are unwound by
+# the host from the ELF file instead (`espion-bringup`, or `espflash monitor --elf` over USB).

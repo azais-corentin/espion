@@ -2,7 +2,7 @@
 
 The ESP32-P4 firmware of espion-cam. It boots into **bring-up mode**, the safe default mode
 the product keeps: every pin in its safe state, an automatic self-test of the board, every
-result logged over USB Serial/JTAG and shown on D1, then a status line every 5 s. Tracking mode
+result logged over Ethernet and USB Serial/JTAG and shown on D1, then a status line every 5 s. Tracking mode
 will start from here later.
 
 Bring-up mode never raises `LED_EN` or `BST_EN`: the LEDs and the boost stay off. It lets go of
@@ -13,18 +13,80 @@ and the log. The exceptions are two test builds, never product builds: `boost-te
 ([Boost test](#boost-test)) puts `BST_EN` under host control with `LED_EN` low, and `led-test`
 ([LED test](#led-test)) adds counted LED pulses.
 
-## Flash and watch
+## Developing over Ethernet
 
-From this directory, inside the dev shell:
+With only the PoE cable in, from this directory, inside the dev shell:
 
 ```sh
-cargo build --release
-espflash flash --chip esp32p4 -p /dev/ttyACM0 target/riscv32imafc-unknown-none-elf/release/cam-p4
+cargo run --release -- --board 78:74     # build, update the board, follow its log
+cargo run --release -- --board all       # the same on every board at once
+```
+
+78:74 is the end of a board's MAC. Without `--board`, `ESPION_BOARDS` decides (set it in the
+untracked `.envrc.local`: `all`, or MAC endings), else the only board found. An update takes about
+7 s. Test builds go the same way: `cargo run --release --features boost-test -- --board 78:74`.
+
+The other commands (`logs`, `status`, `reboot`, `level`, `crash` …) are
+[espion-bringup](../../host/espion-bringup/README.md#boards-over-ethernet)'s.
+
+### First flash, over USB
+
+```sh
+tools/flash-usb.sh /dev/serial/by-id/usb-Espressif…   # once per board
 espflash monitor --chip esp32p4 -p /dev/ttyACM0 --non-interactive   # resets the chip
 ```
 
-A monitor that opens the port after the first checks misses their lines: the summary printed once
-the link is up repeats every verdict. Only one program may hold the port at a time.
+The script also flashes our [bootloader](../bootloader/README.md) and `partitions.csv`, which updates
+need. **Don't use a plain `espflash flash`:** it puts espflash's bootloader back, which never rolls
+back; `ota.layout` then fails and the board refuses updates until the script has run again.
+
+USB is needed again for a new bootloader or partition table, for JTAG, and for the cases under
+[What it doesn't cover](#what-it-doesnt-cover). Only one program may hold the port at a time. Lines
+wait in RAM for a monitor that opens the port late, up to 32 KB of them.
+
+### How an update stays safe
+
+The flash holds two images (`espion-ota`). An update writes the slot that is not running, reads it
+back, compares its SHA-256, and only then selects it. The new image runs **on trial**: the previous one
+comes back unless the host reaches the new one and confirms it. Failed self-test checks are reported,
+but don't make it go back (user decision 2026-12-23).
+
+| What goes wrong on trial | What brings the previous image back |
+|---|---|
+| Panic or CPU exception | The report is saved, then a restart |
+| Hang, interrupts left masked | The RTC watchdog, after 5 s |
+| No network, no management service, the host gone | A restart 60 s after boot |
+| It doesn't accept the board's bootloader or partition table | The host gives it up |
+| RESET, power lost | The next start |
+| Damaged image | The bootloader skips it |
+
+A confirmed image that crashes five times in a row, each time within 60 s of its boot, gives way to the
+previous one too. An image on trial refuses updates: the other slot is then the only good one.
+
+The LEDs and the boost go off when an update begins and stay off until the restart (FW-23).
+
+### What it doesn't cover
+
+- A confirmed image that later loses its network without crashing: USB.
+- A hang inside `esp_hal::init`, before the watchdog runs: unplug PoE (and USB) once.
+- Anyone on the link can update a board, read its memory and restart it.
+
+### Crash reports
+
+A panic saves its message, registers, 8 KB of stack and the last 4 KB of log in LP RAM; a watchdog
+restart leaves the log only. They survive a restart, not a power cut. `espion-bringup` prints them as
+source lines, after a rollback or with `crash`; it keeps the ELF file of every image it sent for that.
+
+Test images that fail on purpose: build with `CAM_P4_FAULT=panic`, `hang`, `mute` or `late-panic`
+(`src/fault.rs`).
+
+### Rules for the code
+
+- Logging must not wake a task: esp-rtos logs from inside its scheduler (`src/logs.rs`).
+- The executor may not be blocked for 5 s.
+- The management service has to stay in every build. An image without it is never confirmed.
+
+## Ethernet checks
 
 From the host, on the interface the board's Ethernet is on (`host/espion-bringup`):
 
@@ -42,7 +104,8 @@ The board's link-local address comes from its MAC (`chip.mac` in the log).
 - `CHECK <id> PASS|FAIL|SKIP|INFO <details> [covers <first-board checks>]`: one per check. INFO
   records a value without a verdict, or asks the person at the board to confirm something.
 - `EVENT <id> <details>`: `pwr.src` (power source change), `imu.active` (tap or bump),
-  `eth.link` (link up or down), `eth.echo` (end of an echo burst, with its rate), `cam`.
+  `eth.link` (link up or down), `eth.echo` (end of an echo burst, with its rate), `cam`,
+  `chip.crash` (the previous run ended in a crash).
 - `SUMMARY`: every check's verdict and the totals, `BOARD OK` or `BOARD FAILED`.
 - `STATUS t=… pwr=USB|PoE ledk=…mV g=(x,y,z)mg link=… mdix=… pol=… rx= tx= err= echo= drop=
   rate= pps= last=…ppb failed=…`: every 5 s.
@@ -59,6 +122,7 @@ come after, and the summary is then printed again.
 
 | ID | Covers | What it does |
 |---|---|---|
+| `ota.layout` | – | Bootloader and partition table are the ones updates need, and the slot found running holds this very image |
 | `chip.rev` | MCU | Chip revision (v3.0 or later for PIE) and CPU clock |
 | `chip.reset` | MCU 4, 5 | Reset reason (INFO) |
 | `chip.mac` | – | MAC and IPv6 link-local address (INFO) |
@@ -89,8 +153,8 @@ come after, and the summary is then printed again.
 | `cam.strobe` | board 13, camera 4, LED 5 | STROBE during the free-running pass: one pulse per frame, width (timed by hardware) not under the exposure and at most 50 µs over it, period |
 | `cam.off` | camera 3 | XVS low, sensor in standby, SCCB low, `CAM_EN` off (high) |
 
-The Ethernet side stays up after the sequence: ICMPv6 echo, and UDP echo (RFC 862) on port 7
-for `espion-bringup`.
+The Ethernet side stays up after the sequence: ICMPv6 echo, UDP echo (RFC 862) on port 7 and the
+management service on port 5011, both for `espion-bringup`.
 
 ## D1
 
@@ -102,6 +166,7 @@ for `espion-bringup`.
 | dim amber | every check passed, on USB only |
 | dim red | a check failed |
 | a blue blink once a second | Ethernet link up |
+| white and blue, fast, for 10 s | `espion-bringup identify` |
 
 ## Boost test
 
@@ -351,6 +416,13 @@ MAC e8:f6:0a:eb:78:62, in the enclosure, on PoE and USB. Every check of that day
 ## Layout
 
 - `src/main.rs`: the sequence, the summary and the status line.
+- `src/update.rs`: the slot that runs, the trial, writing the other slot; `src/watchdog.rs`: the RTC
+  watchdog and the trial's end; `src/net/mgmt.rs`: the management service; `src/peek.rs`: what it may
+  read.
+- `src/logs.rs`, `src/ring.rs`: the log's ring and its way to USB; host tests of the ring:
+  `rustc --edition 2024 -O --test src/ring.rs -o /tmp/ring-test && /tmp/ring-test`.
+- `src/panic.rs`, `src/keep.rs`: the crash report and what LP RAM keeps; `src/fault.rs`: test images.
+- `tools/run.sh`: the cargo runner; `tools/flash-usb.sh`: the first flash.
 - `src/board.rs`: the GPIO map and the safe state.
 - `src/report.rs`: `check!`, `event!`, the summary.
 - `src/chip.rs`, `src/power.rs`, `src/adc.rs`, `src/phy.rs`, `src/imu.rs`,

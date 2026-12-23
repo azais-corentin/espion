@@ -13,6 +13,8 @@ esp32p4-csi   = { path = "../esp32p4-csi" }
 msa3s02       = { path = "../msa3s02" }
 ov9281        = { path = "../ov9281" }
 espion-proto  = { path = "../../crates/espion-proto" }
+# Updates: slot choice, writing and checking an image, the crash report (src/update.rs, src/keep.rs).
+espion-ota    = { path = "../espion-ota" }
 # The EMAC's IEEE 1588 clock, free-running for the PPS loop-back (src/pps.rs).
 esp32p4-emac-ptp = { path = "../esp32p4-emac-ptp" }
 # ETM: the PPS capture by TG1 timer 0 (src/pps.rs).
@@ -21,14 +23,14 @@ esp32p4-etm = { path = "../esp32p4-etm" }
 esp-hal = { version = "~1.2.2", features = ["esp32p4", "log-04", "unstable"] }
 esp-rtos = { version = "0.4.0", features = ["embassy", "esp32p4", "log-04"] }
 esp-bootloader-esp-idf = { version = "0.6.0", features = ["esp32p4", "log-04"] }
-esp-backtrace = { version = "0.20.0", features = ["esp32p4", "panic-handler", "println"] }
-# Logs go to USB Serial/JTAG (GPIO24/25), the board's only console: UART0 is not brought out.
+# The flash, for updates. The version esp-bootloader-esp-idf 0.6.0 uses.
+esp-storage = { version = "0.10.0", features = ["esp32p4"] }
+# The panic handler's output on USB Serial/JTAG (GPIO24/25), the board's only console: UART0 is not
+# brought out. The log has its own way there (src/logs.rs).
 esp-println = { version = "0.18.0", default-features = false, features = [
-  "colors",
   "critical-section",
   "esp32p4",
   "jtag-serial",
-  "log-04",
 ] }
 # Register access for what esp-hal lacks (the ADC reference pad's pulls; later the ETM PPS
 # capture and the EMAC PTP clock). Same major as esp-hal 1.2.2 uses, so peripheral types match.
@@ -53,7 +55,12 @@ embassy-net = { version = "0.9.1", features = [
 embassy-net-driver = "0.2.0"
 embassy-time     = { version = "0.5.1", features = ["log"] }
 log              = "0.4.34"
+# SHA-256 of the bootloader (src/update.rs); the version espion-ota uses.
+sha2             = { version = "0.11", default-features = false }
 static_cell      = "2.1.1"
+
+[build-dependencies]
+sha2 = { version = "0.11", default-features = false }
 
 [features]
 # The boost converter under host control over UDP (src/boost.rs), for its first-board checks

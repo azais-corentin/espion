@@ -1,7 +1,8 @@
 //! espion-cam firmware. It boots into **bring-up mode**, the safe default mode: every pin in
 //! its safe state, an automatic self-test of the board, every result logged over USB
 //! Serial/JTAG and shown on D1, then a status line every [`STATUS_PERIOD`]. Tracking mode
-//! will be entered from here later.
+//! will be entered from here later. An image that arrived over Ethernet runs on trial until the
+//! host confirms it ([`update`], [`watchdog`]).
 //!
 //! Log lines: `CHECK <id> PASS|FAIL|SKIP|INFO …`, `EVENT …`, `SUMMARY …` and `STATUS …`
 //! ([`report`]); `README.md` lists every check with the first-board checks it covers.
@@ -18,10 +19,10 @@
 use embassy_executor::Spawner;
 use embassy_futures::join::join4;
 use embassy_time::{Duration, Instant, Timer};
-use esp_backtrace as _;
 use esp_hal::clock::CpuClock;
 use esp_hal::gpio::Io;
 use esp_hal::rmt::Rmt;
+use esp_hal::rtc_cntl::Rtc;
 use esp_hal::time::Rate;
 use esp_hal::timer::timg::TimerGroup;
 use esp32p4_etm::Etm;
@@ -35,17 +36,25 @@ mod boost;
 mod camera;
 mod chip;
 mod cpu;
+mod fault;
 #[cfg(feature = "led-test")]
 mod headroom;
 mod imu;
+mod keep;
 #[cfg(feature = "led-test")]
 mod led;
+mod logs;
 mod net;
+mod panic;
+mod peek;
 mod phy;
 mod power;
 mod pps;
 mod report;
+mod ring;
 mod status_led;
+mod update;
+mod watchdog;
 
 /// How often the status line is logged.
 const STATUS_PERIOD: Duration = Duration::from_secs(5);
@@ -55,7 +64,6 @@ const STATUS_PERIOD: Duration = Duration::from_secs(5);
 )]
 #[esp_rtos::main]
 async fn main(spawner: Spawner) -> ! {
-    esp_println::logger::init_logger_from_env();
     let mut p = esp_hal::init(esp_hal::Config::default().with_cpu_clock(CpuClock::max()));
     let mut safe = board::hold_safe(board::SafePins {
         led_en: p.GPIO11,
@@ -66,15 +74,29 @@ async fn main(spawner: Spawner) -> ! {
         sccb_scl: p.GPIO9,
         xvs: p.GPIO7,
     });
+    let mut rwdt = Rtc::new(p.RTC_TIMER).rwdt;
+    watchdog::start(&mut rwdt);
+    let kept = keep::boot(esp_hal::system::reset_reason(), &update::build());
+    logs::init();
 
     let timg0 = TimerGroup::new(p.TIMG0);
     esp_rtos::start(timg0.timer0, p.FROM_CPU_INTR0);
+    watchdog::feed(spawner, rwdt);
+    logs::start_usb(spawner);
 
     log::info!(
         "espion-cam bring-up, cam-p4 {} ({})",
         env!("CARGO_PKG_VERSION"),
         env!("CAM_P4_GIT"),
     );
+    if kept.crashed {
+        event!(
+            "chip.crash",
+            "the previous run ended in a crash; its report is kept for the host"
+        );
+    }
+    let updater = update::Updater::boot(p.FLASH, &kept);
+    fault::at_boot();
     chip::report();
 
     let mut io = Io::new(p.IO_MUX);
@@ -117,6 +139,12 @@ async fn main(spawner: Spawner) -> ! {
         },
     )
     .await;
+    // Before the checks: an image whose checks hang can still be replaced.
+    if let Some(emac) = emac.as_ref()
+        && !fault::is_mute()
+    {
+        net::mgmt::start(spawner, emac.stack(), updater, chip::reset_text());
+    }
     #[cfg(feature = "led-test")]
     let (psram, led_psram) = match psram {
         Some(p) if p.len() >= camera::PSRAM_LEN + led::PSRAM_LEN => {
@@ -163,6 +191,7 @@ async fn main(spawner: Spawner) -> ! {
 
     power::check_stable();
     report::finish();
+    fault::start(spawner);
 
     #[cfg(feature = "led-test")]
     if let Some(psram) = led_psram {

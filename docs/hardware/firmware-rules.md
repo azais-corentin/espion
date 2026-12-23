@@ -372,6 +372,14 @@ there can latch fibre mode, so GPIO28 keeps its internal pulls off (FW-11). Deta
   - The LED is off after power-up (p.2) and each channel sinks a fixed 5 mA (p.4); colour
     and brightness are set by the PWM values only.
 
+### Flash
+
+- **FW-23** No flash erase or write while the LEDs or the boost may be on. Each one masks interrupts,
+  for up to 40 ms per sector, and the PoE-loss power-down (FW-7) is an interrupt. `LED_EN` low, then
+  `BST_EN` low before the first one, and both stay off until the next restart. A single write with
+  both already off (confirming an update) needs no lock-out, as long as nothing can turn them on
+  during it.
+
 ## GPIO changes in this revision
 
 Moved against the schematic this revision started from, all to make routing possible on the

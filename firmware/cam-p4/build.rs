@@ -1,6 +1,7 @@
 fn main() {
     linker_be_nice();
     git_describe();
+    bootloader();
     // dram_dma.x: the section that keeps the Ethernet DMA storage inside esp-hal's DRAM range.
     println!(
         "cargo:rustc-link-search={}",
@@ -26,6 +27,24 @@ fn git_describe() {
     println!("cargo:rustc-env=CAM_P4_GIT={describe}");
     println!("cargo:rerun-if-changed=../../.git/HEAD");
     println!("cargo:rerun-if-changed=../../.git/index");
+}
+
+/// `$OUT_DIR/bootloader.rs`: length and SHA-256 of the bootloader updates need, without what
+/// espflash changes in it (`src/update.rs`, `Updater::bootloader_matches`).
+fn bootloader() {
+    use sha2::Digest;
+    const PATH: &str = "../bootloader/bootloader.bin";
+    println!("cargo:rerun-if-changed={PATH}");
+    let mut bytes = std::fs::read(PATH).expect(PATH);
+    bytes[2..4].fill(0);
+    let len = bytes.len() - 32;
+    let hash = sha2::Sha256::digest(&bytes[..len]);
+    let out = std::path::Path::new(&std::env::var("OUT_DIR").unwrap()).join("bootloader.rs");
+    let text = format!(
+        "const BOOTLOADER_LEN: u32 = {len};\nconst BOOTLOADER_SHA256: [u8; 32] = {:?};\n",
+        &hash[..]
+    );
+    std::fs::write(out, text).unwrap();
 }
 
 fn linker_be_nice() {

@@ -218,7 +218,7 @@ impl Boost {
         };
         if ticks >= PERIOD && !route(Pad::High) {
             self.out = Some(Out::Off { channel, since });
-            return Err("locked off: PoE was lost");
+            return Err("locked off until reset: PoE was lost, or a firmware update ran");
         }
         match channel
             .transmit_continuously(&[code(ticks), PulseCode::end_marker()], LoopMode::Infinite)
@@ -478,7 +478,10 @@ async fn service(stack: Stack<'static>, mut boost: Boost) -> ! {
         }
         if boost.is_on() && power::boost_locked() {
             boost.off();
-            event!("boost", "off: PoE lost (FW-7), locked off until reset");
+            event!(
+                "boost",
+                "off: PoE lost (FW-7) or a firmware update, locked off until reset"
+            );
         }
         if boost.is_on() && last_cmd.elapsed() >= WATCHDOG {
             boost.off();
@@ -543,7 +546,9 @@ async fn run(boost: &mut Boost, cmd: &str) -> Result<(), &'static str> {
             }
             Ok(())
         }
-        _ if power::boost_locked() => Err("locked off: PoE was lost"),
+        _ if power::boost_locked() => {
+            Err("locked off until reset: PoE was lost, or a firmware update ran")
+        }
         (Some("duty"), Some(t)) => {
             let ticks = t.parse::<u16>().map_err(|_| "duty: not a number")?;
             let was_on = boost.is_on();
@@ -607,7 +612,7 @@ async fn power_up(boost: &mut Boost) -> Result<(), &'static str> {
     boost.hold(boost.duty);
     loop {
         if power::boost_locked() {
-            return Err("locked off: PoE was lost");
+            return Err("locked off until reset: PoE was lost, or a firmware update ran");
         }
         if boost.duty >= headroom::DUTY_MIN && k.read_one().led_k_mv >= headroom::START_MV {
             return Ok(());

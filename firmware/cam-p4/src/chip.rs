@@ -36,6 +36,21 @@ pub fn mac() -> [u8; 6] {
     mac
 }
 
+/// Why the chip last restarted, for people. A reset over USB leaves no reason esp-hal knows.
+pub fn reset_text() -> &'static str {
+    use esp_hal::rtc_cntl::SocResetReason as R;
+    match esp_hal::system::reset_reason() {
+        None => "unknown (USB)",
+        Some(R::ChipPowerOn) => "power-on or RESET",
+        Some(R::CoreSw | R::Cpu0Sw) => "software",
+        Some(R::SysBrownOut) => "brown-out",
+        Some(R::CoreUsbUart | R::CoreUsbJtag | R::Cpu0JtagCpu) => "USB",
+        Some(R::CoreRtcWdt | R::SysRtcWdt | R::Cpu0RtcWdt) => "watchdog",
+        Some(R::CoreMwdt0 | R::CoreMwdt1 | R::Cpu0Mwdt0 | R::Cpu0Mwdt1) => "timer watchdog",
+        Some(_) => "other",
+    }
+}
+
 /// Logs the chip checks: revision, reset reason, MAC and link-local address, FW-2 eFuses.
 #[allow(
     clippy::large_stack_frames,

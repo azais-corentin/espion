@@ -12,7 +12,7 @@
 //! sequence runs, then green = every check passed, red = a check failed, amber = running on
 //! USB only and nothing failed; a blue blink once a second while the Ethernet link is up.
 
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use embassy_time::{Duration, Instant, Timer};
 use esp_hal::Blocking;
@@ -38,6 +38,17 @@ const STATUS_LEVEL: u8 = 16;
 
 /// Whether the Ethernet link is up (set by the network task).
 pub static LINK_UP: AtomicBool = AtomicBool::new(false);
+
+/// How long [`identify`] flashes D1.
+const IDENTIFY: Duration = Duration::from_secs(10);
+/// Until when D1 flashes, ms since boot.
+static IDENTIFY_UNTIL: AtomicU32 = AtomicU32::new(0);
+
+/// Flashes D1 white and blue at full level for [`IDENTIFY`], so that the board can be told apart.
+pub fn identify() {
+    let until = (Instant::now() + IDENTIFY).as_millis() as u32;
+    IDENTIFY_UNTIL.store(until, Ordering::Relaxed);
+}
 
 /// One of D1's three channels.
 #[derive(Clone, Copy)]
@@ -207,7 +218,12 @@ async fn run(mut led: StatusLed) -> ! {
             GREEN
         };
         let blink = LINK_UP.load(Ordering::Relaxed) && Instant::now().as_millis() % 1000 < 100;
-        let rgb = if blink { BLUE } else { base }.scaled(STATUS_LEVEL);
+        let now = Instant::now().as_millis() as u32;
+        let rgb = if now < IDENTIFY_UNTIL.load(Ordering::Relaxed) {
+            if now % 300 < 150 { WHITE } else { BLUE }
+        } else {
+            if blink { BLUE } else { base }.scaled(STATUS_LEVEL)
+        };
         if led.show(rgb).await.is_err() {
             led.shown = None;
         }

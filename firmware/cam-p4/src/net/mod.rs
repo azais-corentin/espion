@@ -20,6 +20,7 @@
 mod echo;
 mod eth;
 mod ip101;
+pub mod mgmt;
 
 use core::fmt;
 use core::mem::MaybeUninit;
@@ -45,8 +46,9 @@ use ip101::{LINK_POLL, Report, report as phy_report};
 
 /// Prefix length of the link-local address.
 const PREFIX_LEN: u8 = 64;
-/// Socket slots of the stack: the echo service's, and the boost test's commands.
-const SOCKETS: usize = if cfg!(feature = "boost-test") { 2 } else { 1 };
+/// Socket slots of the stack: the echo service's, the management service's, and the boost
+/// test's commands.
+const SOCKETS: usize = if cfg!(feature = "boost-test") { 3 } else { 2 };
 /// How long after the EMAC's start the link may take (`eth.link`).
 const LINK_TIMEOUT: Duration = Duration::from_secs(10);
 /// GPIO50 reads taken before the EMAC starts: a running 50 MHz REF_CLK reads both levels.
@@ -74,7 +76,6 @@ pub struct EmacUp {
 
 impl EmacUp {
     /// The network stack (link-local IPv6).
-    #[cfg_attr(not(feature = "boost-test"), allow(dead_code))]
     pub fn stack(&self) -> Stack<'static> {
         self.stack
     }

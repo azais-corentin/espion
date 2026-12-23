@@ -82,6 +82,16 @@ pub fn record(id: &'static str, verdict: Verdict) {
     });
 }
 
+/// Every check so far, in order.
+pub fn each(mut f: impl FnMut(&'static str, Verdict)) {
+    critical_section::with(|cs| {
+        let t = TABLE.borrow_ref(cs);
+        for e in t.entries[..t.len].iter().flatten() {
+            f(e.id, e.verdict);
+        }
+    });
+}
+
 /// Whether any check failed so far.
 pub fn any_failed() -> bool {
     FAILED.load(Ordering::Relaxed)

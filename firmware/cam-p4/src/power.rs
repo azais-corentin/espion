@@ -34,13 +34,15 @@ pub struct LedPower {
 /// GPIO matrix output signal 256: the pad follows the GPIO's own output register
 /// (esp-metadata-generated 0.5.3, esp32p4 `OutputSignal::GPIO`).
 pub(crate) const SIGNAL_GPIO: u16 = 256;
+/// `LED_EN`'s GPIO.
+const LED_EN_GPIO: usize = 11;
 /// `BST_EN`'s GPIO.
 pub(crate) const BST_EN_GPIO: usize = 53;
 
-/// Set by the power-down: the boost stays off until reset.
+/// Set by the power-down and by [`force_off`]: the boost stays off until reset.
 static BOOST_LOCKOUT: AtomicBool = AtomicBool::new(false);
 
-/// Whether a power-down has run since reset ([`crate::boost`] then keeps `BST_EN` low).
+/// Whether a power-down or an update has run since reset ([`crate::boost`] then keeps `BST_EN` low).
 #[cfg_attr(not(feature = "boost-test"), allow(dead_code))]
 pub fn boost_locked() -> bool {
     BOOST_LOCKOUT.load(Ordering::Relaxed)
@@ -67,6 +69,34 @@ impl LedPower {
             .write(|w| unsafe { w.out_sel().bits(SIGNAL_GPIO) });
         BOOST_LOCKOUT.store(true, Ordering::Relaxed);
     }
+}
+
+/// `LED_EN` low, then `BST_EN` low, and the boost locked off until reset, as on PoE loss: before a
+/// flash write (FW-23), a restart, and in a panic. Register writes alone, so it works whoever
+/// holds the pins.
+pub fn force_off() {
+    // SAFETY: the write-1-to-clear registers change no other pin; `BST_EN`'s routing goes back to
+    // the GPIO as in [`LedPower::power_down`].
+    let gpio = unsafe { esp32p4::GPIO::steal() };
+    critical_section::with(|_| {
+        BOOST_LOCKOUT.store(true, Ordering::Relaxed);
+        gpio.out_w1tc()
+            .write(|w| unsafe { w.bits(1 << LED_EN_GPIO) });
+        gpio.out1_w1tc()
+            .write(|w| unsafe { w.bits(1 << (BST_EN_GPIO - 32)) });
+        gpio.func_out_sel_cfg(BST_EN_GPIO)
+            .write(|w| unsafe { w.out_sel().bits(SIGNAL_GPIO) });
+    });
+}
+
+/// Whether `LED_EN` and `BST_EN` are both low and nothing but the GPIO drives `BST_EN`: a flash
+/// write then needs no [`force_off`].
+pub fn is_off() -> bool {
+    // SAFETY: reads only.
+    let gpio = unsafe { esp32p4::GPIO::steal() };
+    gpio.out().read().bits() & (1 << LED_EN_GPIO) == 0
+        && gpio.out1().read().bits() & (1 << (BST_EN_GPIO - 32)) == 0
+        && gpio.func_out_sel_cfg(BST_EN_GPIO).read().out_sel().bits() == SIGNAL_GPIO
 }
 
 /// Drives `LED_EN` for [`crate::led`]. High only on PoE and with no power-down since reset
