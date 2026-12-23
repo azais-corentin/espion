@@ -6,6 +6,7 @@
 //! - `hang`: stops at boot with interrupts masked.
 //! - `mute`: runs without the management service, so it can't be confirmed.
 //! - `late-panic`: panics 5 s after each boot, once confirmed.
+//! - `wrong-table`: takes the board's partition table for another one than it needs.
 
 /// The fault built in.
 const FAULT: Option<&str> = option_env!("CAM_P4_FAULT");
@@ -32,6 +33,11 @@ pub fn at_boot() {
 /// Whether the management service stays off.
 pub fn is_mute() -> bool {
     is("mute")
+}
+
+/// Whether the partition table counts as another one.
+pub fn wrong_table() -> bool {
+    is("wrong-table")
 }
 
 /// The faults after the boot sequence.

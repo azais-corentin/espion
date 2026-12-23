@@ -147,6 +147,11 @@ fn route(pad: Pad) -> bool {
 /// The duty the status line shows (0 = off).
 static DUTY: AtomicU16 = AtomicU16::new(0);
 
+/// Whether the boost is off, its RMT channel stopped. Changes only within one poll of the service.
+pub fn is_off() -> bool {
+    DUTY.load(Ordering::Relaxed) == 0
+}
+
 /// The boost's state for the status line.
 pub fn status() -> Status {
     Status(DUTY.load(Ordering::Relaxed))

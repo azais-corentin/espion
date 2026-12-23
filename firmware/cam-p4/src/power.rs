@@ -89,14 +89,16 @@ pub fn force_off() {
     });
 }
 
-/// Whether `LED_EN` and `BST_EN` are both low and nothing but the GPIO drives `BST_EN`: a flash
-/// write then needs no [`force_off`].
+/// Whether `LED_EN` and `BST_EN` are both off: a flash write then needs no [`force_off`]. The
+/// `boost-test` build leaves `BST_EN` routed to its RMT channel, which idles low.
 pub fn is_off() -> bool {
     // SAFETY: reads only.
     let gpio = unsafe { esp32p4::GPIO::steal() };
-    gpio.out().read().bits() & (1 << LED_EN_GPIO) == 0
+    let idle = gpio.func_out_sel_cfg(BST_EN_GPIO).read().out_sel().bits() == SIGNAL_GPIO;
+    #[cfg(feature = "boost-test")]
+    let idle = idle || crate::boost::is_off();
+    idle && gpio.out().read().bits() & (1 << LED_EN_GPIO) == 0
         && gpio.out1().read().bits() & (1 << (BST_EN_GPIO - 32)) == 0
-        && gpio.func_out_sel_cfg(BST_EN_GPIO).read().out_sel().bits() == SIGNAL_GPIO
 }
 
 /// Drives `LED_EN` for [`crate::led`]. High only on PoE and with no power-down since reset

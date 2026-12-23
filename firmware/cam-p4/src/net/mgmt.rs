@@ -12,6 +12,7 @@ use core::task::Poll;
 
 use embassy_executor::Spawner;
 use embassy_futures::select::{Either, select};
+use embassy_futures::yield_now;
 use embassy_net::udp::{PacketMetadata, UdpMetadata, UdpSocket};
 use embassy_net::{IpEndpoint, Stack};
 use embassy_time::{Duration, Instant, Timer, with_timeout};
@@ -31,6 +32,9 @@ const DATAGRAMS: usize = 8;
 const SUBSCRIBERS: usize = 2;
 /// A boot sequence that takes longer hangs somewhere: updates are taken all the same.
 const BOOT_MAX: Duration = Duration::from_secs(10);
+/// A datagram that has not left after this long waits for a host that can't be reached. A wired
+/// one answers a neighbour solicitation in under 1 ms.
+const STUCK: Duration = Duration::from_millis(30);
 
 static RX_META: ConstStaticCell<[PacketMetadata; DATAGRAMS]> =
     ConstStaticCell::new([PacketMetadata::EMPTY; DATAGRAMS]);
@@ -86,55 +90,33 @@ enum After {
     reason = "once at boot, on the main task; the lint adds up locals that are never live together"
 )]
 pub fn start(spawner: Spawner, stack: Stack<'static>, updater: Updater, reset: &'static str) {
-    let mut socket = UdpSocket::new(
-        stack,
-        RX_META.take(),
-        RX_BUF.take(),
-        TX_META.take(),
-        TX_BUF.take(),
-    );
-    if let Err(e) = socket.bind(PORT) {
-        log::error!("mgmt: bind to port {PORT} failed: {e:?}");
-        return;
-    }
     let service = Service {
         updater,
         boot: esp_hal::rng::Rng::new().random(),
         reset,
         subscribers: [None; SUBSCRIBERS],
     };
-    spawner.spawn(task(socket, service).unwrap());
+    spawner.spawn(task(stack, service).unwrap());
 }
 
 #[embassy_executor::task]
-async fn task(mut socket: UdpSocket<'static>, mut service: Service) -> ! {
+async fn task(stack: Stack<'static>, mut service: Service) -> ! {
     let b = BUFFERS.take();
+    let (rx_meta, rx_buf) = (RX_META.take(), RX_BUF.take());
+    let (tx_meta, tx_buf) = (TX_META.take(), TX_BUF.take());
     loop {
-        service.send_logs(&socket, b);
-        let next = async {
-            // New lines, or those that found no room.
-            if service.subscribers.iter().any(Option::is_some) {
-                Timer::after(logs::LOOK).await;
-            } else {
-                core::future::pending().await
-            }
-        };
-        let Either::First(Ok((len, from))) = select(socket.recv_from(&mut b.request), next).await
-        else {
-            continue;
-        };
-        let (reply, after) = service.answer(len, &from, b);
-        if let Some(len) = reply {
-            send(&socket, &b.datagram[..len], from.endpoint);
-        }
-        if after == After::Restart {
-            // The reply, and the last lines, on their way first.
-            service.send_logs(&socket, b);
-            let _ = with_timeout(Duration::from_millis(100), socket.flush()).await;
-            Timer::after_millis(50).await;
-            power::force_off();
-            esp_hal::system::software_reset();
-        }
+        // A new socket also forgets which address the old one waited for; closing it would not.
+        let mut socket = UdpSocket::new(
+            stack,
+            &mut rx_meta[..],
+            &mut rx_buf[..],
+            &mut tx_meta[..],
+            &mut tx_buf[..],
+        );
+        socket
+            .bind(PORT)
+            .expect("a new socket, a port that is not 0");
+        service.serve(&mut socket, b).await;
     }
 }
 
@@ -150,6 +132,11 @@ fn send(socket: &UdpSocket<'_>, datagram: &[u8], to: IpEndpoint) -> bool {
     sent
 }
 
+/// Whether everything given to `socket` has left it.
+fn is_sent(socket: &mut UdpSocket<'_>) -> bool {
+    embassy_futures::poll_once(socket.flush()).is_ready()
+}
+
 /// The boot sequence is over (or hangs) and the link is up.
 fn ready() -> bool {
     booted() && status_led::LINK_UP.load(Ordering::Relaxed)
@@ -160,6 +147,52 @@ fn booted() -> bool {
 }
 
 impl Service {
+    /// Answers requests and sends the log, until a datagram is stuck in the socket: a host that
+    /// does not answer neighbour solicitations (gone, or asleep on Wi-Fi) keeps back all behind
+    /// it. What is dropped with the socket the hosts ask for again.
+    async fn serve(&mut self, socket: &mut UdpSocket<'_>, b: &mut Buffers) {
+        let mut waiting: Option<Instant> = None;
+        loop {
+            self.send_logs(socket, b);
+            if !is_sent(socket) {
+                // The network task's turn: a flash write may have kept it from sending.
+                yield_now().await;
+            }
+            if is_sent(socket) {
+                waiting = None;
+            } else if waiting.get_or_insert_with(Instant::now).elapsed() > STUCK {
+                return;
+            }
+            let next = async {
+                if waiting.is_some() {
+                    Timer::after(STUCK).await;
+                } else if self.subscribers.iter().any(Option::is_some) {
+                    // New lines, or those that found no room.
+                    Timer::after(logs::LOOK).await;
+                } else {
+                    core::future::pending().await
+                }
+            };
+            let Either::First(Ok((len, from))) =
+                select(socket.recv_from(&mut b.request), next).await
+            else {
+                continue;
+            };
+            let (reply, after) = self.answer(len, &from, b);
+            if let Some(len) = reply {
+                send(socket, &b.datagram[..len], from.endpoint);
+            }
+            if after == After::Restart {
+                // The reply, and the last lines, on their way first.
+                self.send_logs(socket, b);
+                let _ = with_timeout(Duration::from_millis(100), socket.flush()).await;
+                Timer::after_millis(50).await;
+                power::force_off();
+                esp_hal::system::software_reset();
+            }
+        }
+    }
+
     /// Answers the request in `b.request[..len]` into `b.datagram`: the reply's length.
     #[allow(
         clippy::large_stack_frames,
@@ -210,16 +243,16 @@ impl Service {
                     return Err(Refusal::NotReady);
                 }
                 Reply::Progress {
-                    next: self.updater.begin(from.addr, size, &sha256)?,
+                    next: self.updater.begin(from, size, &sha256)?,
                 }
             }
-            Op::Data { offset, bytes } => match self.updater.data(from.addr, offset, bytes)? {
+            Op::Data { offset, bytes } => match self.updater.data(from, offset, bytes)? {
                 Some(next) => Reply::Progress { next },
                 None => return Ok(None),
             },
             Op::Finish { boot } => {
                 self.same_boot(boot)?;
-                self.updater.finish(from.addr)?;
+                self.updater.finish(from)?;
                 after = After::Restart;
                 Reply::Accepted
             }

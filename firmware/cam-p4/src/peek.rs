@@ -17,21 +17,33 @@ const ALLOWED: [Range<u32>; 5] = [
     0x4000_0000..0x4001_0000,
 ];
 
-/// Registers that change when read: FIFOs and counters cleared by a read.
-const DENIED: [Range<u32>; 9] = [
+/// What changes when read: FIFOs, counters and status bits cleared by a read. Whole blocks where
+/// such registers are spread over them.
+const DENIED: [Range<u32>; 16] = [
     // USB Serial/JTAG's FIFO.
     0x500D_2000..0x500D_2004,
-    // The UARTs' FIFOs.
+    // The UARTs' FIFOs, the LP UART's too.
     0x500C_A000..0x500C_A004,
     0x500C_B000..0x500C_B004,
     0x500C_C000..0x500C_C004,
     0x500C_D000..0x500C_D004,
     0x500C_E000..0x500C_E004,
-    // The I2C controllers' FIFOs.
+    0x5012_1000..0x5012_1004,
+    // The I2C controllers' FIFOs, the LP one's too.
     0x500C_401C..0x500C_4020,
     0x500C_501C..0x500C_5020,
-    // The EMAC's missed-frame counters.
+    0x5012_201C..0x5012_2020,
+    // The SD host's FIFO.
+    0x5008_3200..0x5008_4000,
+    // The EMAC's MAC block (interrupt, timestamp and power status), and its missed-frame counters.
+    0x5009_8000..0x5009_9000,
     0x5009_9020..0x5009_9024,
+    // The MIPI CSI and DSI hosts (error status).
+    0x5009_F000..0x500A_1000,
+    // TWAI (interrupt status).
+    0x500D_7000..0x500D_A000,
+    // I3C (FIFOs).
+    0x500D_A000..0x500D_C000,
 ];
 
 /// Copies `words` words from `address` into `out`, little-endian; the bytes copied.

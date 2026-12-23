@@ -56,7 +56,7 @@ but don't make it go back (user decision 2026-12-23).
 | Panic or CPU exception | The report is saved, then a restart |
 | Hang, interrupts left masked | The RTC watchdog, after 5 s |
 | No network, no management service, the host gone | A restart 60 s after boot |
-| It doesn't accept the board's bootloader or partition table | The host gives it up |
+| It doesn't accept the board's bootloader or partition table | The host gives it up, or no host confirms it: a restart 60 s after boot |
 | RESET, power lost | The next start |
 | Damaged image | The bootloader skips it |
 
@@ -64,6 +64,9 @@ A confirmed image that crashes five times in a row, each time within 60 s of its
 previous one too. An image on trial refuses updates: the other slot is then the only good one.
 
 The LEDs and the boost go off when an update begins and stay off until the restart (FW-23).
+
+One host at a time updates a board. A second one, on the same computer too, waits until the first is
+done or has sent nothing for 10 s.
 
 ### What it doesn't cover
 
@@ -77,8 +80,8 @@ A panic saves its message, registers, 8 KB of stack and the last 4 KB of log in 
 restart leaves the log only. They survive a restart, not a power cut. `espion-bringup` prints them as
 source lines, after a rollback or with `crash`; it keeps the ELF file of every image it sent for that.
 
-Test images that fail on purpose: build with `CAM_P4_FAULT=panic`, `hang`, `mute` or `late-panic`
-(`src/fault.rs`).
+Test images that fail on purpose: build with `CAM_P4_FAULT=panic`, `hang`, `mute`, `late-panic` or
+`wrong-table` (`src/fault.rs`).
 
 ### Rules for the code
 

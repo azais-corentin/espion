@@ -5,7 +5,7 @@
 //! power-down on PoE loss (FW-7): the LEDs and the boost go off, until the next restart, before
 //! the first one (`docs/hardware/firmware-rules.md`, FW-23).
 
-use embassy_net::IpAddress;
+use embassy_net::IpEndpoint;
 use embassy_time::{Duration, Instant};
 use esp_storage::{FlashStorage, FlashStorageError};
 use espion_ota::otadata::{self, OtaData, State};
@@ -16,7 +16,7 @@ use sha2::{Digest, Sha256};
 use static_cell::ConstStaticCell;
 
 use crate::report::Verdict;
-use crate::{check, keep, power, watchdog};
+use crate::{check, fault, keep, power, watchdog};
 
 include!(concat!(env!("OUT_DIR"), "/bootloader.rs"));
 
@@ -47,7 +47,8 @@ impl Flash for Nor {
 /// An update under way.
 struct Active {
     transfer: Transfer,
-    from: IpAddress,
+    /// Address and port: two updates from one computer are two senders.
+    from: IpEndpoint,
     last: Instant,
 }
 
@@ -102,14 +103,15 @@ impl Updater {
         };
         let slot = layout::slot_at(running_from());
         u.running = slot.unwrap_or(0);
-        let table = layout::table_matches(&mut u.nor).unwrap_or(false);
+        let table = layout::table_matches(&mut u.nor).unwrap_or(false) && !fault::wrong_table();
         let bootloader = u.bootloader_matches().unwrap_or(false);
         // The slot found holds this very image: a wrong guess would overwrite it.
         let own = slot.is_some_and(|s| u.build_in(s) == Some(build()));
         u.updatable = table && bootloader && own;
-        let data = OtaData::read(&mut u.nor).ok();
-        // An image that can't be updated is on trial too: the host gives it up.
-        let trial = table && own && data.is_some_and(|d| d.is_pending(u.running));
+        // On trial whether it can be updated or not: one that can't is given up. An image that does
+        // not find itself was built for another layout: a record that awaits confirmation is its.
+        let trial = OtaData::read(&mut u.nor)
+            .is_ok_and(|d| d.is_pending(u.running) || (!own && d.is_pending(1 - u.running)));
         if trial {
             watchdog::begin_trial();
         }
@@ -184,22 +186,30 @@ impl Updater {
         self.updatable
     }
 
-    /// What the other slot holds.
+    /// What the other slot holds. Selected but not running: the bootloader found it damaged.
     pub fn other(&mut self) -> OtherSlot {
         match OtaData::read(&mut self.nor)
             .ok()
             .and_then(|d| d.state_of(1 - self.running))
         {
             Some(State::Valid | State::Undefined) => OtherSlot::Confirmed,
-            Some(State::Invalid | State::Aborted) => OtherSlot::Dropped,
-            _ => OtherSlot::Empty,
+            Some(_) => OtherSlot::Dropped,
+            None => OtherSlot::Empty,
         }
     }
 
     /// Starts an update, or goes on with it when `from` sends the same image again.
-    pub fn begin(&mut self, from: IpAddress, size: u32, sha256: &[u8; 32]) -> Result<u32, Refusal> {
+    pub fn begin(
+        &mut self,
+        from: IpEndpoint,
+        size: u32,
+        sha256: &[u8; 32],
+    ) -> Result<u32, Refusal> {
         if !self.updatable {
             return Err(Refusal::Layout);
+        }
+        if watchdog::trial_left().is_some() {
+            return Err(Refusal::Unconfirmed);
         }
         if let Some(a) = &mut self.active
             && a.last.elapsed() < TRANSFER_TIMEOUT
@@ -234,7 +244,7 @@ impl Updater {
     /// Takes a chunk; the new end of what is written once its sector is.
     pub fn data(
         &mut self,
-        from: IpAddress,
+        from: IpEndpoint,
         offset: u32,
         bytes: &[u8],
     ) -> Result<Option<u32>, Refusal> {
@@ -256,18 +266,17 @@ impl Updater {
         })
     }
 
-    /// Checks what was written and selects it for the next start.
-    pub fn finish(&mut self, from: IpAddress) -> Result<(), Refusal> {
+    /// Checks what was written and selects it for the next start. An image that is not good has to
+    /// be sent again from the start.
+    pub fn finish(&mut self, from: IpEndpoint) -> Result<(), Refusal> {
         let a = self
             .active
-            .as_ref()
-            .filter(|a| a.from == from)
+            .take_if(|a| a.from == from)
             .ok_or(Refusal::Order)?;
         a.transfer.verify(&mut self.nor, self.sector).map_err(|e| {
             log::error!("ota: the image in flash is not good: {e:?}");
             refusal(e)
         })?;
-        self.active = None;
         otadata::select_new(&mut self.nor, self.running).map_err(ota_refusal)?;
         log::info!(
             "ota: slot {} written and checked, restarting into it",
@@ -278,8 +287,11 @@ impl Updater {
 
     /// Confirms the running image. Confirming it again is no error.
     pub fn confirm(&mut self) -> Result<(), Refusal> {
-        if watchdog::trial_left().is_none() {
-            return Ok(());
+        match watchdog::trial_left() {
+            None => return Ok(()),
+            // Too late: the restart is on its way.
+            Some(0) => return Err(Refusal::Stale),
+            Some(_) => {}
         }
         if !self.updatable {
             return Err(Refusal::Layout);
@@ -297,6 +309,9 @@ impl Updater {
 
     /// Gives up the running image, on trial.
     pub fn reject(&mut self) -> Result<(), Refusal> {
+        if watchdog::trial_left().is_none() {
+            return Err(Refusal::Stale);
+        }
         power::force_off();
         otadata::reject(&mut self.nor, self.running).map_err(ota_refusal)?;
         keep::gave_up("given up by the host");
@@ -307,6 +322,12 @@ impl Updater {
     pub fn previous(&mut self) -> Result<(), Refusal> {
         if !self.updatable {
             return Err(Refusal::Layout);
+        }
+        if watchdog::trial_left().is_some() {
+            return Err(Refusal::Unconfirmed);
+        }
+        if self.other() != OtherSlot::Confirmed {
+            return Err(Refusal::NoPrevious);
         }
         power::force_off();
         otadata::select_previous(&mut self.nor, self.running, false).map_err(ota_refusal)
