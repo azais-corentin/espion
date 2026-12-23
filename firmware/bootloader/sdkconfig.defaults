@@ -1,0 +1,8 @@
+# espflash 4.7.0's settings of its `esp32p4-v3` bootloader (espflash/resources/bootloaders/
+# manifest.yaml), then what cam-p4 adds. The L2 cache stays at the default 128 KiB, which
+# firmware/cam-p4/.cargo/esp-config.toml relies on.
+# CONFIG_BOOTLOADER_COMPILE_TIME_DATE is not set
+CONFIG_ESP32P4_REV_MIN_300=y
+
+# cam-p4: an update that is not confirmed before the next reset is dropped for the other slot.
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
