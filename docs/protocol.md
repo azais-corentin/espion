@@ -6,7 +6,8 @@ protocol version and updates this page and its changelog in the same commit.
 > **Status.** The tracking messages (`0x01`..`0x11`) are a draft, not implemented. Settled:
 > header, versioning (exact match), boards identified by their Ethernet MAC, Q11.5 blob
 > coordinates; their other fields may still change. The [camera stream](#camera-stream)
-> (`0x20`..`0x23`) is implemented (version 10).
+> (`0x20`..`0x23`) is implemented (version 10). [Board management](#board-management) is
+> implemented too; it has its own magic and version.
 
 ## Transport (tracking)
 
@@ -556,6 +557,61 @@ The fake camera, which detects whole frames, sends one strip of the frame's heig
   within a sixteenth of the aim, finer than the band, so the step does not jump over the band
   even at exposures of a few lines, where one line is coarser than the band. Exposure and gain
   go to the sensor without restarting the stream.
+
+## Board management
+
+Firmware updates, the live log, status and small commands of a board, over IPv6 link-local
+(`espion_proto::mgmt`). Used by `cam-p4`, in every build, and `host/espion-bringup`.
+
+| Offset | Size | Field | Meaning |
+|---|---|---|---|
+| 0 | 2 | magic | `0x45 0x4D` (`"EM"`) |
+| 2 | 1 | version | Management version, currently `1` |
+| 3 | 1 | kind | `0x01` Request (host → board), `0x02` Response, `0x03` Log (board → host) |
+| 4 | … | body | postcard |
+
+UDP port **5011** on the board. The host talks first, to the board's link-local address or to
+`ff02::1`; at most 1452 bytes per datagram.
+
+**Its version is apart from the stream's** and follows other rules, because a host has to reach a
+board whose firmware is older or newer than itself in order to update it:
+
+- Operations, replies and refusals keep their place in their enum; new ones go last. A board
+  answers one it does not know with `Unsupported`.
+- `Hello` and the update operations (`Hello` to `Reboot`) never change. The rest changes only with
+  the version.
+
+Every request carries a sequence number its response echoes. The host repeats a request until it is
+answered, so each may arrive twice. `Finish` and `Reboot` name the boot they are meant for (a random
+number drawn at each boot), `Confirm` and `Reject` the build: a late repeat is refused as `Stale`.
+
+| Request | Response | |
+|---|---|---|
+| `Hello` | `Hello` | MAC, build (SHA-256 of the ELF file), version, slot, confirmed or the time left, boot number, uptime, ready, updatable, slot size, whether a crash report is saved |
+| `Begin { size, sha256 }` | `Progress { next }` | Starts writing the other slot; the same image again resumes at `next` |
+| `Data { offset, bytes }` | `Progress { next }` | 1024 bytes at a multiple of 1024 (the last chunk may be shorter), in any order inside a 4096-byte sector. Answered once the sector is written |
+| `Finish { boot }` | `Accepted` | Reads the slot back, compares its SHA-256, selects it and restarts |
+| `Confirm { build }` | `Accepted` | Keeps the running image. `NotReady` until its boot sequence is over and the link is up |
+| `Reject { build }` | `Accepted` | Gives up the running, unconfirmed image and restarts |
+| `Reboot { boot, previous }` | `Accepted` | Restarts, `previous`: into the other slot, on trial again |
+| `Status` | `Status` | Reset reason, power source, self-test over, the other slot, crash restarts in a row, test build |
+| `Checks { first }` | `Checks` | The self-test's verdicts from number `first` on |
+| `Logs { from }` | `Accepted`, then Log datagrams | Subscribes from line `from` on, or renews |
+| `Level { target, level }` | `Accepted` | Log level of a module until the next restart |
+| `Identify` | `Accepted` | D1 flashes for 10 s |
+| `Peek { address, words }` | `Peek` | At most 256 words; other addresses than RAM and side-effect-free registers are refused |
+| `Crash { offset }`, `ClearCrash` | `Crash`, `Accepted` | The saved crash report (`espion_ota::crash`), piece by piece |
+
+**Update.** `Begin` turns off the LEDs and the boost until the restart
+([FW-23](hardware/firmware-rules.md)). An update without data for 10 s is dropped; nothing is selected
+before `Finish`, so the running firmware stays. The new image runs on trial: without a `Confirm`
+within 60 s of its start, or after any restart before it, the previous image comes back. Nobody is
+asked for a key: anyone on the link can update a board. The board checks the chip, the project name
+and the SHA-256, against mistakes and not against an attacker.
+
+**Log.** Lines are numbered from 0 at each boot and pushed to at most two subscribers, each dropped
+3 s after its last `Logs`. A gap in the numbers is lost datagrams: the host asks from there again. If
+the lines still don't come, the board no longer has them (it keeps the last 32 KB).
 
 ## Changelog
 

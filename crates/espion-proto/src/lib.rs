@@ -6,6 +6,7 @@
 //!
 //! - [`cam`]: the camera stream (kinds `0x20`..=`0x23`), used by the `poc-p4-stream` firmware
 //!   and the `poc-viewer` host app.
+//! - [`mgmt`]: board management (updates, logs, status), with its own magic and version.
 //! - The tracking messages (kinds `0x01`, `0x02`, `0x10`, `0x11`) are a draft and not
 //!   implemented yet: [`read_header`] reports them as [`Error::Kind`].
 //!
@@ -16,6 +17,7 @@
 use core::fmt;
 
 pub mod cam;
+pub mod mgmt;
 
 /// First two bytes of every datagram: `"ES"`.
 pub const MAGIC: [u8; 2] = *b"ES";
