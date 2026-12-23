@@ -6,16 +6,18 @@
 //! The ADC's own zero and top are checked on GPIO20 (ADC1 channel 4), which the board leaves
 //! unconnected: with only the pad's internal pull-down it sits at 0 V, with the pull-up at
 //! +3V3. That tells an offset of the ADC from a voltage on `LED_K`.
+//!
+//! ADC2 reads one pad once, at boot: `BST_EN` with nothing driving it ([`check_bst_en`]).
 
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::mutex::Mutex;
 use embassy_time::Timer;
 use esp_hal::Blocking;
-use esp_hal::analog::adc::{Adc, AdcCalCurve, AdcChannel, AdcConfig, AdcPin, Attenuation};
-use esp_hal::peripherals::{ADC1, GPIO20, GPIO23};
+use esp_hal::analog::adc::{Adc, AdcCalCurve, AdcConfig, AdcPin, Attenuation};
+use esp_hal::peripherals::{ADC1, ADC2, GPIO20, GPIO23, GPIO53};
 
-use crate::check;
 use crate::report::Verdict;
+use crate::{check, power};
 
 /// R70 (`LED_K` side) of the divider, in ohms (schematic, LED driver sheet).
 const R70_OHM: u32 = 100_000;
@@ -84,7 +86,10 @@ impl LedKSense {
         for (up, stats) in [false, true].into_iter().zip(&mut out) {
             pad.modify(|_, w| w.fun_wpu().bit(up).fun_wpd().bit(!up));
             Timer::after_micros(u64::from(REF_SETTLE_US)).await;
-            *stats = sample(&mut self.adc, &mut self.reference, CHECK_SAMPLES).await;
+            *stats = sample(CHECK_SAMPLES, || {
+                self.adc.read_blocking(&mut self.reference)
+            })
+            .await;
         }
         pad.modify(|_, w| w.fun_wpu().clear_bit().fun_wpd().clear_bit());
         (out[0], out[1])
@@ -119,7 +124,11 @@ impl LedKSense {
     /// The mean of [`SAMPLES`] conversions, each after [`SPACING_US`] of rest: the way the
     /// headroom loop samples (one conversion per pulse), with C48 settled between them.
     pub async fn read(&mut self) -> Reading {
-        Reading::at_pin(sample(&mut self.adc, &mut self.pin, SAMPLES).await.mean)
+        Reading::at_pin(
+            sample(SAMPLES, || self.adc.read_blocking(&mut self.pin))
+                .await
+                .mean,
+        )
     }
 
     /// One conversion, no rest before it: for a capture every few ms, where C48 has settled
@@ -139,7 +148,7 @@ impl LedKSense {
     /// 5 µA flow into the sense node from the P4 side, so near 0 V the pin reads that current
     /// through R76, not `LED_K` / 11. Open until the LED round finds where it comes from.
     pub async fn check_idle(&mut self, zero_mv: u32) -> Reading {
-        let s = sample(&mut self.adc, &mut self.pin, CHECK_SAMPLES).await;
+        let s = sample(CHECK_SAMPLES, || self.adc.read_blocking(&mut self.pin)).await;
         let r = Reading::at_pin(s.mean);
         let off = r.pin_mv.abs_diff(zero_mv);
         check!(
@@ -163,6 +172,47 @@ impl LedKSense {
     }
 }
 
+/// The highest level `BST_EN` may float to: the P4 pad's largest leakage, 50 nA, through U10's
+/// largest pull-down on CTRL, 1600 kΩ, is 80 mV (led.md, BST_EN), plus the ADC's error. CTRL's
+/// VIL is 400 mV.
+const BST_EN_FLOAT_MAX_MV: u32 = 100;
+/// Conversions per level in [`check_bst_en`]. With its settling time they stay under the 6.8 ms
+/// of the boost's soft start, should the line float high.
+const BST_EN_SAMPLES: u32 = 16;
+const BST_EN_SETTLE_US: u64 = 1000;
+
+/// Lets go of `BST_EN` for about 4 ms and reads the level it floats to on ADC2: from reset until
+/// the firmware starts, U10's pull-down alone keeps the boost off, and a leak of a few µA beats it.
+/// Before anything raises `BST_EN`, and `LED_EN` stays low.
+pub async fn check_bst_en(adc2: ADC2<'static>) {
+    let mut config = AdcConfig::new();
+    // SAFETY: GPIO53 is `power::LedPower`'s output. The ADC only reads the pad, and
+    // `power::drive_bst_en` lets go of it and takes it back.
+    let pin = unsafe { GPIO53::steal() };
+    let mut pin = config.enable_pin_with_cal::<_, AdcCalCurve<ADC2>>(pin, Attenuation::_11dB);
+    let mut adc = Adc::new(adc2, config);
+    let driven = sample(BST_EN_SAMPLES, || adc.read_blocking(&mut pin)).await;
+    power::drive_bst_en(false);
+    Timer::after_micros(BST_EN_SETTLE_US).await;
+    let floating = sample(BST_EN_SAMPLES, || adc.read_blocking(&mut pin)).await;
+    power::drive_bst_en(true);
+    let level = floating.mean.saturating_sub(driven.mean);
+    check!(
+        Verdict::of(level <= BST_EN_FLOAT_MAX_MV),
+        "led.bst_en_float",
+        "LED",
+        "BST_EN undriven floats to {level} mV (min {}, max {}; driven low it reads {} mV), at most {BST_EN_FLOAT_MAX_MV} mV{}",
+        floating.min,
+        floating.max,
+        driven.mean,
+        if level <= BST_EN_FLOAT_MAX_MV {
+            ""
+        } else {
+            ": a leak into it can start the boost while the chip is in reset"
+        }
+    );
+}
+
 /// Mean, minimum and maximum of a run of conversions, in mV.
 #[derive(Clone, Copy)]
 struct Stats {
@@ -179,18 +229,14 @@ impl Stats {
     };
 }
 
-/// `n` conversions of `pin`, each after [`SPACING_US`] of rest. The rest is an async timer:
+/// `n` conversions by `read`, each after [`SPACING_US`] of rest. The rest is an async timer:
 /// a blocking wait here would stall the executor, and the network with it, for
 /// `n × SPACING_US`. Each conversion itself is a few µs, blocking.
-async fn sample<PIN: AdcChannel>(
-    adc: &mut Adc<'static, ADC1<'static>, Blocking>,
-    pin: &mut AdcPin<PIN, ADC1<'static>, AdcCalCurve<ADC1<'static>>>,
-    n: u32,
-) -> Stats {
+async fn sample(n: u32, mut read: impl FnMut() -> u16) -> Stats {
     let (mut sum, mut min, mut max) = (0u32, u32::MAX, 0u32);
     for _ in 0..n {
         Timer::after_micros(u64::from(SPACING_US)).await;
-        let mv = u32::from(adc.read_blocking(pin));
+        let mv = u32::from(read());
         sum += mv;
         min = min.min(mv);
         max = max.max(mv);

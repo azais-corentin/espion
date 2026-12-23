@@ -250,6 +250,7 @@ async fn link_task() -> ! {
         if !judged && (r.up || start.elapsed() > LINK_TIMEOUT) {
             judged = true;
             judge_link(&r, start.elapsed());
+            crate::power::check_stable();
             // Again, with the link, for a monitor that opened the port after the boot checks.
             report::summary();
         }

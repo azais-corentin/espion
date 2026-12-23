@@ -135,6 +135,7 @@ async fn main(spawner: Spawner) -> ! {
         let mut led_k = adc::LedKSense::new(p.ADC1, p.GPIO23, p.GPIO20);
         let zero = led_k.check_reference().await;
         led_k.check_idle(zero).await;
+        adc::check_bst_en(p.ADC2).await;
         adc::LED_K.lock().await.replace(led_k);
     };
     let camera = async {
@@ -160,6 +161,7 @@ async fn main(spawner: Spawner) -> ! {
     )
     .await;
 
+    power::check_stable();
     report::finish();
 
     #[cfg(feature = "led-test")]

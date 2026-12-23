@@ -5,7 +5,8 @@ the product keeps: every pin in its safe state, an automatic self-test of the bo
 result logged over USB Serial/JTAG and shown on D1, then a status line every 5 s. Tracking mode
 will start from here later.
 
-Bring-up mode never raises `LED_EN` or `BST_EN`: the LEDs and the boost stay off. There is no
+Bring-up mode never raises `LED_EN` or `BST_EN`: the LEDs and the boost stay off. It lets go of
+`BST_EN` once, for about 4 ms, to check that nothing else raises it (`led.bst_en_float`). There is no
 console input: the sequence runs on its own, and the checks that need a person (D1's colours,
 the gravity axes, a tap, BOOT held, RESET, a power cycle) are confirmed by watching the board
 and the log. The exceptions are two test builds, never product builds: `boost-test`
@@ -63,11 +64,13 @@ come after, and the summary is then printed again.
 | `chip.mac` | – | MAC and IPv6 link-local address (INFO) |
 | `chip.efuse` | MCU | None of FW-2's seven eFuses is burnt |
 | `pwr.src` | board 3, 4 | `PWR_SRC`: PoE or USB (INFO); a falling edge later runs FW-7's power-down and logs `EVENT pwr.src` |
+| `pwr.stable` | board 3, 4 | At most 2 `PWR_SRC` edges since reset, judged before each summary: more means that the mux goes back and forth between PoE and USB |
 | `eth.phy_reset` | eth 5 | `PHY_RST_N` low 20 ms, released, 20 ms before MDIO; GPIO28 left unpulled (the CRS_DV strap) |
 | `eth.mdio_id` | eth 4, board 21 | Bit-banged MDIO (needs no REF_CLK): the IP101G's ID at address 1, BMCR, BMSR |
 | `chip.psram` | MCU | PSRAM sampled over its 32 MiB: all of the first 16 KiB, then one word every 16 KiB; two patterns, read back from the chip |
 | `adc.reference` | board 11 | ADC zero and top on the unconnected GPIO20 with its internal pull-down, then pull-up (INFO: characterises the ADC calibration) |
 | `led.k_sense_idle` | board 11 | `LED_K_SENSE` with the boost off, against the ADC zero (INFO, see Findings) |
+| `led.bst_en_float` | LED | `BST_EN` floats to 0.1 V at most with nothing driving it, as from reset until the firmware starts (ADC2): more is a leak that can start the boost |
 | `d1.cycle` | board 17, MCU 7 | D1 red, green, blue, white, 80 ms each (INFO: confirm the colours) |
 | `d1.rmt` | board 17 | Only when D1's RMT channel fails |
 | `imu.recovery` | IMU 1 | FW-20: 9 SCL clocks and a STOP, then a soft reset |
@@ -317,6 +320,20 @@ MAC e8:f6:0a:eb:78:65, in the enclosure, on PoE with USB attached. Every check p
   mV per °C of the ring, and its trend does not depend on where one measures. Over the 10 minutes
   the loop lowered the duty from 490 to 487 with `LED_K` at 0.78–0.86 V on average, Q1's bound
   stayed near 70 mW, and all 72 000 pulses were 491.3 µs long.
+
+## Findings on a fourth board (2026-12-23)
+
+MAC e8:f6:0a:eb:78:62, in the enclosure, on PoE and USB. Every check of that day passed, but:
+
+- **The boost starts at some resets.** `LED_K` read 8.8–18.8 V after a reset or a stay in the ROM's
+  download mode, with nothing driving `BST_EN`; at other times it stayed off through a dozen of
+  them. `BST_EN` floats to 0.43–0.46 V there, still rising after 100 ms, against 0.015–0.017 V on
+  the second and third boards, and to 0.085 V with the pad's 45 kΩ pull-down: a leak of about 2 µA,
+  over CTRL's 0.4 V VIL. `led.bst_en_float`, which looks only 1–4 ms after letting go, reads 0.21 V
+  and fails; the fix is a pull-down on the board (issue #10).
+- **`PWR_SRC` chattered** in its first minutes: about 9 edges within 1 ms at each blink of D1. The mux's
+  voltages were right on a meter afterwards, and it has not come back since. Unexplained;
+  `pwr.stable` watches for it.
 
 ## Not covered yet
 

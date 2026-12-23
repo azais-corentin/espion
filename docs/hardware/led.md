@@ -309,7 +309,10 @@ decision 2026-11-11, board simplification). U10's internal pull-down, R(CTRL) 40
 (≈ 800 kΩ typical; p.5, p.10), keeps the boost off from reset until firmware drives the pin.
 GPIO53 is high impedance at and after reset (no input, no pull; ESP32-P4 datasheet Table 2-1
 p.16), so V(CTRL) = I_leak × R(CTRL), with I_leak the pad's leakage (≤ 50 nA, the IIH/IIL limit
-of Table 5-4 p.89) and R(CTRL) at its maximum, must stay below CTRL VIL 0.4 V (p.5).
+of Table 5-4 p.89) and R(CTRL) at its maximum, must stay below CTRL VIL 0.4 V (p.5). Any other leak
+adds to it: on one board about 2 µA floats the line above VIL, and the boost starts at some resets.
+The self-test measures the level (`led.bst_en_float`, `firmware/cam-p4`), and a pull-down comes back in
+the next revision ([#10](https://github.com/azais-corentin/espion/issues/10)).
 
 CTRL picks one of two ways to program the feedback reference at each start from shutdown (p.10):
 PWM, the default, or TI's EasyScale. This board uses PWM ([Headroom control](#headroom-control)):

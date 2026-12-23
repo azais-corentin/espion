@@ -3,7 +3,7 @@
 //! - `PWR_SRC` (GPIO2) is the TPS2121's open-drain ST through R29: high = PoE, low = USB. An
 //!   input with the internal pull-up off, never driven (FW-5).
 //! - `LED_EN` (GPIO11) and `BST_EN` (GPIO53) are owned by [`LedPower`]. Bring-up mode only
-//!   drives them low. `BST_EN` carries the boost's PWM only in the `boost-test` build
+//!   drives them low, and lets go of `BST_EN` once for a few ms to check its float level. `BST_EN` carries the boost's PWM only in the `boost-test` build
 //!   ([`crate::boost`]), through the RMT, which the power-down takes the pad back from;
 //!   `LED_EN` goes high only in the `led-test` build ([`crate::led`], [`set_led_en`]).
 //! - Every `PWR_SRC` edge interrupts. On a falling edge (PoE lost) the interrupt handler runs
@@ -11,7 +11,7 @@
 //!   [`monitor`] then logs the edge.
 
 use core::cell::RefCell;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use critical_section::Mutex;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
@@ -102,6 +102,10 @@ static LED_POWER: Mutex<RefCell<Option<LedPower>>> = Mutex::new(RefCell::new(Non
 static EDGES: Channel<CriticalSectionRawMutex, Edge, 8> = Channel::new();
 static EDGES_LOST: AtomicBool = AtomicBool::new(false);
 static ON_POE: AtomicBool = AtomicBool::new(false);
+/// `PWR_SRC` edges since reset.
+static EDGE_COUNT: AtomicU32 = AtomicU32::new(0);
+/// Most `PWR_SRC` edges of a self-test: a cable plugged in or pulled out meanwhile gives one.
+const EDGES_MAX: u32 = 2;
 
 /// Whether the board runs on PoE (the last `PWR_SRC` level seen).
 pub fn on_poe() -> bool {
@@ -138,6 +142,34 @@ pub fn start(
     spawner.spawn(monitor().unwrap());
 }
 
+/// Judges `PWR_SRC`'s edges since reset: a mux that goes back and forth between PoE and USB has a
+/// weak `+5V_POE` or a bad threshold divider. Before each summary, so the second one also covers
+/// the time the link takes.
+pub fn check_stable() {
+    let edges = EDGE_COUNT.load(Ordering::Relaxed);
+    check!(
+        Verdict::of(edges <= EDGES_MAX),
+        "pwr.stable",
+        "board 3, 4",
+        "PWR_SRC changed {edges} times since reset (at most {EDGES_MAX}), now {}",
+        if on_poe() { "PoE" } else { "USB" }
+    );
+}
+
+/// Drives `BST_EN`'s pad at its output level (low), or lets go of it, for [`crate::adc`]'s check
+/// of its float level. Its level and routing stay the GPIO's, so a power-down in between holds.
+pub fn drive_bst_en(drive: bool) {
+    let bit = 1 << (BST_EN_GPIO - 32);
+    // SAFETY: write-1 registers, and only GPIO53's output enable changes, which `LedPower` sets
+    // once, at boot.
+    let gpio = unsafe { esp32p4::GPIO::steal() };
+    if drive {
+        gpio.enable1_w1ts().write(|w| unsafe { w.bits(bit) });
+    } else {
+        gpio.enable1_w1tc().write(|w| unsafe { w.bits(bit) });
+    }
+}
+
 /// The GPIO interrupt (shared by every pin; esp-hal's own handler wakes the async waits after
 /// this one). `PWR_SRC` first, for the power-down's latency, then the camera's STROBE edges.
 /// In RAM: neither waits for flash.
@@ -161,6 +193,7 @@ fn gpio_handler() {
             cpu::mcycle().wrapping_sub(entry)
         };
         pin.clear_interrupt();
+        EDGE_COUNT.fetch_add(1, Ordering::Relaxed);
         ON_POE.store(poe, Ordering::Relaxed);
         let edge = Edge {
             poe,
