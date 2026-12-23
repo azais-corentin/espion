@@ -291,12 +291,15 @@ MAC e8:f6:0a:eb:78:65, in the enclosure, on PoE with USB attached. Every check p
   duty held at 491/800; mean over the paper less the frame without LEDs): 6.9, 24.9, 43.2 and 61.5, a
   straight line of 2.0 per µs that crosses zero there. The build now exposes 4 lines longer than the
   pulse.
+- **Headroom loop from a cold start at 120 fps** (`up`, then `loop 500 120 120`, every pulse logged): the
+  first pulse at duty 380/800 with `LED_K` 3.28 V between pulses; in the band from the 19th pulse,
+  150 ms later, at duty 488; then 0.62–0.68 V to the end of the second, the duty unchanged. The
+  highest reading of all was 0.68 V. No sample was late, and `PWR_SRC` stayed high.
 
 ## Not covered yet
 
-- The LEDs: runs longer than a second and the temperatures (led.md check 1), the LED current, the
-  headroom loop coming up from below at 120 fps (simulated only). The boost's stability on a scope
-  (led.md check 4).
+- The LEDs: runs longer than a second and the temperatures (led.md check 1), the LED current. The
+  boost's stability on a scope (led.md check 4).
 - PoE: pulling it with USB attached, power at load, 44 V and 57 V PSEs, modes A and B (board 1–5,
   21).
 - 10 Mbit/s, half duplex and the crossover cable; a link-down event; `eth.emac`'s FAIL path
