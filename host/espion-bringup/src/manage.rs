@@ -300,6 +300,17 @@ fn report(chosen: &Chosen, out: &[Outcome], store: &Store) -> bool {
                 }
             }
             Outcome::Refused(why) => say(b, &format!("REFUSED: {why}")),
+            Outcome::Interrupted => say(
+                b,
+                "INTERRUPTED: it restarted before the new firmware was selected; nothing changed",
+            ),
+            Outcome::OtherBuild(build) => {
+                let build = short(build);
+                say(
+                    b,
+                    &format!("OTHER BUILD: it runs {build}, which was not sent from here"),
+                );
+            }
             Outcome::Lost => say(b, "LOST: no answer any more"),
             Outcome::Failed(why) => say(b, &format!("FAILED: {why}")),
         }
@@ -421,6 +432,7 @@ fn logs(boards: &[Board], modules: bool, store: &Store) {
                 known = Some(report);
             }
             Event::Lost(n) => say(b, &format!("--- {n} lines lost")),
+            Event::Refused(why) => say(b, &format!("--- no log: {why}")),
             Event::Silent => say(b, "--- no answer"),
             Event::Back => say(b, "--- answers again"),
         });

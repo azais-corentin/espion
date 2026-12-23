@@ -21,8 +21,9 @@ espion-bringup forget 78:74        # a board that is gone for good
 `cargo run --release` in `firmware/cam-p4` builds, updates and follows the log in one go.
 
 **Which boards.** `--board 78:74` (the end of the MAC, repeatable) or `--board all`; else
-`ESPION_BOARDS`, the same separated by spaces or commas; else the only board found. With several found
-it lists them and stops. `--iface` looks on one interface, `--addr` at one address.
+`ESPION_BOARDS`, the same separated by spaces or commas; else the only board found. With several found,
+or an ending that fits two boards found or seen before, it stops. `--iface` looks on one interface,
+`--addr` at one address.
 
 **All boards.** They are updated at once, each on its own: one that fails doesn't stop the others. The
 tool remembers the boards it has seen, and names one that doesn't answer as missing. Exit status 0
@@ -35,6 +36,8 @@ only if every board chosen runs the new image (`update`), or answered with no fa
 | OK | The new image runs and was confirmed. Failed self-test checks are named |
 | ROLLED BACK | The new image failed and the previous one runs again; with the crash report |
 | REFUSED | Nothing changed; the reason follows |
+| INTERRUPTED | The board restarted during the update, three times in a row. Nothing changed |
+| OTHER BUILD | It runs an image that was not sent from here: somebody else updates it. Not confirmed |
 | LOST | No answer for 100 s |
 | MISSING | Known or named, but not found |
 

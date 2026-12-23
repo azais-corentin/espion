@@ -10,7 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use espion_proto::mgmt::{Op, Record, ToHost, records};
+use espion_proto::mgmt::{Op, Record, Refusal, Reply, ToHost, records};
 
 use crate::client::Client;
 
@@ -32,6 +32,8 @@ pub enum Event<'a> {
     Line(Record<'a>),
     /// The board no longer has this many lines.
     Lost(u32),
+    /// The board refuses to send its log; it is asked on.
+    Refused(Refusal),
     /// No answer.
     Silent,
     /// It answers again.
@@ -53,6 +55,7 @@ pub fn follow(
     let mut due = asked;
     let mut heard = asked;
     let mut silent = false;
+    let mut refused = false;
     while !stop.load(Ordering::Relaxed) {
         let now = Instant::now();
         if now >= due {
@@ -66,7 +69,15 @@ pub fn follow(
             on(Event::Silent);
         }
         let got = c.receive(due.min(now + KNOCK), |d| {
+            if let ToHost::Response(r) = &d
+                && let Reply::Refused(why) = r.reply
+                && !refused
+            {
+                refused = true;
+                on(Event::Refused(why));
+            }
             if let ToHost::Log(l) = d {
+                refused = false;
                 if boot != Some(l.boot) {
                     boot = Some(l.boot);
                     next = 0;

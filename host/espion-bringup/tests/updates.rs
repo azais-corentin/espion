@@ -13,12 +13,12 @@ use std::{
 use espion_bringup::{
     boards::{Board, Pick, Place, search},
     client::{Client, Fault, PATIENCE},
-    fake::{Behaviour, Config, FIRST, Fake, image},
+    fake::{Behaviour, Config, FIRST, Fake, Interrupt, image},
     follow::{Event, follow},
     update::{Image, Outcome, Timing, restart, update, update_all},
 };
 use espion_ota::crash::Report;
-use espion_proto::mgmt::{ImageState, Op, Refusal};
+use espion_proto::mgmt::{ImageState, Op, Refusal, Reply};
 
 const FAST: Timing = Timing {
     back: Duration::from_secs(6),
@@ -93,15 +93,87 @@ fn bad_images_roll_back_with_their_report() {
 
 #[test]
 fn image_that_could_not_be_replaced_is_given_up() {
+    for what in [Behaviour::WrongLayout, Behaviour::WrongTable] {
+        let mut config = Config::new(1);
+        config.builds = vec![(9, what)];
+        let f = Fake::spawn(config).unwrap();
+        let out = update(&hello(&f), &new(9), &FAST, &quiet);
+        assert!(
+            matches!(out, Outcome::RolledBack { why: Some(_), .. }),
+            "{what:?}: {out:?}"
+        );
+        assert_eq!(runs(&f), FIRST);
+    }
+}
+
+#[test]
+fn update_starts_again_after_the_board_restarted_in_it() {
+    for when in [Interrupt::Data(0), Interrupt::Data(8192), Interrupt::Finish] {
+        let mut config = Config::new(1);
+        config.interrupt = Some((when, 2));
+        let f = Fake::spawn(config).unwrap();
+        let out = update(&hello(&f), &new(2), &FAST, &quiet);
+        assert!(out.is_good(), "{when:?}: {out:?}");
+        assert_eq!(runs(&f), 2);
+
+        let mut config = Config::new(1);
+        config.interrupt = Some((when, u32::MAX));
+        let f = Fake::spawn(config).unwrap();
+        let out = update(&hello(&f), &new(2), &FAST, &quiet);
+        assert!(matches!(out, Outcome::Interrupted), "{when:?}: {out:?}");
+        assert_eq!(runs(&f), FIRST);
+    }
+}
+
+#[test]
+fn crash_report_of_an_earlier_image_is_not_shown_for_this_one() {
     let mut config = Config::new(1);
-    config.builds = vec![(9, Behaviour::WrongLayout)];
+    config.builds = vec![(9, Behaviour::Panics)];
     let f = Fake::spawn(config).unwrap();
-    let out = update(&hello(&f), &new(9), &FAST, &quiet);
+    assert!(!update(&hello(&f), &new(9), &FAST, &quiet).is_good());
+    assert!(hello(&f).crash);
+    // Damaged before it was sent: the bootloader skips it, and it leaves no report.
+    let mut damaged = image(2, 20_000);
+    damaged[10_000] ^= 1;
+    let out = update(&hello(&f), &Image::new(damaged).unwrap(), &FAST, &quiet);
     assert!(
-        matches!(out, Outcome::RolledBack { why: Some(_), .. }),
+        matches!(out, Outcome::RolledBack { crash: None, .. }),
         "{out:?}"
     );
-    assert_eq!(runs(&f), FIRST);
+}
+
+#[test]
+fn build_that_was_not_sent_is_not_confirmed() {
+    let mut config = Config::new(1);
+    config.builds = vec![(2, Behaviour::OtherBuild)];
+    let f = Fake::spawn(config).unwrap();
+    let out = update(&hello(&f), &new(2), &FAST, &quiet);
+    assert!(
+        matches!(out, Outcome::OtherBuild(b) if b == [0xEE; 32]),
+        "{out:?}"
+    );
+    assert_ne!(hello(&f).state, ImageState::Confirmed);
+}
+
+#[test]
+fn second_update_from_the_same_computer_waits() {
+    let f = Fake::spawn(Config::new(1)).unwrap();
+    let old = hello(&f);
+    let (a, b) = (new(2), new(3));
+    let begin = |i: &Image| Op::Begin {
+        size: i.bytes.len() as u32,
+        sha256: i.sha256,
+    };
+    let mut first = Client::open(f.addr()).unwrap();
+    let mut second = Client::open(f.addr()).unwrap();
+    first.ask(begin(&a), PATIENCE, |_| Some(())).unwrap();
+    let r = second.ask(begin(&b), PATIENCE, |_| Some(()));
+    assert!(matches!(r, Err(Fault::Refused(Refusal::Busy))), "{r:?}");
+    let r = second.order(Op::Finish { boot: old.boot }, PATIENCE);
+    assert!(matches!(r, Err(Fault::Refused(Refusal::Order))), "{r:?}");
+    // The first one stops: the second goes on once the board has dropped it.
+    assert!(update(&old, &b, &FAST, &quiet).is_good());
+    assert_eq!(runs(&f), 3);
 }
 
 #[test]
@@ -116,6 +188,76 @@ fn changed_or_foreign_image_is_refused() {
     let out = update(&hello(&f), &Image::new(foreign).unwrap(), &FAST, &quiet);
     assert!(matches!(out, Outcome::Refused(Refusal::Image)), "{out:?}");
     assert_eq!(runs(&f), FIRST);
+}
+
+#[test]
+fn image_that_arrived_damaged_can_be_sent_again_at_once() {
+    let f = Fake::spawn(Config::new(1)).unwrap();
+    let old = hello(&f);
+    let image = new(2);
+    let mut damaged = image.bytes.clone();
+    damaged[10_000] ^= 1;
+    let mut c = Client::open(f.addr()).unwrap();
+    for (bytes, good) in [(&damaged, false), (&image.bytes, true)] {
+        let begin = Op::Begin {
+            size: bytes.len() as u32,
+            sha256: image.sha256,
+        };
+        let next = c.ask(begin, PATIENCE, |r| match r {
+            Reply::Progress { next } => Some(next),
+            _ => None,
+        });
+        assert_eq!(next.unwrap(), 0);
+        for (i, sector) in bytes.chunks(4096).enumerate() {
+            c.sector(i as u32 * 4096, sector, PATIENCE).unwrap();
+        }
+        let r = c.order(Op::Finish { boot: old.boot }, PATIENCE);
+        assert_eq!(r.is_ok(), good, "{r:?}");
+    }
+}
+
+#[test]
+fn restart_of_an_unconfirmed_image_is_told_as_a_rollback() {
+    let mut config = Config::new(1);
+    // The host leaves it unconfirmed.
+    config.builds = vec![(2, Behaviour::OtherBuild)];
+    let f = Fake::spawn(config).unwrap();
+    update(&hello(&f), &new(2), &FAST, &quiet);
+    let out = restart(&hello(&f), false, &FAST, &quiet);
+    assert!(
+        matches!(out, Outcome::RolledBack { why: Some(_), .. }),
+        "{out:?}"
+    );
+    assert_eq!(runs(&f), FIRST);
+}
+
+#[test]
+fn refused_log_is_told_once() {
+    let mut config = Config::new(1);
+    config.log_busy = true;
+    let f = Fake::spawn(config).unwrap();
+    let stop = AtomicBool::new(false);
+    let seen = Mutex::new(Vec::new());
+    thread::scope(|s| {
+        s.spawn(|| {
+            follow(f.addr(), &stop, |e| {
+                seen.lock().unwrap().push(format!("{e:?}"))
+            })
+            .unwrap();
+        });
+        thread::sleep(Duration::from_millis(2500));
+        stop.store(true, Ordering::Relaxed);
+    });
+    assert_eq!(*seen.lock().unwrap(), ["Refused(Busy)"]);
+}
+
+#[test]
+fn ambiguous_ending_is_refused() {
+    let fakes = [0x64, 0x74].map(|mac| Fake::spawn(Config::new(mac)).unwrap());
+    let at = Place::At(fakes.iter().map(Fake::addr).collect());
+    let pick = Pick::new(&["4".into()], None).unwrap();
+    let found = search(&at, &pick, &[]).unwrap();
+    assert!(pick.choose(&found, &[]).is_err());
 }
 
 #[test]
@@ -246,7 +388,7 @@ fn log_is_whole_over_a_lossy_link_and_across_a_restart() {
                     Event::Boot(_) => "boot".to_owned(),
                     Event::Line(r) => r.text.to_owned(),
                     Event::Lost(n) => format!("lost {n}"),
-                    Event::Silent | Event::Back => return,
+                    Event::Silent | Event::Back | Event::Refused(_) => return,
                 };
                 seen.lock().unwrap().push(text);
             })

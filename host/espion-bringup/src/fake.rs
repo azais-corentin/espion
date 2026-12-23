@@ -17,13 +17,13 @@ use espion_ota::{
     Sector,
     crash::{REGISTERS, Report},
     layout::{SLOT_SIZE, SLOTS},
-    otadata,
+    otadata::{self, State},
     sim::{self, Nor, PowerCut},
     transfer::{self, Transfer},
 };
 use espion_proto::mgmt::{
-    self, Check, Hello, ImageState, MAX_DATAGRAM, Op, Record, Refusal, Reply, Request, Response,
-    Verdict,
+    self, Check, Hello, ImageState, MAX_DATAGRAM, Op, OtherSlot, Record, Refusal, Reply, Request,
+    Response, Status, Verdict,
 };
 
 /// The build every simulated board starts with.
@@ -32,6 +32,8 @@ pub const FIRST: u8 = 1;
 pub const TRIAL: Duration = Duration::from_millis(1200);
 /// From a restart to the first answer.
 const BOOT: Duration = Duration::from_millis(40);
+/// An update without data for this long gives way to another sender's.
+const TRANSFER: Duration = Duration::from_millis(500);
 
 /// What an image does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,6 +45,19 @@ pub enum Behaviour {
     Mute,
     /// Finds another bootloader than it needs.
     WrongLayout,
+    /// Built for another partition table: it does not know its slot, nor that it is on trial.
+    WrongTable,
+    /// Says it is another build than the one sent.
+    OtherBuild,
+}
+
+/// When a board restarts by itself, once in an update.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Interrupt {
+    /// At the image data from this offset on.
+    Data(u32),
+    /// At the order to select the image, before it is carried out.
+    Finish,
 }
 
 /// How a board and its link behave.
@@ -56,6 +71,10 @@ pub struct Config {
     pub repeat: u32,
     /// What builds other than good ones do.
     pub builds: Vec<(u8, Behaviour)>,
+    /// Restarts during an update, this many times.
+    pub interrupt: Option<(Interrupt, u32)>,
+    /// Refuses to send its log, as with two followers already.
+    pub log_busy: bool,
 }
 
 impl Config {
@@ -65,6 +84,8 @@ impl Config {
             lose: 0,
             repeat: 0,
             builds: Vec::new(),
+            interrupt: None,
+            log_busy: false,
         }
     }
 }
@@ -120,6 +141,13 @@ impl Drop for Fake {
     }
 }
 
+/// An update under way.
+struct Active {
+    transfer: Transfer,
+    from: SocketAddr,
+    last: Instant,
+}
+
 struct Machine {
     sock: UdpSocket,
     config: Config,
@@ -133,7 +161,7 @@ struct Machine {
     boot: u32,
     since: Instant,
     pending: bool,
-    transfer: Option<Transfer>,
+    active: Option<Active>,
     crash: Vec<u8>,
     sector: Box<Sector>,
 }
@@ -153,7 +181,7 @@ impl Machine {
             boot: 100,
             since: Instant::now(),
             pending: false,
-            transfer: None,
+            active: None,
             crash: Vec::new(),
             sector: Box::new(Sector::ERASED),
         };
@@ -176,7 +204,7 @@ impl Machine {
             self.build = self.nor.bytes(SLOTS[self.slot] + 0x20 + 144, 1)[0];
             self.boot += 1;
             self.since = Instant::now();
-            self.transfer = None;
+            self.active = None;
             self.pending =
                 otadata::OtaData::read(&mut self.nor).is_ok_and(|d| d.is_pending(self.slot));
             let mut lines = self.lines.lock().unwrap();
@@ -254,13 +282,26 @@ impl Machine {
         let Ok(r) = Request::decode(datagram) else {
             return false;
         };
+        if let Some((when, times)) = &mut self.config.interrupt
+            && *times > 0
+            && self.active.is_some()
+            && match (&r.op, when) {
+                (Op::Data { offset, .. }, Interrupt::Data(at)) => *offset >= *at,
+                (Op::Finish { .. }, Interrupt::Finish) => true,
+                _ => false,
+            }
+        {
+            *times -= 1;
+            self.start();
+            return false;
+        }
         let restart = matches!(
             r.op,
             Op::Finish { .. } | Op::Reject { .. } | Op::Reboot { .. }
         );
         let crash = self.crash.clone();
         let mut entries = [0; 256];
-        let reply = match self.answer(&r.op, &crash, &mut entries) {
+        let reply = match self.answer(&r.op, from, &crash, &mut entries) {
             Ok(Some(reply)) => reply,
             Ok(None) => return false,
             Err(why) => Reply::Refused(why),
@@ -270,7 +311,9 @@ impl Machine {
         let response = Response { seq: r.seq, reply };
         let response = response.encode(&mut buf).expect("fits a datagram");
         self.send(response, from);
-        if let Op::Logs { from: first } = r.op {
+        if let Op::Logs { from: first } = r.op
+            && accepted
+        {
             self.send_lines(first, from);
         }
         restart && accepted
@@ -279,10 +322,12 @@ impl Machine {
     fn answer<'a>(
         &mut self,
         op: &Op<'_>,
+        from: SocketAddr,
         crash: &'a [u8],
         entries: &'a mut [u8],
     ) -> Result<Option<Reply<'a>>, Refusal> {
-        let updatable = self.behaviour() != Behaviour::WrongLayout;
+        let behaviour = self.behaviour();
+        let updatable = !matches!(behaviour, Behaviour::WrongLayout | Behaviour::WrongTable);
         let this = |build: &[u8; 32]| {
             if *build == [self.build; 32] {
                 Ok(())
@@ -293,10 +338,19 @@ impl Machine {
         Ok(Some(match *op {
             Op::Hello => Reply::Hello(Hello {
                 mac: [2, 0, 0, 0, 0, self.config.mac],
-                build: [self.build; 32],
+                build: if behaviour == Behaviour::OtherBuild {
+                    [0xEE; 32]
+                } else {
+                    [self.build; 32]
+                },
                 version: "simulated",
-                slot: self.slot as u8,
-                state: if self.pending {
+                // It does not find itself in any slot it knows.
+                slot: if behaviour == Behaviour::WrongTable {
+                    0
+                } else {
+                    self.slot as u8
+                },
+                state: if self.pending && behaviour != Behaviour::WrongTable {
                     ImageState::Unconfirmed {
                         left_ms: TRIAL.saturating_sub(self.since.elapsed()).as_millis() as u32,
                     }
@@ -314,19 +368,38 @@ impl Machine {
                 if !updatable {
                     return Err(Refusal::Layout);
                 }
-                if let Some(t) = &self.transfer
-                    && t.is(size, &sha256)
+                if let Some(a) = &mut self.active
+                    && a.last.elapsed() < TRANSFER
                 {
-                    return Ok(Some(Reply::Progress { next: t.next() }));
+                    if a.from != from {
+                        return Err(Refusal::Busy);
+                    }
+                    if a.transfer.is(size, &sha256) {
+                        a.last = Instant::now();
+                        let next = a.transfer.next();
+                        return Ok(Some(Reply::Progress { next }));
+                    }
                 }
-                let t = Transfer::new::<PowerCut>(1 - self.slot, size, sha256).map_err(refusal)?;
+                self.active = None;
+                let transfer =
+                    Transfer::new::<PowerCut>(1 - self.slot, size, sha256).map_err(refusal)?;
                 otadata::prepare(&mut self.nor, self.slot).map_err(ota_refusal)?;
-                self.transfer = Some(t);
+                self.active = Some(Active {
+                    transfer,
+                    from,
+                    last: Instant::now(),
+                });
                 Reply::Progress { next: 0 }
             }
             Op::Data { offset, bytes } => {
-                let t = self.transfer.as_mut().ok_or(Refusal::Order)?;
-                match t
+                let a = self
+                    .active
+                    .as_mut()
+                    .filter(|a| a.from == from)
+                    .ok_or(Refusal::Order)?;
+                a.last = Instant::now();
+                match a
+                    .transfer
                     .data(&mut self.nor, &mut self.sector, "cam-p4", offset, bytes)
                     .map_err(refusal)?
                 {
@@ -336,8 +409,13 @@ impl Machine {
             }
             Op::Finish { boot } => {
                 self.same_boot(boot)?;
-                let t = self.transfer.as_ref().ok_or(Refusal::Order)?;
-                t.verify(&mut self.nor, &mut self.sector).map_err(refusal)?;
+                let a = self
+                    .active
+                    .take_if(|a| a.from == from)
+                    .ok_or(Refusal::Order)?;
+                a.transfer
+                    .verify(&mut self.nor, &mut self.sector)
+                    .map_err(refusal)?;
                 otadata::select_new(&mut self.nor, self.slot).map_err(ota_refusal)?;
                 Reply::Accepted
             }
@@ -351,6 +429,9 @@ impl Machine {
             }
             Op::Reject { build } => {
                 this(&build)?;
+                if !self.pending || self.behaviour() == Behaviour::WrongTable {
+                    return Err(Refusal::Stale);
+                }
                 otadata::reject(&mut self.nor, self.slot).map_err(ota_refusal)?;
                 Reply::Accepted
             }
@@ -385,8 +466,24 @@ impl Machine {
                 self.crash.clear();
                 Reply::Accepted
             }
+            Op::Logs { .. } if self.config.log_busy => return Err(Refusal::Busy),
             Op::Logs { .. } | Op::Identify => Reply::Accepted,
-            Op::Status | Op::Level { .. } | Op::Peek { .. } => return Err(Refusal::Unsupported),
+            Op::Status => Reply::Status(Status {
+                reset: "simulated",
+                poe: true,
+                done: true,
+                other: match otadata::OtaData::read(&mut self.nor)
+                    .map_err(|_| Refusal::Flash)?
+                    .state_of(1 - self.slot)
+                {
+                    Some(State::Valid | State::Undefined) => OtherSlot::Confirmed,
+                    Some(_) => OtherSlot::Dropped,
+                    None => OtherSlot::Empty,
+                },
+                crashes: 0,
+                test_build: false,
+            }),
+            Op::Level { .. } | Op::Peek { .. } => return Err(Refusal::Unsupported),
         }))
     }
 

@@ -129,10 +129,19 @@ impl Pick {
 
     /// Whether the search may end: nothing it could still find would change the choice.
     fn settled(&self, found: &[Board], known: &[Mac], elapsed: Duration) -> bool {
-        let all_known = known.iter().all(|m| found.iter().any(|b| b.mac == *m));
+        let is_found = |m: &Mac| found.iter().any(|b| b.mac == *m);
         match self {
-            Self::Endings(e) => e.iter().all(|e| found.iter().any(|b| ends(b.mac, e))),
-            Self::All | Self::Only => !found.is_empty() && all_known && elapsed >= SETTLE,
+            Self::Endings(e) => e.iter().all(|e| {
+                // One known board that a full `78:74` names needs no waiting; else a second one
+                // that fits may still answer.
+                let mut fit = known.iter().filter(|m| ends(**m, e));
+                let named =
+                    e.len() >= 4 && fit.next().is_some_and(is_found) && fit.next().is_none();
+                named || (elapsed >= SETTLE && found.iter().any(|b| ends(b.mac, e)))
+            }),
+            Self::All | Self::Only => {
+                !found.is_empty() && known.iter().all(is_found) && elapsed >= SETTLE
+            }
         }
     }
 
@@ -162,17 +171,22 @@ impl Pick {
             Self::Endings(endings) => {
                 let mut chosen = Chosen::default();
                 for e in endings {
-                    let mut fit = found.iter().filter(|b| ends(b.mac, e));
-                    match (fit.next(), fit.next()) {
-                        (None, _) => chosen.missing.push(e.clone()),
-                        (Some(b), None) => {
-                            if !chosen.boards.contains(b) {
-                                chosen.boards.push(b.clone());
-                            }
-                        }
-                        (Some(a), Some(b)) => {
-                            bail!("{e} fits both {} and {}", show_mac(a.mac), show_mac(b.mac))
-                        }
+                    // Known boards count too: one that is slow to answer could be the one meant.
+                    let mut fit: Vec<Mac> = found.iter().map(|b| b.mac).collect();
+                    fit.extend(
+                        known
+                            .iter()
+                            .filter(|m| !fit.contains(m))
+                            .collect::<Vec<_>>(),
+                    );
+                    fit.retain(|m| ends(*m, e));
+                    if let [a, b, ..] = fit[..] {
+                        bail!("{e} fits both {} and {}", show_mac(a), show_mac(b));
+                    }
+                    match found.iter().find(|b| ends(b.mac, e)) {
+                        None => chosen.missing.push(e.clone()),
+                        Some(b) if !chosen.boards.contains(b) => chosen.boards.push(b.clone()),
+                        Some(_) => {}
                     }
                 }
                 Ok(chosen)
@@ -491,7 +505,20 @@ mod tests {
         assert!(!Pick::All.settled(&[board(0x62)], &known, late));
         assert!(Pick::All.settled(&[board(0x62), board(0x74)], &known, late));
         assert!(!Pick::All.settled(&[board(0x62)], &known[..1], Duration::ZERO));
-        assert!(pick(&["78:62"], None).settled(&[board(0x62)], &known, Duration::ZERO));
+        let one = pick(&["78:62"], None);
+        assert!(one.settled(&[board(0x62)], &known, Duration::ZERO));
+        assert!(!one.settled(&[board(0x62)], &[], Duration::ZERO));
+        assert!(one.settled(&[board(0x62)], &[], late));
+    }
+
+    #[test]
+    fn ending_that_fits_two_boards_is_refused_whoever_answers_first() {
+        let known = [board(0x64).mac, board(0x74).mac];
+        let four = pick(&["4"], None);
+        assert!(!four.settled(&[board(0x74)], &known, Duration::ZERO));
+        assert!(four.choose(&[board(0x74)], &known).is_err());
+        assert!(four.choose(&[board(0x74), board(0x64)], &[]).is_err());
+        assert!(four.choose(&[board(0x74)], &known[1..]).is_ok());
     }
 
     #[test]
