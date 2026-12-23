@@ -14,8 +14,8 @@ real time.
 |---|---|
 | **Hardware (`espion-cam`)** | 4-layer 64 × 64 mm KiCad schematic and PCB complete; first boards fabricated and in bring-up (PSRAM, 60 Mbit/s Ethernet soak, IMU, PPS loop-back, OV9281 1280×800 @ 120 fps CSI-2, and boost converter verified on the bench; LED ring and PoE checks next). |
 | **Enclosure** | Support-free 3D-printed PLA front/rear shells and a two-part screw-together 850 nm filter holder modelled in SolidCraft (`hardware/enclosure/`). |
-| **Host software** | Tracking pipeline (`espion-server`), wand calibration and online refinement (`espion-calib`), simulated multi-camera rig (`espion-sim`), live/replay/sim 3D GUI (`espion-viewer`), and board bring-up CLI (`espion-bringup`) are implemented and tested. `espion-sync` is still a stub. |
-| **Firmware (`cam-p4`)** | Runs board bring-up mode (safe pin state, automated self-test, USB Serial/JTAG log, RGB status LED, IPv6 link-local UDP echo, optional `boost-test` and `led-test`). All P4 peripheral drivers and the dual-core 120 fps blob detector + PTP stack exist and have been validated in `poc-p4-stream`; integrating full tracking mode into `cam-p4` is next. |
+| **Host software** | Tracking pipeline (`espion-server`), wand calibration and online refinement (`espion-calib`), simulated multi-camera rig (`espion-sim`), live/replay/sim 3D GUI (`espion-viewer`), and board update and bring-up CLI (`espion-bringup`) are implemented and tested. `espion-sync` is still a stub. |
+| **Firmware (`cam-p4`)** | Runs board bring-up mode (safe pin state, automated self-test, log over Ethernet and USB, RGB status LED, IPv6 link-local UDP echo, optional `boost-test` and `led-test`), with firmware updates over Ethernet that roll back by themselves. All P4 peripheral drivers and the dual-core 120 fps blob detector + PTP stack exist and have been validated in `poc-p4-stream`; integrating full tracking mode into `cam-p4` is next. |
 
 ## Try it without hardware
 
@@ -82,7 +82,7 @@ Explore the schematic, PCB layout and 3D board online at
 | `host/espion-viewer/` | egui live/replay/simulated tracking console: 3D room view, per-camera 2D views, wand calibration UI and rig health panel |
 | `host/espion-calib/` | Camera model and rig calibration library: T-wand intrinsics/extrinsics bundle adjustment, world-frame alignment, online refinement and drift detection |
 | `host/espion-sim/` | Simulated camera board engine and multi-camera rig CLI (`run`, `record`) with synthetic scenes, wand sessions, lens distortion, PTP failover and link faults |
-| `host/espion-bringup/` | Bring-up host CLI (`find`, `ramp`, `soak`, `boost`) for testing `cam-p4` boards over IPv6 UDP echo and monitoring USB current |
+| `host/espion-bringup/` | CLI for `cam-p4` boards: firmware updates on one or all boards, live logs, status and crash reports over Ethernet; UDP echo checks (`find`, `ramp`, `soak`) and the boost under a USB current guard |
 | `host/espion-sync/` | Time-sync coordinator (stub; not implemented yet) |
 
 ### Firmware (`no_std`, ESP32-P4)
@@ -90,6 +90,8 @@ Explore the schematic, PCB layout and 3D board online at
 | Path | Content |
 |---|---|
 | `firmware/cam-p4/` | Product firmware for `espion-cam`: currently boots into automated bring-up self-test mode ([README](firmware/cam-p4/README.md)); tracking mode next |
+| `firmware/bootloader/` | Second-stage bootloader with rollback, for `cam-p4` (ESP-IDF, committed binary and build script) |
+| `firmware/espion-ota/` | `no_std` A/B update logic: slot choice, image checks, crash report; tested with a power cut after every flash operation |
 | `firmware/espion-vision/` | `no_std` blob detector (threshold, 8-connected components, intensity-weighted centroids on RAW8/RAW10) and cross-frame blob ID tracking; host-tested |
 | `firmware/espion-core1/` | Bare-metal core 1 blob-detector runner, strip pipeline, lock-free result queue and core 0 watchdog handle |
 | `firmware/ov9281/` | `no_std` OV9281 sensor driver: mode solver (format, crop/binning, FPS or XVS trigger, STROBE) and async SCCB control |
@@ -157,12 +159,15 @@ cargo run -p espion-bringup --release -- --help
 cd firmware/cam-p4
 cargo build --release
 
-# Flash and monitor over the board's USB-C port (USB Serial/JTAG):
-ESPFLASH_PORT=/dev/ttyACM0 cargo run --release
+# A board's first flash, over its USB-C port:
+tools/flash-usb.sh /dev/ttyACM0
+# From then on over Ethernet, one board or all: update, then follow the log
+cargo run --release -- --board all
 ```
 
-See [firmware/cam-p4/README.md](firmware/cam-p4/README.md) for the bring-up check sequence, D1
-status LED codes, `boost-test` and `led-test` builds and Ethernet soak tests with `espion-bringup`.
+See [firmware/cam-p4/README.md](firmware/cam-p4/README.md) for updates and their rollback, the bring-up
+check sequence, D1 status LED codes, `boost-test` and `led-test` builds and Ethernet soak tests with
+`espion-bringup`.
 
 ### Hardware & enclosure
 
