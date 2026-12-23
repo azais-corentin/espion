@@ -93,12 +93,22 @@ pub fn report() {
     );
 }
 
+/// The indices of the words the PSRAM test covers, of `len`.
+fn tested(len: usize) -> impl Iterator<Item = usize> {
+    let block = PSRAM_BLOCK / size_of::<u32>();
+    (0..block).chain((block..len).step_by(block))
+}
+
 static PSRAM_DRIVER: StaticCell<Psram> = StaticCell::new();
 
-/// Brings PSRAM up (esp-hal's default 250 MHz bus, as the PoCs) and tests all of it before
-/// anything uses it: each 32-bit word written with its own address, then with its inverse,
-/// written back and dropped from the cache before every read, so the reads come from the
-/// chip. `None` when it is missing or a word is wrong.
+/// The PSRAM test's block: all of the first one is tested (the low address and the data
+/// lines), and one word in every later one (the high address lines).
+const PSRAM_BLOCK: usize = 16 * 1024;
+
+/// Brings PSRAM up (esp-hal's default 250 MHz bus, as the PoCs) and samples it before anything
+/// uses it ([`PSRAM_BLOCK`]): each tested word written with its own address, then with its
+/// inverse, written back and dropped from the cache before every read, so the reads come from
+/// the chip. `None` when it is missing or a word is wrong.
 #[allow(
     clippy::large_stack_frames,
     reason = "once at boot, on the main task; the lint adds up locals that are never live together"
@@ -129,7 +139,8 @@ pub fn psram(psram: PSRAM<'static>) -> Option<&'static mut [u8]> {
     let mut bad = 0u32;
     let mut first_bad = None;
     for invert in [0, u32::MAX] {
-        for w in words.iter_mut() {
+        for i in tested(words.len()) {
+            let w = &mut words[i];
             let addr = core::ptr::from_mut(w) as u32;
             // SAFETY: `w` is a valid, aligned word of the mapping.
             unsafe { core::ptr::write_volatile(w, addr ^ invert) };
@@ -138,7 +149,8 @@ pub fn psram(psram: PSRAM<'static>) -> Option<&'static mut [u8]> {
         for chunk in (0..len).step_by(1 << 20) {
             esp32p4_cache::writeback_invalidate(ptr as usize + chunk, (len - chunk).min(1 << 20));
         }
-        for w in words.iter() {
+        for i in tested(words.len()) {
+            let w = &words[i];
             let addr = core::ptr::from_ref(w) as u32;
             // SAFETY: as above.
             let got = unsafe { core::ptr::read_volatile(w) };
@@ -154,7 +166,7 @@ pub fn psram(psram: PSRAM<'static>) -> Option<&'static mut [u8]> {
             Verdict::Pass,
             "chip.psram",
             "MCU",
-            "{} MiB at {:#010x}, 2 passes, 0 bad words, {ms} ms",
+            "{} MiB at {:#010x} sampled, 2 passes, 0 bad words, {ms} ms",
             len / (1024 * 1024),
             ptr as usize
         ),

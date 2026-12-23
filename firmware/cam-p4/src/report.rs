@@ -8,7 +8,7 @@
 //! - `STATUS …` (built in `main`).
 
 use core::cell::RefCell;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use critical_section::Mutex;
 
@@ -92,7 +92,18 @@ pub fn sequence_done() -> bool {
     DONE.load(Ordering::Relaxed)
 }
 
-/// Prints the summary of every check so far and marks the boot sequence done.
+/// The boot sequence's length, in ms: set by [`finish`].
+static TOOK_MS: AtomicU32 = AtomicU32::new(0);
+
+/// Marks the boot sequence done and prints its summary.
+pub fn finish() {
+    let ms = embassy_time::Instant::now().as_millis();
+    TOOK_MS.store(ms as u32, Ordering::Relaxed);
+    DONE.store(true, Ordering::Relaxed);
+    summary();
+}
+
+/// Prints the summary of every check so far.
 pub fn summary() {
     let (mut pass, mut fail, mut skip, mut info) = (0u32, 0u32, 0u32, 0u32);
     log::info!("SUMMARY begin");
@@ -109,14 +120,14 @@ pub fn summary() {
         }
     });
     log::info!(
-        "SUMMARY end: {pass} pass, {fail} fail, {skip} skip, {info} info -> {}",
+        "SUMMARY end: {pass} pass, {fail} fail, {skip} skip, {info} info in {} ms -> {}",
+        TOOK_MS.load(Ordering::Relaxed),
         if fail == 0 {
             "BOARD OK"
         } else {
             "BOARD FAILED"
         }
     );
-    DONE.store(true, Ordering::Relaxed);
 }
 
 /// Logs `CHECK <id> <verdict> <details> [covers <c>]` and records the verdict.

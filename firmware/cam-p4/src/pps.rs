@@ -14,8 +14,9 @@
 //! Neither GPIO32's nor GPIO44's EMAC clock function nor GPIO33's TX_EN function is ever
 //! selected: GPIO32 is a GPIO-matrix output, GPIO33 a plain GPIO input.
 //!
-//! `pps.capture` PASS: at least [`CHECK_CAPTURES`] captures, each 1 s ± [`TOLERANCE_PPM`] after
-//! the one before. Then the task keeps counting for the status line ([`status`]).
+//! `pps.capture` runs at [`CHECK_HZ`] first, to be quick: PASS with [`CHECK_CAPTURES`] captures,
+//! each one period ± [`TOLERANCE_PPM`] after the one before. Then PPS0 goes to its one pulse a
+//! second, which the task keeps counting for the status line ([`status`]).
 
 use core::cell::Cell;
 use core::fmt;
@@ -45,6 +46,9 @@ const CONFIG: Config =
     });
 /// `PPSCTRL0`: one pulse a second.
 const CTRL: u8 = 0;
+/// `PPSCTRL0` during the check: n gives a square wave of 2ⁿ Hz in binary rollover.
+const CHECK_CTRL: u8 = 6;
+const CHECK_HZ: u64 = 1 << CHECK_CTRL;
 /// The output pad (`PPS`).
 const GPIO_OUT: u8 = 32;
 /// The capture pad (`PPS_IN`).
@@ -59,8 +63,9 @@ const TOLERANCE_PPM: u64 = 10;
 /// Captures the check waits for (so `CHECK_CAPTURES - 1` spacings).
 const CHECK_CAPTURES: u32 = 6;
 /// How long the check waits for them.
-const CHECK_TIMEOUT: Duration = Duration::from_secs(9);
-/// How often the task looks at the latch.
+const CHECK_TIMEOUT: Duration = Duration::from_millis(300);
+/// How often the task looks at the latch, during the check and after.
+const CHECK_POLL: Duration = Duration::from_millis(2);
 const POLL: Duration = Duration::from_millis(50);
 
 #[derive(Clone, Copy)]
@@ -81,9 +86,9 @@ static STATS: Mutex<Cell<Stats>> = Mutex::new(Cell::new(Stats {
 /// The check's outcome, from the task: (spacings in tolerance, worst error in ppb).
 static CHECKED: Signal<CriticalSectionRawMutex, (bool, i64)> = Signal::new();
 
-/// The error of a spacing of `ticks` against one second, in ppb (25 ppb per tick).
-fn error_ppb(ticks: u64) -> i64 {
-    (ticks as i64 - TICKS_PER_SEC as i64) * 1_000_000_000 / TICKS_PER_SEC as i64
+/// The error of a spacing of `ticks` against a period of `period` ticks, in ppb.
+fn error_ppb(ticks: u64, period: u64) -> i64 {
+    (ticks as i64 - period as i64) * 1_000_000_000 / period as i64
 }
 
 /// Starts the PTP clock and PPS0, sets up the capture, spawns the task and waits for
@@ -109,7 +114,7 @@ pub async fn start(
         return;
     }
     // SAFETY: the EMAC is up (`emac`); this is the PTP block's one owner, and nothing changes
-    // `HP_SYS_CLKRST` concurrently (boot, before the camera and core 1 start).
+    // `HP_SYS_CLKRST` while this call runs (it doesn't yield, and core 1 is not started).
     let mut clock = match unsafe { Clock::start(CONFIG, Timestamp::default()) } {
         Ok(c) => c,
         Err(e) => {
@@ -122,12 +127,12 @@ pub async fn start(
             return;
         }
     };
-    if let Err(e) = clock.pps_fixed(CTRL) {
+    if let Err(e) = clock.pps_fixed(CHECK_CTRL) {
         check!(
             Verdict::Fail,
             "pps.capture",
             "MCU 8",
-            "PPS0 control {CTRL}: {e}"
+            "PPS0 control {CHECK_CTRL}: {e}"
         );
         return;
     }
@@ -151,7 +156,7 @@ pub async fn start(
         (timer, event)
     };
     log::info!(
-        "pps: PTP clock {:?} {:?}, increment {} ps; PPS0 PPSCTRL0 {CTRL} on GPIO{GPIO_OUT}, rising edges on GPIO{GPIO_IN} captured by TG1 timer 0 at {} ps",
+        "pps: PTP clock {:?} {:?}, increment {} ps; PPS0 PPSCTRL0 {CHECK_CTRL}, then {CTRL}, on GPIO{GPIO_OUT}, rising edges on GPIO{GPIO_IN} captured by TG1 timer 0 at {} ps",
         CONFIG.source,
         CONFIG.rollover,
         CONFIG.increment_ps(),
@@ -163,7 +168,7 @@ pub async fn start(
             Verdict::of(ok),
             "pps.capture",
             "MCU 8",
-            "{CHECK_CAPTURES} captures on GPIO{GPIO_IN}, each 1 s apart: worst {worst} ppb (limit ±{TOLERANCE_PPM} ppm)"
+            "{CHECK_CAPTURES} captures on GPIO{GPIO_IN}, at {CHECK_HZ} Hz: worst {worst} ppb (limit ±{TOLERANCE_PPM} ppm)"
         ),
         Err(_) => {
             let n = critical_section::with(|cs| STATS.borrow(cs).get().captures);
@@ -171,19 +176,19 @@ pub async fn start(
                 Verdict::Fail,
                 "pps.capture",
                 "MCU 8",
-                "{n} of {CHECK_CAPTURES} captures on GPIO{GPIO_IN} in {} s",
-                CHECK_TIMEOUT.as_secs()
+                "{n} of {CHECK_CAPTURES} captures on GPIO{GPIO_IN} in {} ms",
+                CHECK_TIMEOUT.as_millis()
             );
         }
     }
 }
 
-/// Follows the capture latch: logs the first [`CHECK_CAPTURES`] captures and signals the
-/// check, then counts. Holds the clock, the pads and the event so they stay set up.
+/// Follows the capture latch: judges the first [`CHECK_CAPTURES`] captures for the check, then
+/// counts seconds. Holds the clock, the pads and the event so they stay set up.
 #[embassy_executor::task]
 async fn task(
     timer: CaptureTimer,
-    _clock: Clock,
+    mut clock: Clock,
     _pad: Flex<'static>,
     _pps_in: Input<'static>,
     _event: GpioEvent,
@@ -192,49 +197,55 @@ async fn task(
     // is a capture.
     let mut last = timer.latched();
     let mut prev: Option<u64> = None;
-    let (mut ok, mut worst) = (true, 0i64);
-    loop {
-        Timer::after(POLL).await;
-        let v = timer.latched();
-        if v == last {
-            continue;
-        }
-        last = v;
-        let spacing = prev.map(|p| v.wrapping_sub(p) & esp32p4_etm::TIMER_MASK);
-        prev = Some(v);
-        let ppb = spacing.map(error_ppb);
-        let s = critical_section::with(|cs| {
-            let cell = STATS.borrow(cs);
-            let mut s = cell.get();
-            s.captures = s.captures.wrapping_add(1);
-            if let Some(ppb) = ppb {
-                s.last_ppb = ppb;
-                if ppb.unsigned_abs() > TOLERANCE_PPM * 1000 {
-                    s.off = s.off.wrapping_add(1);
-                }
-            }
-            cell.set(s);
-            s
-        });
-        if s.captures <= CHECK_CAPTURES {
-            match (spacing, ppb) {
-                (Some(t), Some(ppb)) => {
-                    log::info!(
-                        "pps: capture {} at TG1 {v}, {t} ticks after the last ({ppb} ppb)",
-                        s.captures
-                    );
-                    ok &= ppb.unsigned_abs() <= TOLERANCE_PPM * 1000;
-                    if ppb.abs() > worst.abs() {
-                        worst = ppb;
-                    }
-                }
-                _ => log::info!("pps: capture {} at TG1 {v}", s.captures),
-            }
-            if s.captures == CHECK_CAPTURES {
-                CHECKED.signal((ok, worst));
+    let mut next = async |every| {
+        loop {
+            Timer::after(every).await;
+            let v = timer.latched();
+            if v != last {
+                last = v;
+                let spacing = prev.map(|p| v.wrapping_sub(p) & esp32p4_etm::TIMER_MASK);
+                prev = Some(v);
+                return spacing;
             }
         }
+    };
+
+    let mut worst = 0i64;
+    for _ in 0..CHECK_CAPTURES {
+        if let Some(ticks) = next(CHECK_POLL).await {
+            let ppb = error_ppb(ticks, TICKS_PER_SEC / CHECK_HZ);
+            if ppb.abs() > worst.abs() {
+                worst = ppb;
+            }
+        }
+        count(None);
     }
+    CHECKED.signal((worst.unsigned_abs() <= TOLERANCE_PPM * 1000, worst));
+
+    // CTRL is in range.
+    let _ = clock.pps_fixed(CTRL);
+    // The first capture after the change ends no whole second.
+    next(POLL).await;
+    loop {
+        let ppb = next(POLL).await.map(|t| error_ppb(t, TICKS_PER_SEC));
+        count(ppb);
+    }
+}
+
+/// Counts a capture and, given one, its spacing's error.
+fn count(ppb: Option<i64>) {
+    critical_section::with(|cs| {
+        let cell = STATS.borrow(cs);
+        let mut s = cell.get();
+        s.captures = s.captures.wrapping_add(1);
+        if let Some(ppb) = ppb {
+            s.last_ppb = ppb;
+            if ppb.unsigned_abs() > TOLERANCE_PPM * 1000 {
+                s.off = s.off.wrapping_add(1);
+            }
+        }
+        cell.set(s);
+    });
 }
 
 /// The status line's PPS field: captures since boot, the last spacing's error and the

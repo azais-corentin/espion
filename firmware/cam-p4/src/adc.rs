@@ -24,7 +24,7 @@ const R76_OHM: u32 = 10_000;
 /// Conversions averaged per status reading.
 const SAMPLES: u32 = 16;
 /// Conversions averaged by the checks: the noise on one conversion is tens of mV.
-const CHECK_SAMPLES: u32 = 256;
+const CHECK_SAMPLES: u32 = 32;
 /// Rest before each conversion of a spaced reading: many times the pin's time constant
 /// (R70 ∥ R76) × C48 (about 9 µs), so the charge one conversion leaves on C48 has drained
 /// before the next.

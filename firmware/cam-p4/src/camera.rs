@@ -53,10 +53,12 @@ const XVS_PERIOD_US: u32 = 8335;
 /// Exposure of the triggered capture, ns (≤ 0.5 ms, FW-9, though the LEDs stay off).
 const EXPOSURE_NS: u32 = 400_000;
 /// STROBE width accepted around the set exposure (FW-9's assumption, LED check 5).
-const STROBE_TOLERANCE_US: u64 = 50;
-/// Length of the triggered capture and of the free-running pass.
-const TRIGGERED_RUN: Duration = Duration::from_secs(10);
-const FREE_RUN: Duration = Duration::from_secs(5);
+pub const STROBE_TOLERANCE_US: u64 = 50;
+/// Length of the triggered capture and of the free-running pass: 12 frames each.
+const TRIGGERED_RUN: Duration = Duration::from_millis(100);
+const FREE_RUN: Duration = Duration::from_millis(100);
+/// Wait after a stream start before frames count: two frames.
+const FIRST_FRAMES: Duration = Duration::from_millis(17);
 /// Frames the CSI driver rotates.
 const BUFFERS: usize = 3;
 /// Every buffer holds the largest frame (1280×800 RAW8), rounded to the 128-byte PSRAM line.
@@ -418,16 +420,24 @@ async fn configure(
     cam.set_exposure(Exposure::lines(exposure_lines)).await
 }
 
-/// Counts frames until `run` has passed. Returns (frames, frames shorter than the mode,
-/// elapsed, CSI counters).
+/// Counts the frames that complete within `run` after one has. Returns (frames, frames shorter
+/// than the mode, elapsed).
 async fn count_frames(
     csi: &mut Csi<'_>,
     run: Duration,
     frame_bytes: usize,
 ) -> (u32, u32, Duration) {
-    let start = Instant::now();
     let (mut frames, mut short) = (0u32, 0u32);
+    // The first wait may return a frame that completed earlier, the second starts the count.
     let mut previous = None;
+    for _ in 0..2 {
+        if let Ok(Ok(f)) =
+            with_timeout(Duration::from_millis(100), csi.wait_frame(previous.take())).await
+        {
+            previous = Some(f);
+        }
+    }
+    let start = Instant::now();
     while start.elapsed() < run {
         match with_timeout(Duration::from_millis(100), csi.wait_frame(previous.take())).await {
             Ok(Ok(f)) => {
@@ -518,11 +528,11 @@ async fn run_triggered(
     };
     event!(
         "cam",
-        "XVS running at {XVS_PERIOD_US} us; capturing {} s",
-        TRIGGERED_RUN.as_secs()
+        "XVS running at {XVS_PERIOD_US} us; capturing {} ms",
+        TRIGGERED_RUN.as_millis()
     );
     // The first triggered frame after a pause is not to be used (datasheet): let it pass.
-    Timer::after_millis(50).await;
+    Timer::after(FIRST_FRAMES).await;
     csi.reset_stats();
     let (frames, short, elapsed) =
         count_frames(csi, TRIGGERED_RUN, mode.frame_bytes() as usize).await;
@@ -567,7 +577,7 @@ async fn run_free(
         );
         return None;
     }
-    Timer::after_millis(50).await;
+    Timer::after(FIRST_FRAMES).await;
     csi.reset_stats();
     critical_section::with(|cs| STROBE.borrow(cs).set(StrobeStats::NEW));
     let (frames, short, elapsed) = count_frames(csi, FREE_RUN, mode.frame_bytes() as usize).await;

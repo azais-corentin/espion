@@ -16,6 +16,7 @@
 #![deny(clippy::large_stack_frames)]
 
 use embassy_executor::Spawner;
+use embassy_futures::join::join4;
 use embassy_time::{Duration, Instant, Timer};
 use esp_backtrace as _;
 use esp_hal::clock::CpuClock;
@@ -43,10 +44,6 @@ mod status_led;
 
 /// How often the status line is logged.
 const STATUS_PERIOD: Duration = Duration::from_secs(5);
-/// Wait at boot before the first log line, for a host that has just reset the board to open
-/// the USB port again.
-const HOST_ATTACH_WAIT: Duration = Duration::from_secs(2);
-
 #[allow(
     clippy::large_stack_frames,
     reason = "once at boot: its future holds every check's"
@@ -67,10 +64,6 @@ async fn main(spawner: Spawner) -> ! {
 
     let timg0 = TimerGroup::new(p.TIMG0);
     esp_rtos::start(timg0.timer0, p.FROM_CPU_INTR0);
-
-    // A host monitor resets the chip and USB enumerates again; what is logged before it
-    // reads is lost. The pins are safe meanwhile, and the PHY stays in reset.
-    Timer::after(HOST_ATTACH_WAIT).await;
 
     log::info!(
         "espion-cam bring-up, cam-p4 {} ({})",
@@ -103,13 +96,6 @@ async fn main(spawner: Spawner) -> ! {
     phy::check_mdio(p.GPIO31.reborrow(), p.GPIO52.reborrow());
 
     let psram = chip::psram(p.PSRAM);
-    let mut led_k = adc::LedKSense::new(p.ADC1, p.GPIO23, p.GPIO20);
-    let adc_zero = led_k.check_reference().await;
-    led_k.check_idle(adc_zero).await;
-    adc::LED_K.lock().await.replace(led_k);
-
-    imu::start(spawner, p.I2C0, p.GPIO3, p.GPIO4, p.GPIO51).await;
-
     let emac = net::start(
         spawner,
         net::Pins {
@@ -126,23 +112,37 @@ async fn main(spawner: Spawner) -> ! {
         },
     )
     .await;
-    pps::start(spawner, emac.as_ref(), p.GPIO32, p.GPIO33).await;
+    // Side by side: each mostly waits, on its own peripherals.
+    let sense = async {
+        let mut led_k = adc::LedKSense::new(p.ADC1, p.GPIO23, p.GPIO20);
+        let zero = led_k.check_reference().await;
+        led_k.check_idle(zero).await;
+        adc::LED_K.lock().await.replace(led_k);
+    };
+    let camera = async {
+        if let Some(xvs_rmt) = rmt_xvs {
+            camera::run(
+                &mut safe.camera,
+                camera::Resources {
+                    i2c: p.I2C1,
+                    vdma: p.VDMA_CH0,
+                    strobe: p.GPIO12,
+                    xvs_rmt,
+                    psram,
+                },
+            )
+            .await;
+        }
+    };
+    join4(
+        sense,
+        imu::start(spawner, p.I2C0, p.GPIO3, p.GPIO4, p.GPIO51),
+        pps::start(spawner, emac.as_ref(), p.GPIO32, p.GPIO33),
+        camera,
+    )
+    .await;
 
-    if let Some(xvs_rmt) = rmt_xvs {
-        camera::run(
-            &mut safe.camera,
-            camera::Resources {
-                i2c: p.I2C1,
-                vdma: p.VDMA_CH0,
-                strobe: p.GPIO12,
-                xvs_rmt,
-                psram,
-            },
-        )
-        .await;
-    }
-
-    report::summary();
+    report::finish();
 
     #[cfg(feature = "boost-test")]
     if let (Some(emac), Some(ch)) = (emac.as_ref(), rmt_bst) {

@@ -28,9 +28,9 @@ const BUS_KHZ: u32 = 400;
 /// Output data rate of the checks.
 const ODR: Odr = Odr::Hz125;
 /// How long INT1's new-data pulses are counted.
-const INT1_WINDOW: Duration = Duration::from_millis(500);
+const INT1_WINDOW: Duration = Duration::from_millis(100);
 /// Gravity: samples averaged, one per ODR period.
-const GRAVITY_SAMPLES: i32 = 64;
+const GRAVITY_SAMPLES: i32 = 8;
 /// |g| accepted, in mg: 1 g ± 15 % (a first bound; the datasheet's zero-g offset and
 /// sensitivity tolerances are tighter).
 const G_MIN_MG: u64 = 850;

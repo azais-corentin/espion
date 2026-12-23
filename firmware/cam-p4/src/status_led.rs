@@ -32,7 +32,7 @@ const T_LONG: u16 = 25;
 /// Latch time between frames (≥ 80 µs, p.6).
 const LATCH: Duration = Duration::from_micros(100);
 /// How long each colour of the boot cycle shows.
-const CYCLE_STEP: Duration = Duration::from_secs(1);
+const CYCLE_STEP: Duration = Duration::from_millis(80);
 /// The level of the status colours (of 255): readable, not glaring (lowered on the first board, 2026-12-12).
 const STATUS_LEVEL: u8 = 16;
 
@@ -193,7 +193,7 @@ async fn run(mut led: StatusLed) -> ! {
         },
         "d1.cycle",
         "board 17, MCU 7",
-        "{sent} of 4 colours sent (red, green, blue, white, 1 s each): confirm on the board"
+        "{sent} of 4 colours sent (red, green, blue, white): confirm on the board"
     );
 
     loop {

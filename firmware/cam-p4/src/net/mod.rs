@@ -27,7 +27,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 use embassy_executor::Spawner;
 use embassy_net::{Config, Ipv6Address, Ipv6Cidr, Runner, Stack, StackResources, StaticConfigV6};
-use embassy_time::{Duration, Instant, Timer, with_timeout};
+use embassy_time::{Duration, Instant, Timer};
 use esp_hal::Blocking;
 use esp_hal::ethernet::clock::ExternalRefClock;
 use esp_hal::ethernet::{Ethernet, EthernetDmaStorage, RmiiPinBundle};
@@ -37,17 +37,17 @@ use esp_hal::peripherals::{
 };
 use static_cell::ConstStaticCell;
 
-use crate::report::Verdict;
+use crate::report::{self, Verdict};
 use crate::{check, chip, event, status_led};
 
 use eth::{IC_EVERY, RING_BYTES, RX_DESCRIPTORS, TX_DESCRIPTORS};
-use ip101::{LINK_POLL, Report, report};
+use ip101::{LINK_POLL, Report, report as phy_report};
 
 /// Prefix length of the link-local address.
 const PREFIX_LEN: u8 = 64;
 /// Socket slots of the stack: the echo service's, and the boost test's commands.
 const SOCKETS: usize = if cfg!(feature = "boost-test") { 2 } else { 1 };
-/// How long [`start`] waits for the link (`eth.link`).
+/// How long after the EMAC's start the link may take (`eth.link`).
 const LINK_TIMEOUT: Duration = Duration::from_secs(10);
 /// GPIO50 reads taken before the EMAC starts: a running 50 MHz REF_CLK reads both levels.
 const REF_CLK_SAMPLES: u32 = 10_000;
@@ -119,8 +119,8 @@ static EMAC_RUNNING: AtomicBool = AtomicBool::new(false);
 type Driver = eth::Eth;
 
 /// Checks REF_CLK, brings up the EMAC and the stack (`eth.emac`), spawns the runner, the link
-/// task and the echo service on `spawner`, and waits up to [`LINK_TIMEOUT`] for the link
-/// (`eth.link`). `None` if the EMAC did not come up.
+/// task (which judges `eth.link`: the auto-negotiation outlasts the other checks) and the echo
+/// service on `spawner`. `None` if the EMAC did not come up.
 #[allow(
     clippy::large_stack_frames,
     reason = "once at boot, in `main`'s future on the main stack; the runner (with esp-hal's \
@@ -144,38 +144,6 @@ pub async fn start(spawner: Spawner, mut pins: Pins) -> Option<EmacUp> {
     spawner.spawn(net_task(runner).unwrap());
     spawner.spawn(link_task().unwrap());
     echo::start(spawner, stack);
-    let t0 = Instant::now();
-    if with_timeout(LINK_TIMEOUT, stack.wait_link_up())
-        .await
-        .is_ok()
-    {
-        let r = report();
-        check!(
-            Verdict::Pass,
-            "eth.link",
-            "eth 1, board 21",
-            "up after {} ms: {} Mbit/s {} duplex (BMSR {:04x}, ANAR {:04x}, ANLPAR {:04x})",
-            t0.elapsed().as_millis(),
-            if r.speed_100 { 100 } else { 10 },
-            if r.full_duplex { "full" } else { "half" },
-            r.bmsr,
-            r.anar,
-            r.anlpar
-        );
-        check_counters("after link-up");
-    } else {
-        let r = report();
-        check!(
-            Verdict::Fail,
-            "eth.link",
-            "eth 1, board 21",
-            "no link in {} s (BMSR {:04x}, ANAR {:04x}, ANLPAR {:04x})",
-            LINK_TIMEOUT.as_secs(),
-            r.bmsr,
-            r.anar,
-            r.anlpar
-        );
-    }
     Some(EmacUp { stack })
 }
 
@@ -230,7 +198,7 @@ fn bring_up(p: Pins, ref_clk_high: u32) -> Option<(Stack<'static>, Runner<'stati
         }
     };
     let (eth, opmode) = eth::Eth::take_over(hal);
-    let id = report().id;
+    let id = phy_report().id;
     check!(
         Verdict::Pass,
         "eth.emac",
@@ -264,18 +232,57 @@ async fn net_task(mut runner: Runner<'static, Driver>) -> ! {
 }
 
 /// Wakes the runner every [`LINK_POLL`] so the PHY's link is read, and reports each link change
-/// (`EVENT eth.link`, `eth.mdix`, D1's blink).
+/// (`EVENT eth.link`, `eth.mdix`, D1's blink). The first link is `eth.link`'s PASS; none within
+/// [`LINK_TIMEOUT`] its FAIL.
 #[embassy_executor::task]
 async fn link_task() -> ! {
     let mut seen = 0;
+    let start = Instant::now();
+    let mut judged = false;
     loop {
         Timer::after(LINK_POLL).await;
         ip101::LINK_WAKER.wake();
-        let r = report();
+        let r = phy_report();
         if r.changes != seen {
             seen = r.changes;
             link_changed(&r);
         }
+        if !judged && (r.up || start.elapsed() > LINK_TIMEOUT) {
+            judged = true;
+            judge_link(&r, start.elapsed());
+            // Again, with the link, for a monitor that opened the port after the boot checks.
+            report::summary();
+        }
+    }
+}
+
+/// `eth.link`, `after` the EMAC's start.
+#[inline(never)]
+fn judge_link(r: &Report, after: Duration) {
+    if r.up {
+        check!(
+            Verdict::Pass,
+            "eth.link",
+            "eth 1, board 21",
+            "up after {} ms: {} (BMSR {:04x}, ANAR {:04x}, ANLPAR {:04x})",
+            after.as_millis(),
+            r.link(),
+            r.bmsr,
+            r.anar,
+            r.anlpar
+        );
+        check_counters("after link-up");
+    } else {
+        check!(
+            Verdict::Fail,
+            "eth.link",
+            "eth 1, board 21",
+            "no link in {} s (BMSR {:04x}, ANAR {:04x}, ANLPAR {:04x})",
+            LINK_TIMEOUT.as_secs(),
+            r.bmsr,
+            r.anar,
+            r.anlpar
+        );
     }
 }
 
@@ -377,7 +384,7 @@ fn check_counters(when: &str) {
 pub fn status() -> Status {
     Status {
         running: EMAC_RUNNING.load(Ordering::Relaxed),
-        link: report(),
+        link: phy_report(),
         errors: Errors::now(),
         echo: echo::rates(),
     }

@@ -21,8 +21,8 @@ espflash flash --chip esp32p4 -p /dev/ttyACM0 target/riscv32imafc-unknown-none-e
 espflash monitor --chip esp32p4 -p /dev/ttyACM0 --non-interactive   # resets the chip
 ```
 
-The firmware waits 2 s for a host to attach before its banner, so a monitor that resets the chip
-sees the whole sequence. Only one program may hold the port at a time.
+A monitor that opens the port after the first checks misses their lines: the summary printed once
+the link is up repeats every verdict. Only one program may hold the port at a time.
 
 From the host, on the interface the board's Ethernet is on (`host/espion-bringup`):
 
@@ -51,7 +51,9 @@ are the first-board checks of `mcu.md`, `ethernet.md`, `imu.md`, `camera.md`, `l
 
 ## Checks
 
-In boot order.
+The boot checks take about 0.6 s: they confirm that a known board still works, so each runs
+briefly, side by side where it can. The Ethernet link takes about 2.5 s to negotiate; its checks
+come after, and the summary is then printed again.
 
 | ID | Covers | What it does |
 |---|---|---|
@@ -62,10 +64,10 @@ In boot order.
 | `pwr.src` | board 3, 4 | `PWR_SRC`: PoE or USB (INFO); a falling edge later runs FW-7's power-down and logs `EVENT pwr.src` |
 | `eth.phy_reset` | eth 5 | `PHY_RST_N` low 20 ms, released, 20 ms before MDIO; GPIO28 left unpulled (the CRS_DV strap) |
 | `eth.mdio_id` | eth 4, board 21 | Bit-banged MDIO (needs no REF_CLK): the IP101G's ID at address 1, BMCR, BMSR |
-| `chip.psram` | MCU | All 32 MiB of PSRAM, two patterns, through the cache |
+| `chip.psram` | MCU | PSRAM sampled over its 32 MiB: all of the first 16 KiB, then one word every 16 KiB; two patterns, read back from the chip |
 | `adc.reference` | board 11 | ADC zero and top on the unconnected GPIO20 with its internal pull-down, then pull-up (INFO: characterises the ADC calibration) |
 | `led.k_sense_idle` | board 11 | `LED_K_SENSE` with the boost off, against the ADC zero (INFO, see Findings) |
-| `d1.cycle` | board 17, MCU 7 | D1 red, green, blue, white, 1 s each (INFO: confirm the colours) |
+| `d1.cycle` | board 17, MCU 7 | D1 red, green, blue, white, 80 ms each (INFO: confirm the colours) |
 | `d1.rmt` | board 17 | Only when D1's RMT channel fails |
 | `imu.recovery` | IMU 1 | FW-20: 9 SCL clocks and a STOP, then a soft reset |
 | `imu.partid` | IMU 1, board 23 | MSA3S02 PARTID 0x13 at 0x62, 400 kHz, internal pulls off |
@@ -76,10 +78,10 @@ In boot order.
 | `eth.link` | eth 1, board 21 | Link up, speed and duplex, BMSR/ANAR/ANLPAR |
 | `eth.counters` | eth 2, board 21 | RX descriptor errors, missed frames, TX errors: after link-up and after each echo burst |
 | `eth.mdix` | eth 1, board 21 | MDI or MDI-X and the polarity bit, page 16 register 18 (INFO) |
-| `pps.capture` | MCU 8 | The EMAC's PPS out on GPIO32, back in on GPIO33, captured by TG1 through ETM: one capture a second, each 1 s apart within ±10 ppm |
+| `pps.capture` | MCU 8 | The EMAC's PPS out on GPIO32, back in on GPIO33, captured by TG1 through ETM: six captures at 64 Hz, evenly spaced within ±10 ppm; then one pulse a second for the status line |
 | `cam.probe` | board 15, camera 2 | `CAM_EN` on (low), SCCB recovery, OV9281 chip ID at either address; SKIP without a module |
-| `cam.capture` | board 14, camera 5 | 640×400 RAW8 binned, triggered by XVS from an RMT loop at 120 Hz, 10 s: frames against XVS edges, CSI host, bridge and DMA error counters |
-| `cam.capture_full` | board 14, camera 5 | 1280×800 RAW8 free-running at 120 fps, 5 s, CSI at 2 × 800 Mbit/s: the same counters |
+| `cam.capture` | board 14, camera 5 | 640×400 RAW8 binned, triggered by XVS from an RMT loop at 120 Hz, 0.1 s: frames against XVS edges, CSI host, bridge and DMA error counters |
+| `cam.capture_full` | board 14, camera 5 | 1280×800 RAW8 free-running at 120 fps, 0.1 s, CSI at 2 × 800 Mbit/s: the same counters |
 | `cam.strobe` | board 13, camera 4, LED 5 | STROBE during the free-running pass: one pulse per frame, width within ±50 µs of the exposure, period |
 | `cam.off` | camera 3 | XVS low, sensor in standby, SCCB low, `CAM_EN` off (high) |
 
@@ -90,7 +92,7 @@ for `espion-bringup`.
 
 | D1 | Meaning |
 |---|---|
-| red, green, blue, white, 1 s each | `d1.cycle` at boot |
+| red, green, blue, white, 80 ms each | `d1.cycle` at boot |
 | dim white | sequence running |
 | dim green | every check passed, on PoE |
 | dim amber | every check passed, on USB only |
