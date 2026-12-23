@@ -7,8 +7,10 @@
 //!
 //! - an operation, reply or error keeps its place in its enum for good, and new ones go last
 //!   (a receiver that does not know one answers [`Refusal::Unsupported`], or ignores it);
-//! - the fields of [`Hello`] and of the update operations ([`Op::Hello`] to [`Op::Reboot`])
-//!   never change. The others may change with [`VERSION`]'s next value, and only then.
+//! - no field of one that exists ever changes: what needs other fields is a new operation or
+//!   reply;
+//! - the header's version ([`VERSION`]) is for people who look at the traffic. A receiver does not
+//!   check it, or a new number would cut off every board in the field.
 //!
 //! The host talks first. Each request carries a sequence number the response echoes, and the
 //! host repeats a request until it is answered: every operation can be received twice. Those
@@ -27,7 +29,7 @@ pub const PORT: u16 = 5011;
 /// First two bytes of every management datagram: `"EM"`.
 pub const MAGIC: [u8; 2] = *b"EM";
 
-/// Version of the management protocol.
+/// Version of the management protocol; not checked (see above).
 pub const VERSION: u8 = 1;
 
 /// Largest UDP payload, as the camera stream's.
@@ -416,9 +418,6 @@ fn read_header(datagram: &[u8]) -> Result<(u8, &[u8]), Error> {
     if header[..2] != MAGIC {
         return Err(Error::Magic);
     }
-    if header[2] != VERSION {
-        return Err(Error::Version(header[2]));
-    }
     Ok((header[3], body))
 }
 
@@ -535,6 +534,21 @@ mod tests {
         let datagram = [b'E', b'M', VERSION, 1, 0xAC, 0x02, 99];
         assert_eq!(Request::decode(&datagram), Err(Error::Body));
         assert_eq!(sequence(&datagram), Some(300));
+    }
+
+    #[test]
+    fn another_version_is_understood() {
+        let mut buf = [0; 16];
+        let hello = Request {
+            seq: 5,
+            op: Op::Hello,
+        };
+        let n = hello.encode(&mut buf).unwrap().len();
+        for version in [0, 2, 255] {
+            buf[2] = version;
+            assert_eq!(Request::decode(&buf[..n]), Ok(hello));
+            assert_eq!(sequence(&buf[..n]), Some(5));
+        }
     }
 
     #[test]

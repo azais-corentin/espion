@@ -58,8 +58,8 @@ Instructions for coding agents working in this repo. Read `docs/architecture.md`
 
 - `crates/espion-proto` is the single source of truth for the UDP format. Any change bumps
   the protocol version and updates `docs/protocol.md` (layout and changelog) in the same
-  commit. Board management (`mgmt`) has its own version and only grows: never change its
-  `Hello` or its update operations, or boards in the field can't be updated any more.
+  commit. Board management (`mgmt`) is apart and only grows: never change a message that exists
+  (add an operation or reply at the end), or boards in the field can't be updated any more.
 - `cam-p4` and the host apps use `espion-proto` types. Don't define a second copy of a
   wire type.
 
