@@ -1,8 +1,8 @@
 # Host workspace. Builds for the host target only.
 #
 # The firmware crates (cam-p4, esp32p4-cache, esp32p4-csi, esp32p4-emac-ptp, esp32p4-etm,
-# esp32p4-jpeg, esp32p4-perf, esp32p4-pie, espion-core1, espion-vision, msa3s02, ov9281,
-# poc-p4-eth, poc-p4-stream) are excluded:
+# esp32p4-jpeg, esp32p4-perf, esp32p4-pie, espion-core1, espion-ota, espion-vision, msa3s02,
+# ov9281, poc-p4-eth, poc-p4-stream) are excluded:
 # they have their own target, runner and lockfile, and are built from their own directories.
 [workspace]
 resolver = "3"
@@ -17,6 +17,7 @@ exclude  = [
   "firmware/esp32p4-perf",
   "firmware/esp32p4-pie",
   "firmware/espion-core1",
+  "firmware/espion-ota",
   "firmware/espion-vision",
   "firmware/msa3s02",
   "firmware/ov9281",
@@ -42,18 +43,23 @@ espion-sim   = { path = "host/espion-sim" }
 ov9281       = { path = "firmware/ov9281" }
 # Marker blob detector (no_std), for the fake camera; outside the workspace as ov9281.
 espion-vision = { path = "firmware/espion-vision" }
+# The board's update logic and crash report (no_std); outside the workspace as ov9281.
+espion-ota   = { path = "firmware/espion-ota" }
 postcard     = { version = "1.1.3", default-features = false }
 serde        = { version = "1.0.229", default-features = false, features = ["derive"] }
 
 # Host only
+addr2line          = "0.27"
 anyhow             = "1.0.104"
 axum               = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "ws"] }
 clap               = { version = "4.6.7", features = ["derive"] }
 eframe             = "0.37.0"
 jpeg-encoder       = "0.7.1"
 nalgebra           = "0.35.0"
+object             = { version = "0.40", default-features = false, features = ["compression", "read"] }
 png                = "0.18.1"
 serde_json         = "1.0.154"
+sha2               = { version = "0.11", default-features = false }
 socket2            = "0.6.5"
 tokio              = { version = "1.54.1", features = ["macros", "net", "rt-multi-thread", "time"] }
 toml               = "1.2.2"

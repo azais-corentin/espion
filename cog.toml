@@ -23,6 +23,8 @@ scopes = [
   "proto",
   # firmware/cam-p4.
   "cam-p4",
+  # firmware/bootloader: ESP-IDF's second-stage bootloader with rollback, for cam-p4.
+  "bootloader",
   # firmware/esp32p4-cache: cache maintenance behind a cross-core lock, and cache prefetch.
   "esp32p4-cache",
   # firmware/esp32p4-csi.
@@ -37,6 +39,8 @@ scopes = [
   "esp32p4-perf",
   # firmware/esp32p4-pie: PIE vector instruction encoders and kernels for the P4.
   "esp32p4-pie",
+  # firmware/espion-ota: slot choice, image checks and crash report of cam-p4's updates.
+  "espion-ota",
   # firmware/espion-core1: the blob detector on a bare second core of the P4.
   "espion-core1",
   # firmware/espion-vision: blob detector (threshold, connected components, centroids).
@@ -56,7 +60,7 @@ scopes = [
   "sync",
   # host/espion-sim: simulated camera boards, the simulated rig and its ground truth.
   "sim",
-  # host/espion-bringup: the board bring-up's host side (find, UDP echo soak and ramp).
+  # host/espion-bringup: updates, logs and status of cam-p4 boards, and the bring-up's checks.
   "bringup",
   # host/poc-viewer: viewer and fake camera for the ESP32-P4-ETH camera stream.
   "poc-viewer",
