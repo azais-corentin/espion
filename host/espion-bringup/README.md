@@ -1,10 +1,56 @@
 # espion-bringup
 
-Ethernet checks of an espion-cam board running the bring-up firmware (`firmware/cam-p4`). The
-firmware answers UDP echo (RFC 862) on port 7 at its IPv6 link-local address and nothing else:
-every datagram goes back to its sender unchanged, up to 1452 bytes of payload (a 1500-byte IPv6
-packet). This tool finds the boards, then loads the link with checked datagrams for a short,
-bounded time.
+An espion-cam board running `firmware/cam-p4`, from the host over Ethernet: firmware updates, the live
+log, status and crash reports on one or all boards; and checks of the hardware, with checked
+datagrams against the board's UDP echo and the LED boost under a current guard.
+
+## Boards over Ethernet
+
+```sh
+espion-bringup update cam-p4.elf --board all   # --follow: then their logs
+espion-bringup logs                # from boot on, across restarts, until Ctrl-C; --modules
+espion-bringup status              # what runs, power, self-test; --checks lists them all
+espion-bringup reboot              # runs the self-test again; --previous: the other slot's firmware
+espion-bringup crash               # the saved crash report; --clear deletes it
+espion-bringup level cam_p4::net debug   # until the next restart; `all`: every module
+espion-bringup identify            # D1 flashes white and blue for 10 s
+espion-bringup peek 0x4ff20000 8   # RAM and registers, read only
+espion-bringup forget 78:74        # a board that is gone for good
+```
+
+`cargo run --release` in `firmware/cam-p4` builds, updates and follows the log in one go.
+
+**Which boards.** `--board 78:74` (the end of the MAC, repeatable) or `--board all`; else
+`ESPION_BOARDS`, the same separated by spaces or commas; else the only board found. With several found
+it lists them and stops. `--iface` looks on one interface, `--addr` at one address.
+
+**All boards.** They are updated at once, each on its own: one that fails doesn't stop the others. The
+tool remembers the boards it has seen, and names one that doesn't answer as missing. Exit status 0
+only if every board chosen runs the new image (`update`), or answered with no failed check (`status`).
+
+**How an update ends** on each board:
+
+| Result | Meaning |
+|---|---|
+| OK | The new image runs and was confirmed. Failed self-test checks are named |
+| ROLLED BACK | The new image failed and the previous one runs again; with the crash report |
+| REFUSED | Nothing changed; the reason follows |
+| LOST | No answer for 100 s |
+| MISSING | Known or named, but not found |
+
+An image confirmed there already is not sent again.
+
+**Files.** `$XDG_STATE_HOME/espion` (`~/.local/state/espion`) holds the boards seen and the ELF files of
+the last 40 images sent, which turn crash reports into source lines. A board flashed over USB has its
+ELF file there once the same file was given to `update`.
+
+The protocol is [Board management](../../docs/protocol.md#board-management).
+
+## Hardware checks
+
+The firmware answers UDP echo (RFC 862) on port 7 at its IPv6 link-local address: every datagram goes
+back to its sender unchanged, up to 1452 bytes of payload (a 1500-byte IPv6 packet). These commands
+find the boards that way, then load the link with checked datagrams for a short, bounded time.
 
 ## Usage
 
@@ -80,8 +126,8 @@ for 1452-byte datagrams.
 ### The board's side
 
 The board logs its own EMAC counters (missed frames, overflows, receive descriptor errors) and
-its echo counters over USB, in every status line and at the end of each soak; read them with
-`espflash monitor` next to the soak. A host-side loss with clean board counters points at the
+its echo counters in every status line and at the end of each soak; read them with
+`espion-bringup logs` next to the soak. A host-side loss with clean board counters points at the
 link or the host, a loss the board counted points at the board.
 
 ## The boost
@@ -131,3 +177,8 @@ dropping every Nth datagram and with nothing listening. They take under 2 s. The
 current guard (a short while holding, a single spike, the charging current against the current
 limit while ramping, a hard start's peak and its return), its reply parsing and the meter's
 report decoding have unit tests. `find` and `boost` need a real link and board and have no test.
+
+`tests/updates.rs` runs updates, rollbacks, restarts and the log against simulated boards on loopback
+(`fake`: the firmware's own `espion-ota` behind the protocol, with its simulated flash and bootloader):
+lost and repeated datagrams, images that panic, never answer or don't fit the board, several boards
+with one failing and one missing.

@@ -1,6 +1,6 @@
 [package]
 name         = "espion-bringup"
-description  = "espion-cam bring-up: finds the boards' UDP echo service and soaks their Ethernet with checked datagrams"
+description  = "espion-cam from the host: firmware updates, live logs and status over Ethernet, and checked datagrams against its UDP echo service"
 version      = "0.1.0"
 edition.workspace      = true
 rust-version.workspace = true
@@ -9,10 +9,14 @@ repository.workspace   = true
 publish.workspace      = true
 
 [dependencies]
+addr2line.workspace     = true
 anyhow.workspace        = true
 clap.workspace          = true
 espion-proto            = { workspace = true, features = ["std"] }
+espion-ota              = { workspace = true, features = ["sim"] }
 espion-server.workspace = true
+object.workspace        = true
+sha2.workspace          = true
 socket2.workspace       = true
 
 [lints]

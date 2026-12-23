@@ -1,10 +1,13 @@
-//! espion-bringup: the checks of an espion-cam board running the bring-up firmware, against
-//! its UDP echo service on port 7 and, in the `boost-test` build, its boost on port 5010.
+//! espion-bringup: an espion-cam board from the host. The commands of its management service
+//! ([`manage`]: `update`, `logs`, `status` …), and checks of the hardware against its UDP echo
+//! service on port 7 and, in the `boost-test` build, its boost on port 5010.
 //!
 //! - `find`: the boards on the link and their MACs.
 //! - `soak`: checked datagrams at a set rate for up to 30 s; PASS or FAIL.
 //! - `ramp`: short soaks at rising rates up to the first loss.
 //! - `boost`: the LED boost driven from stdin while a USB meter guards the input current.
+
+mod manage;
 
 use std::{
     io::{self, BufRead},
@@ -37,6 +40,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    #[command(flatten)]
+    Manage(manage::Manage),
     /// List the boards that answer UDP echo on port 7 of the link-local all-nodes group, each
     /// with the MAC its address is made from.
     Find {
@@ -137,6 +142,7 @@ fn rate(s: &str) -> Result<f64, String> {
 
 fn main() -> Result<ExitCode> {
     match Cli::parse().command {
+        Command::Manage(command) => manage::run(command),
         Command::Find { iface, timeout_ms } => run_find(iface.as_deref(), timeout_ms),
         Command::Soak {
             target,
