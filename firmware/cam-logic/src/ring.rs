@@ -56,10 +56,16 @@ impl<const N: usize> Ring<N> {
             self.start = self.start.wrapping_add((PREFIX + len) as u32);
             self.first = self.first.wrapping_add(1);
         }
-        for b in (record.len() as u16).to_le_bytes().iter().chain(record) {
-            self.buf[self.end as usize % N] = *b;
-            self.end = self.end.wrapping_add(1);
-        }
+        self.append(&(record.len() as u16).to_le_bytes());
+        self.append(record);
+    }
+
+    fn append(&mut self, bytes: &[u8]) {
+        let at = self.end as usize % N;
+        let (now, wrapped) = bytes.split_at(bytes.len().min(N - at));
+        self.buf[at..][..now.len()].copy_from_slice(now);
+        self.buf[..wrapped.len()].copy_from_slice(wrapped);
+        self.end = self.end.wrapping_add(bytes.len() as u32);
     }
 
     fn used(&self) -> usize {
@@ -114,9 +120,10 @@ impl<const N: usize> Ring<N> {
             return None;
         }
         let len = self.len_at(at.pos);
-        for (i, b) in out.get_mut(..len)?.iter_mut().enumerate() {
-            *b = self.byte(at.pos.wrapping_add((PREFIX + i) as u32));
-        }
+        let from = at.pos.wrapping_add(PREFIX as u32) as usize % N;
+        let (first, wrapped) = out.get_mut(..len)?.split_at_mut(len.min(N - from));
+        first.copy_from_slice(&self.buf[from..][..first.len()]);
+        wrapped.copy_from_slice(&self.buf[..wrapped.len()]);
         Some((at.seq, len, self.after(at)))
     }
 
