@@ -458,11 +458,11 @@ impl Mode {
             Height => self.height(),
             StrobeShift => match self.strobe() {
                 Strobe::Pulse { shift, .. } => shift,
-                Strobe::Off | Strobe::Exposure => 0,
+                Strobe::Off | Strobe::Exposure | Strobe::Within { .. } => 0,
             },
             StrobeSpan => match self.strobe() {
-                Strobe::Pulse { lines, .. } => lines,
-                Strobe::Off | Strobe::Exposure => self.default_exposure_lines(),
+                Strobe::Off => self.default_exposure_lines(),
+                strobe => strobe.lines(self.default_exposure_lines()),
             },
         }
     }

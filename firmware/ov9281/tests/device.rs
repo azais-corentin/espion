@@ -123,6 +123,23 @@ fn strobe_pulse_ignores_the_exposure() {
     assert_eq!(writes, [(0x3500, 0x00), (0x3501, 0x03), (0x3502, 0x20)]);
 }
 
+/// A pulse within the exposure follows it, `spare` lines shorter, at least 1 and at most `max`.
+#[test]
+fn strobe_within_ends_before_the_exposure() {
+    let within = triggered(Strobe::Within { spare: 4, max: 54 });
+    for (exposure, pulse) in [(100, 54), (30, 26), (5, 1), (2, 1)] {
+        let (result, writes) = writes_after_configure(&within, async |cam| {
+            cam.set_exposure(Exposure::lines(exposure)).await
+        });
+        assert_eq!(result, Ok(()));
+        assert_eq!(
+            writes[writes.len() - 2..],
+            [(0x3927, 0), (0x3928, pulse)],
+            "{exposure} lines"
+        );
+    }
+}
+
 /// Free-running with STROBE on: start and stop are the plain stream switch.
 #[test]
 fn free_running_strobe_mode_streams() {

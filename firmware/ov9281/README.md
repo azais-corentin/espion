@@ -172,7 +172,9 @@ Measured on one sensor (2026-12-23, `cam-p4`'s third board, 1280x800 at 30 and 1
   shifts 0 to 9, a quarter of it at 11 and none at 12: the exposure starts with STROBE's rising
   edge at shift 0, to within the LEDs' 5.6 us turn-on.
 
-So for a light source on STROBE, use `Strobe::Pulse` with shift 0 and expose at least 3 lines longer.
+So for a light source on STROBE, use `Strobe::Pulse` with shift 0 and expose at least 3 lines longer, or
+`Strobe::Within { spare, max }`, whose pulse follows the exposure, `spare` lines shorter and at most
+`max` lines long.
 
 `set_exposure` writes the span after the exposure. When the span takes effect against the
 one-frame exposure delay is not documented. The board's 0.5 ms LED limit is the firmware's to

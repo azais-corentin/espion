@@ -73,6 +73,32 @@ pub enum Strobe {
         /// Length, in lines.
         lines: u16,
     },
+    /// Output, one pulse per frame from the start of the integration, `spare` lines shorter than
+    /// the exposure and at most `max` lines long (at least 1); it follows every
+    /// [`set_exposure`](crate::Ov9281::set_exposure). For a light on STROBE: with at least 3 lines
+    /// to spare the pulse ends inside the exposure (README, STROBE).
+    Within {
+        /// Lines of exposure left after the pulse.
+        spare: u16,
+        /// Longest pulse, in lines.
+        max: u16,
+    },
+}
+
+impl Strobe {
+    /// Length of the pulse with an exposure of `exposure` lines, in lines (0: no pulse).
+    pub const fn lines(self, exposure: u16) -> u16 {
+        match self {
+            Self::Off => 0,
+            Self::Exposure => exposure,
+            Self::Pulse { lines, .. } => lines,
+            Self::Within { spare, max } => {
+                let l = exposure.saturating_sub(spare);
+                let l = if l > max { max } else { l };
+                if l == 0 { 1 } else { l }
+            }
+        }
+    }
 }
 
 /// Sensor system clock (PLL2 SCLK). HTS counts its cycles.
