@@ -9,8 +9,9 @@
 //!
 //! The same alarm reloads TG1 timer 1 with 0, and an edge of `STROBE` captures it. In a frame the
 //! LEDs don't light it is the rising one: the latch then holds the sensor's latency from `XVS` to
-//! the start of the exposure ([`LATENCY_READ`]). In a lit frame it is the falling one, which times
-//! the LEDs' pulse (FW-9). The LEDs ([`crate::leds`]) take their part of each frame from here.
+//! the start of the exposure. In a lit frame it is the falling one, which times the LEDs' pulse
+//! (FW-9). Which frame is next and which reading is whose, [`cam_logic::frames`] decides; the LEDs
+//! ([`crate::leds`]) take their part of each frame from here.
 //! (At boot that timer measures `STROBE`'s width instead, [`crate::camera::time_strobe`];
 //! [`Hardware::new`] takes it over.)
 //!
@@ -18,11 +19,9 @@
 
 use core::cell::RefCell;
 
-use cam_logic::budget::{
-    ARM_AHEAD_NS, FRAME_END_MAX_NS, FRAME_END_MIN_NS, LEFT_OUT_NS, LOOK_NS, READ_FROM_NS,
-    READ_TO_NS,
-};
-use cam_logic::servo::{Servo, TICK_NS, frame_ns};
+use cam_logic::budget::LOOK_NS;
+use cam_logic::frames::{Edge, FrameHw, Frames, Lamp, Light, Now, Started};
+use cam_logic::servo::{Servo, TICK_NS};
 use critical_section::Mutex;
 use embassy_time::{Duration, Instant, Timer};
 use esp_hal::gpio::{Level, Output, OutputConfig};
@@ -33,13 +32,11 @@ use esp32p4_etm::{CaptureTimer, Etm, GpioAction, GpioTask, TimerTask};
 use espion_proto::cam::FrameSync;
 
 use crate::boost::Boost;
-use crate::leds::{Gate, Leds};
-use crate::{camera, power, pps::Pps, stream};
+use crate::leds::Leds;
+use crate::{camera, pps::Pps, stream};
 
 /// How often the task looks at the timers.
 const TICK: Duration = Duration::from_micros(LOOK_NS as u64 / 1000);
-/// An alarm is set at least this far ahead, ticks.
-const MARGIN: u64 = ticks(ARM_AHEAD_NS);
 /// `XVS`'s pad and the GPIO ETM task channel that sets it.
 const XVS_GPIO: u8 = 7;
 const XVS_TASK: u8 = 0;
@@ -47,17 +44,6 @@ const XVS_TASK: u8 = 0;
 /// `STROBE`'s.)
 const ETM_XVS: u8 = 3;
 const ETM_LATENCY: u8 = 4;
-/// Frame starts kept to be matched with their frames, which arrive less than one period later.
-const STARTS: usize = 4;
-/// When a frame ends, ticks after its trigger.
-const FRAME_END: core::ops::Range<u64> = ticks(FRAME_END_MIN_NS)..ticks(FRAME_END_MAX_NS);
-/// When the latency is read, ticks after the trigger. `STROBE` rises twice a trigger (measured:
-/// 0.79 ms after it, the exposure, and again a readout later, at 4.76 ms), and the latch holds the
-/// last rise.
-const LATENCY_READ: core::ops::Range<u64> = ticks(READ_FROM_NS)..ticks(READ_TO_NS);
-/// Triggers farther apart than this, ticks: at least one was left out.
-const LEFT_OUT: u64 = ticks(LEFT_OUT_NS);
-
 /// The timers and the way from the alarm to `XVS`.
 pub struct Hardware {
     pps: Pps,
@@ -70,39 +56,13 @@ pub struct Hardware {
     strobe_end: EventId,
 }
 
-/// One frame start.
-#[derive(Clone, Copy)]
-struct Start {
-    k: u64,
-    tick: u64,
-    locked: bool,
-    leds: Gate,
-    /// Length of its STROBE pulse as set, ns.
-    pulse_ns: u32,
-    /// Timer 1 captures the edge of `STROBE` this frame wants.
-    prepared: bool,
-}
-
-/// What the task keeps to itself. Its work takes up to half a millisecond, out of the flash cache:
-/// too long to keep the interrupts waiting, the LEDs' above all.
-struct Frames {
-    servo: Servo,
-    /// The alarm set, until it fires.
-    armed: Option<Start>,
-    last: Option<Start>,
-    /// Timer 1's latch has been read for the last frame.
-    read: bool,
-}
-
 /// What it shares with the camera stream; every access is one short critical section.
 struct State {
     /// Frames are to be triggered.
     on: bool,
     /// Length of STROBE's pulses as set, ns.
     pulse_ns: u32,
-    starts: [Option<Start>; STARTS],
-    next_start: usize,
-    latency_ns: Option<u32>,
+    started: Started,
     stats: Stats,
     tick0: i64,
 }
@@ -171,9 +131,7 @@ impl Hardware {
             STATE.borrow_ref_mut(cs).replace(State {
                 on: false,
                 pulse_ns: 0,
-                starts: [None; STARTS],
-                next_start: 0,
-                latency_ns: None,
+                started: Started::new(),
                 stats: Stats::default(),
                 tick0,
             })
@@ -188,15 +146,88 @@ impl Hardware {
         })
     }
 
-    /// The edge of `STROBE` timer 1 captures from now on: its end, or its start.
-    fn capture(&self, end: bool) {
-        let (on, off) = if end {
-            (camera::ETM_STROBE_FALL, camera::ETM_STROBE_RISE)
-        } else {
-            (camera::ETM_STROBE_RISE, camera::ETM_STROBE_FALL)
+    /// The time, in ticks of the capture timer.
+    fn now(&self) -> u64 {
+        tick_at(self.tick0, Instant::now())
+    }
+}
+
+/// The board, for [`Frames`].
+struct Board<'a> {
+    hw: &'a Hardware,
+    xvs: &'a mut Output<'static>,
+}
+
+impl FrameHw for Board<'_> {
+    fn now(&mut self) -> u64 {
+        self.hw.now()
+    }
+
+    fn latch(&mut self) -> u64 {
+        self.hw.latency.latched()
+    }
+
+    fn strobe_high(&mut self) -> bool {
+        camera::strobe_high()
+    }
+
+    fn alarm_pending(&mut self) -> bool {
+        self.hw.pps.timer.alarm_enabled()
+    }
+
+    fn lower(&mut self) {
+        self.xvs.set_low();
+    }
+
+    fn arm(&mut self, at: u64, margin: u64) -> bool {
+        critical_section::with(|_| {
+            let ahead = self.hw.now() + margin < at;
+            if ahead {
+                self.hw.pps.timer.set_alarm(at);
+                self.hw.pps.timer.enable_alarm();
+            }
+            ahead
+        })
+    }
+
+    fn take(&mut self, edge: Edge, before: u64) -> bool {
+        let (on, off) = match edge {
+            Edge::Start => (camera::ETM_STROBE_RISE, camera::ETM_STROBE_FALL),
+            Edge::End => (camera::ETM_STROBE_FALL, camera::ETM_STROBE_RISE),
         };
-        self.etm.channel(off).disable();
-        self.etm.channel(on).enable();
+        critical_section::with(|_| {
+            let in_time = self.hw.now() < before;
+            if in_time {
+                self.hw.etm.channel(off).disable();
+                self.hw.etm.channel(on).enable();
+            }
+            in_time
+        })
+    }
+}
+
+/// The LEDs, for [`Frames`], in time since boot. `None`: this board has none to drive.
+struct Lit<'a> {
+    leds: Option<&'a mut Leds>,
+    tick0: i64,
+}
+
+impl Lamp for Lit<'_> {
+    fn light(&mut self, k: u64, pulse_ns: u32) -> Light {
+        let leds = self.leds.as_mut();
+        leds.map_or(Light::Unlit, |l| l.gate(k, pulse_ns))
+    }
+
+    fn expect(&mut self, start: u64, pulse_ns: u32) {
+        if let Some(leds) = &self.leds {
+            leds.read_in_pulse(micros_at(self.tick0, start), pulse_ns);
+        }
+    }
+
+    fn over(&mut self, start: u64, width_ns: Option<u32>) {
+        if let Some(leds) = &mut self.leds {
+            leds.pulse(micros_at(self.tick0, start), width_ns);
+        }
     }
 }
 
@@ -229,38 +260,20 @@ pub fn set_pulse(ns: u32) {
 /// whether every board left it dark. `None` if no trigger started it.
 pub fn frame(end: Instant, exposure_ns: u32) -> Option<(FrameSync, bool)> {
     with(|s| {
-        let end = tick_at(s.tick0, end);
-        let start = s
-            .starts
-            .iter()
-            .flatten()
-            .filter(|t| FRAME_END.contains(&end.saturating_sub(t.tick)))
-            .max_by_key(|t| t.tick)?;
-        let took = ((end - start.tick) * TICK_NS as u64 / 1000) as u32;
-        spread(&mut s.stats.frame_end_min, &mut s.stats.frame_end_max, took);
-        let latency = s.latency_ns?;
-        let light = if start.leds.lit {
-            start.pulse_ns
-        } else {
-            exposure_ns
-        };
+        let (frame, took_ns) = s.started.ended(tick_at(s.tick0, end))?;
+        spread(
+            &mut s.stats.frame_end_min,
+            &mut s.stats.frame_end_max,
+            took_ns / 1000,
+        );
+        let place = s.started.place(frame, exposure_ns)?;
         let sync = FrameSync {
-            k: start.k,
-            capture_ns: frame_ns(start.k) + u64::from(latency) + u64::from(light / 2),
-            locked: start.locked,
+            k: frame.k,
+            capture_ns: place.capture_ns,
+            locked: frame.locked,
         };
-        Some((sync, start.leds.dark))
+        Some((sync, frame.light == Light::Dark))
     })?
-}
-
-/// `ns` in ticks of the capture timers.
-const fn ticks(ns: u32) -> u64 {
-    ns as u64 / TICK_NS as u64
-}
-
-/// `ticks` of the capture timers, ns.
-fn nanos(ticks: u64) -> u32 {
-    u32::try_from(ticks * TICK_NS as u64).unwrap_or(u32::MAX)
 }
 
 /// Takes `v` into the spread `min..=max` (0: none yet).
@@ -308,12 +321,8 @@ pub async fn task(hw: Hardware, boost: Option<Boost>) -> ! {
         Level::Low,
         OutputConfig::default(),
     );
-    let mut f = Frames {
-        servo: Servo::new(),
-        armed: None,
-        last: None,
-        read: true,
-    };
+    let mut servo = Servo::new();
+    let mut frames = Frames::new();
     let mut set: Option<GpioTask> = None;
     let mut edge = hw.pps.timer.latched();
     loop {
@@ -336,115 +345,65 @@ pub async fn task(hw: Hardware, boost: Option<Boost>) -> ! {
                 ch.connect(hw.pps.timer.alarm_event(), task.task());
                 ch.enable();
                 set = Some(task);
-                f.last = None;
+                frames.restart();
             }
             (false, Some(task)) => {
                 hw.pps.timer.disable_alarm();
                 hw.etm.channel(ETM_XVS).disable();
                 task.release();
                 xvs.set_low();
-                f.armed = None;
+                frames.restart();
             }
             (_, kept) => set = kept,
         }
+        let triggering = set.is_some();
+        let board = Board {
+            hw: &hw,
+            xvs: &mut xvs,
+        };
+        let lit = Lit {
+            leds: leds.as_mut(),
+            tick0: hw.tick0,
+        };
         look(
-            &hw,
-            &mut f,
+            board,
+            lit,
+            &mut servo,
+            triggering.then_some(&mut frames),
             new_edge,
-            set.is_some(),
             pulse_ns,
-            &mut xvs,
-            leds.as_mut(),
         );
         if let Some(leds) = &mut leds {
-            let trigger = f
-                .last
-                .map(|l| Instant::from_micros(micros_at(hw.tick0, l.tick)));
+            let trigger = frames
+                .last()
+                .map(|l| Instant::from_micros(micros_at(hw.tick0, l)));
             let now = Instant::now();
             let (wanted, cleared) = stream::leds_wanted(now);
-            leds.tick(now, wanted, cleared, set.is_some(), trigger, pulse_ns);
+            leds.tick(now, wanted, cleared, triggering, trigger, pulse_ns);
         }
     }
 }
 
-/// Once the last frame's pulse is over: what timer 1 timed of it, and what the frame `next` wants.
-#[inline(never)]
-fn frame_over(
-    hw: &Hardware,
-    f: &mut Frames,
-    next: Start,
-    now: u64,
-    pulse_ns: u32,
-    mut leds: Option<&mut Leds>,
-) {
-    let Some(l) = f
-        .last
-        .filter(|l| !f.read && now.saturating_sub(l.tick) >= LATENCY_READ.start)
-    else {
-        return;
-    };
-    f.read = true;
-    // The latch and the pad first, then the time: however late this runs, a later pulse is never
-    // believed.
-    let latched = hw.latency.latched();
-    let running = camera::strobe_high();
-    let since = tick_at(hw.tick0, Instant::now()).saturating_sub(l.tick);
-    let in_time = l.prepared && since < LATENCY_READ.end;
-    // The trigger zeroes the timer, not its latch: a later count is of the frame before.
-    let seen = (in_time && (1..=since).contains(&latched)).then_some(nanos(latched));
-    let latency = with(|s| {
-        if let Some(ns) = seen
-            && !l.leds.lit
-        {
-            s.latency_ns = Some(ns);
-            spread(&mut s.stats.latency_min, &mut s.stats.latency_max, ns);
-        }
-        s.latency_ns
-    })
-    .flatten();
-    if let (true, Some(leds)) = (l.leds.lit, &mut leds) {
-        let start = micros_at(hw.tick0, l.tick) + u64::from(latency.unwrap_or(0) / 1000);
-        let width = latency.and_then(|latency| {
-            // No end yet: as long as this so far.
-            let end = seen.or((in_time && running).then_some(nanos(since)))?;
-            Some(end.saturating_sub(latency))
-        });
-        if width.is_none() {
-            // Perhaps no pulse came to lower it; the next one may be a dark frame's.
-            power::drop_led_en();
-        }
-        leds.pulse(start, width);
-    }
-    // This frame's pulse is over: what the next one wants.
-    hw.capture(next.leds.lit);
-    f.armed = Some(Start {
-        prepared: true,
-        ..next
-    });
-    if let (true, Some(leds), Some(latency)) = (next.leds.lit, leds, latency) {
-        let start = micros_at(hw.tick0, next.tick) + u64::from(latency / 1000);
-        leds.read_in_pulse(start, pulse_ns);
-    }
-}
-
-/// One look at the timers.
+/// One look at the timers. Its work takes up to half a millisecond, out of the flash cache: too
+/// long to keep the interrupts waiting, the LEDs' above all. `frames`: `None` while nothing is
+/// triggered.
 #[inline(never)]
 fn look(
-    hw: &Hardware,
-    f: &mut Frames,
+    mut board: Board<'_>,
+    mut lit: Lit<'_>,
+    servo: &mut Servo,
+    frames: Option<&mut Frames>,
     new_edge: Option<u64>,
-    on: bool,
     pulse_ns: u32,
-    xvs: &mut Output<'_>,
-    leds: Option<&mut Leds>,
 ) {
+    let hw = board.hw;
     let (ppt, steps) = (hw.reader.frequency_ppt(), hw.reader.steps());
     let settled = super::port::status().is_some_and(|s| s.settled && s.steps == steps);
     if let Some(tick) = new_edge {
         // Read together.
         let (net, now) = critical_section::with(|_| (hw.reader.now().as_nanos(), Instant::now()));
-        f.servo.edge(tick, tick_at(hw.tick0, now), net, ppt, steps);
-        let error = f.servo.error_ns();
+        servo.edge(tick, tick_at(hw.tick0, now), net, ppt, steps);
+        let error = servo.error_ns();
         with(|s| {
             s.stats.edges = s.stats.edges.wrapping_add(1);
             if error != i64::MAX {
@@ -453,59 +412,25 @@ fn look(
             }
         });
     }
-    let now = tick_at(hw.tick0, Instant::now());
-    let locked = settled && f.servo.locked(now, steps);
-    with(|s| s.stats.locked = locked);
-    if !on {
-        return;
-    }
-    if let Some(a) = f.armed {
-        if hw.pps.timer.alarm_enabled() {
-            frame_over(hw, f, a, now, pulse_ns, leds);
-            return;
-        }
-        // It fired. Locked then as well: the clock may have been stepped since it was set.
-        let a = Start {
-            locked: a.locked && locked,
-            ..a
+    let locked = settled && servo.locked(hw.now(), steps);
+    let seen = frames.map(|f| {
+        let now = Now {
+            servo,
+            ppt,
+            locked,
+            pulse_ns,
         };
-        xvs.set_low();
-        f.armed = None;
-        f.last = Some(a);
-        f.read = false;
-        with(|s| {
-            s.stats.triggered = s.stats.triggered.wrapping_add(1);
-            s.starts[s.next_start] = Some(a);
-            s.next_start = (s.next_start + 1) % STARTS;
-        });
-    }
-    let now = tick_at(hw.tick0, Instant::now());
-    let last = f.last.map(|l| l.tick);
-    let Some((k, tick)) = f.servo.next_frame(now, MARGIN, last, ppt) else {
-        return;
-    };
-    let leds = leds.map_or(Gate::default(), |l| l.gate(k, pulse_ns));
-    let set = critical_section::with(|_| {
-        // Not for a time that has passed since: the alarm would fire at once, late.
-        let ahead = tick_at(hw.tick0, Instant::now()) + MARGIN / 10 < tick;
-        if ahead {
-            hw.pps.timer.set_alarm(tick);
-            hw.pps.timer.enable_alarm();
-        }
-        ahead
+        f.look(&mut board, &mut lit, &now)
     });
-    if !set {
-        return;
-    }
-    if last.is_some_and(|l| tick - l > LEFT_OUT) {
-        with(|s| s.stats.skipped = s.stats.skipped.wrapping_add(1));
-    }
-    f.armed = Some(Start {
-        k,
-        tick,
-        locked,
-        leds,
-        pulse_ns,
-        prepared: false,
+    with(|s| {
+        s.stats.locked = locked;
+        let Some(seen) = seen else { return };
+        s.started.add(&seen);
+        if let Some(ns) = seen.latency_ns {
+            spread(&mut s.stats.latency_min, &mut s.stats.latency_max, ns);
+        }
+        let count = |n: &mut u32, one: bool| *n = n.wrapping_add(u32::from(one));
+        count(&mut s.stats.triggered, seen.started.is_some());
+        count(&mut s.stats.skipped, seen.left_out);
     });
 }

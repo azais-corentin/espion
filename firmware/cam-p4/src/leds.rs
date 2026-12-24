@@ -31,6 +31,7 @@ use cam_logic::budget::{
     BETWEEN_NS, FRAME_HZ, LED_PULSE_MIN_NS, PULSE_FAULT_NS, PULSE_MAX_NS, SAMPLE_HOLD_NS,
     SAMPLE_LEAD_NS, SAMPLE_SETTLE_NS,
 };
+use cam_logic::frames::Light;
 use cam_logic::headroom::{self, Headroom};
 use critical_section::Mutex;
 use embassy_time::{Duration, Instant};
@@ -158,14 +159,6 @@ pub fn report() -> Option<Report> {
     critical_section::with(|cs| REPORT.borrow(cs).get())
 }
 
-/// What the next frame will be.
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-pub struct Gate {
-    pub lit: bool,
-    /// Dark on every board, for the ambient light.
-    pub dark: bool,
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Phase {
     Off,
@@ -249,7 +242,7 @@ impl Leds {
 
     /// Decides whether the alarm just set for frame `k` lights it, with STROBE pulses of
     /// `pulse_ns`.
-    pub fn gate(&mut self, k: u64, pulse_ns: u32) -> Gate {
+    pub fn gate(&mut self, k: u64, pulse_ns: u32) -> Light {
         let dark = self.wanted && k % DARK_EVERY == DARK_EVERY - 1;
         self.earned_uj = (self.earned_uj + EARNED_UJ).min(EARNED_MAX_UJ);
         let mut lit = self.phase == Phase::On
@@ -264,11 +257,14 @@ impl Leds {
                 self.r.left_out = self.r.left_out.wrapping_add(1);
             }
         }
-        lit = power::gate(lit);
-        if lit {
+        if power::gate(lit) {
             self.r.pulses = self.r.pulses.wrapping_add(1);
+            Light::Lit
+        } else if dark {
+            Light::Dark
+        } else {
+            Light::Unlit
         }
-        Gate { lit, dark }
     }
 
     /// Has `LED_K` read at `at`: [`SAMPLE_LEAD_NS`] before the end of a pulse that starts at
@@ -286,6 +282,10 @@ impl Leds {
     /// A lit pulse is over: it started at `start_us` and lasted `width_ns` (`None`: not seen in
     /// time).
     pub fn pulse(&mut self, start_us: u64, width_ns: Option<u32>) {
+        if width_ns.is_none() {
+            // Perhaps no pulse came to lower it; the next one may be a dark frame's.
+            power::drop_led_en();
+        }
         let sample = sampler(|s| s.take(Kind::InPulse));
         self.asked_between = false;
         self.judged = None;

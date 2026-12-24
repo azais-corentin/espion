@@ -2,6 +2,7 @@
 //! out, the arithmetic and the rules are here, where the host can test them.
 //!
 //! - [`budget`]: the times of a frame, and the relations between them, checked by the compiler.
+//! - [`frames`]: which frame is triggered next, and which reading and picture is whose.
 //! - [`servo`]: network time against the capture timer, and the frame schedule.
 //! - [`steering`]: the controller that keeps a slave's PTP clock on its master's.
 //! - [`headroom`]: the LED boost's duty from the voltage left at the string's end.
@@ -10,7 +11,10 @@
 #![cfg_attr(not(test), no_std)]
 
 pub mod budget;
+pub mod frames;
 pub mod headroom;
 pub mod ring;
 pub mod servo;
+#[cfg(test)]
+mod sim;
 pub mod steering;
