@@ -1,5 +1,5 @@
-//! poc-viewer: live view and control of the OV9281 on the ESP32-P4-ETH proof of concept, over
-//! the camera stream of `espion-proto` (`docs/protocol.md`, "Camera stream").
+//! poc-viewer: live view and control of a camera board's OV9281 over the camera stream of
+//! `espion-proto` (`docs/protocol.md`, "Camera stream").
 //!
 //! The library holds everything but the window, so the tests run it without one:
 //!

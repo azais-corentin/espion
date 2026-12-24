@@ -1,7 +1,7 @@
 # espion-sim
 
 Simulated camera boards for the host's tracking pipeline: the board engine, which speaks the
-whole camera stream of `espion-proto` over UDP as `poc-p4-stream` does, and the simulated
+whole camera stream of `espion-proto` over UDP as `cam-p4` does, and the simulated
 rig that drives it. Host only; not part of the firmware.
 
 ## The board engine

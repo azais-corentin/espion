@@ -13,10 +13,11 @@ queue.
 Core 0 keeps the strip receiver's control half, the network and everything else, and watches
 core 1 through atomics.
 
-Used by `poc-p4-eth` (`RUN_CORE1`: bring-up, measurements, fault tests) and `poc-p4-stream`
-(`Service::BenchVision`: core 1 detecting on strips while core 0 sends at the wire rate;
-`Service::Stream`: the stream job on every frame of the modes it runs on strips; that crate's
-README, "Detection on core 1").
+Used by `cam-p4`: the stream job on every frame. The two other jobs (`Job::Detect`, `Job::Check`),
+`Monitor` and the features `stats` and `markers` were the bring-up, measurement and fault-test side
+of two proofs of concept whose code is gone; no firmware here uses them now. Their READMEs have what
+was measured with them (`firmware/poc-p4-eth/README.md`, "Detector on core 1";
+`firmware/poc-p4-stream/README.md`, "Detection on core 1" and "Co-load").
 
 ## Rules for code on core 1
 
@@ -148,7 +149,7 @@ and the monitor logs them.
 (`esp32p4_perf::marker::enable`) and its loop toggles them (`csrr`, `xor`, `csrw` of 0x805:
 no memory access, no lock); the module `markers` (core 0) routes channels to pads and checks
 them at boot. Without the feature the runner's code is unchanged (`mark` is empty). Pins,
-wiring and capture: the binaries' READMEs, "Marker pins".
+wiring and capture on the dev board: `firmware/poc-p4-eth/README.md`, "Marker pins".
 
 ## Build and test
 
@@ -164,6 +165,8 @@ list every reachable function, CSR access, ROM call, data reference and panic ca
 script of 2026-11-11 is `/tmp/p4perf-logs/TwoCore/walk.py`, not in the repository).
 
 ## Verified
+
+`poc-p4-eth` and `poc-p4-stream` are the proofs of concept above; the figures are in their READMEs.
 
 - Host: `spsc`'s 4 tests pass (`rustc --test`, 2026-11-11).
 - `poc-p4-eth`, `RUN_CORE1 = true`, after the move (2026-11-11,
@@ -188,7 +191,7 @@ script of 2026-11-11 is `/tmp/p4perf-logs/TwoCore/walk.py`, not in the repositor
   instruction-for-instruction those of the build before the change (llvm-objdump of both
   ELFs). On the board, the self-check read back 1561 edges of `MARKER_STRIP` and 120 of
   `MARKER_FRAME` in 1 s at 1280x800 RAW8 120 fps, none merged (`eth-core1-on2.log`); detect
-  mean 754 us with and without the feature (max 763 and 756 us). Figures in the binaries'
+  mean 754 us with and without the feature (max 763 and 756 us). Figures in the two
   READMEs, "Marker pins".
 - `FrameResult::lead` and `last_hold` (2026-11-21, `/tmp/p4perf-logs/DetectTiming/`): the
   walk of `poc-p4-stream`'s release build (`stream-new.walk`; `stream-markers-new.walk` with

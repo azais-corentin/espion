@@ -20,15 +20,14 @@ The grandmaster also drives its own XVS through its own PPS servo, like every ot
 - **Protocol**: IEEE 1588-2019 (PTPv2.1), run by [statime](https://github.com/pendulum-project/statime) as an
   ordinary clock. End-to-end delay mechanism, UDP multicast, event port 319, general port 320: IPv4 to
   224.0.1.129 (IGMP) on the product's DHCP network, or IPv6 link-local to `ff02::181` (MLD), which
-  `cam-p4` runs between the boards and `poc-p4-stream` against ptp4l; the timestamp matching handles
-  both. Domain 0.
+  `cam-p4` runs between the boards; the timestamp matching handles both. Domain 0.
 - **Clock**: each board's PTP clock is the EMAC system time. It advances by a sub-second increment on every
   tick of its reference clock, the 40 MHz crystal or PLL_F80M (12.5 ns), chosen by
   `HP_SYS_CLKRST_EMAC_PTP_REF_CLK_SRC_SEL` (TRM chapter 11). The firmware runs PLL_F80M with **binary
   rollover** (sub-seconds in units of 2⁻³¹ s) and an increment of 28 units (13.04 ns), the shortest that
   leaves 3 % of steering room: binary rollover is the one whose PPS gives regular rates above 1 Hz
   (section 2). statime steers its rate through the addend register and steps it when the offset is large.
-  Measured on the ESP32-P4-ETH (`firmware/poc-p4-stream/README.md`, "PTP checks"): the rate within ±0.2 ppm
+  Measured on the ESP32-P4-ETH (`firmware/poc-p4-stream/README.md`, "Measured: PTP clock checks"): the rate within ±0.2 ppm
   of the SYSTIMER at the nominal addend and at ±100 ppm off it; a step lands 2 to 10 increments short of
   the asked offset, a constant per configuration.
 - **Timestamps**: the EMAC stamps Sync and Delay_Req in hardware at the MII, on send and receive, so software

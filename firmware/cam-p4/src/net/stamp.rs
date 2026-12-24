@@ -1,6 +1,6 @@
 //! Hardware timestamps of PTP event frames, from the EMAC's DMA descriptors (`TDES6/7`,
 //! `RDES6/7`) to the PTP port, matched by message type, `sequenceId` and source port
-//! identity. From `poc-p4-stream`, `src/net/stamp.rs`.
+//! identity.
 //!
 //! - **RX:** the driver reads the stamp of every received frame that is a PTP event message
 //!   (UDP to port 319 over IPv6 or IPv4) before smoltcp sees it, and keeps it under the

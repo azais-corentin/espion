@@ -1,6 +1,5 @@
-//! The EMAC's DMA rings and the `embassy-net-driver` driver, in place of esp-hal's (from
-//! `poc-p4-stream`, `src/net/eth.rs`). Frames that carry a PTP event message get their hardware
-//! timestamp (`net::stamp`).
+//! The EMAC's DMA rings and the `embassy-net-driver` driver, in place of esp-hal's. Frames that
+//! carry a PTP event message get their hardware timestamp (`net::stamp`).
 //!
 //! esp-hal 1.2.2 still brings the EMAC up (`Ethernet::new` in blocking mode: clocks, the RMII
 //! pads, the DMA soft reset and bus mode, the MAC configuration and address, the PHY over

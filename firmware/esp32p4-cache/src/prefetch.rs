@@ -50,9 +50,9 @@
 //! statistics"); the data on that path was not checked]. Each register set exists once
 //! for the whole chip (the L1 data cache is shared by both cores), so one context, on one
 //! core, owns the autoload set-up and the manual preloads; these functions do not guard
-//! against a second owner. Open point: the detector's per-strip autoload (`poc-p4-eth`) and
-//! the stream's preload (`poc-p4-stream`) would share these registers if both ran in one
-//! firmware; that combination has not run.
+//! against a second owner. In `cam-p4` core 1 owns the L1 data autoload (`espion-core1`, per
+//! strip) and core 0 the manual L1 data preload (the stream's next datagram): separate
+//! registers, so none has two writers (crate README, "Under live DMA").
 
 use esp32p4::cache::RegisterBlock;
 

@@ -1,6 +1,5 @@
 //! statime 0.4 as an ordinary clock on the EMAC's PTP clock, over UDP/IPv6 to the link-local
-//! PTP group `ff02::181` (event port 319, general port 320), end-to-end delay, two-step. From
-//! `poc-p4-stream`, `src/ptp/port.rs`.
+//! PTP group `ff02::181` (event port 319, general port 320), end-to-end delay, two-step.
 //!
 //! One embassy task owns the port: it waits for a message on either socket, a TX stamp
 //! ([`stamp::TX_STAMPED`]) or the earliest of statime's timers and the BMCA tick, hands the

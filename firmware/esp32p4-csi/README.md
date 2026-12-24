@@ -22,7 +22,7 @@ operation).
 ## Memory-to-memory copies: `DmaCopy`
 
 `src/copy.rs`. One copy at a time on a DW-GDMA channel the receiver does not use (in
-`poc-p4-stream` the receiver has channel 0 and the copier channel 1), one contiguous block per
+`cam-p4` the receiver has channel 0 and the copier channel 1), one contiguous block per
 copy, the DMA its own flow controller. Made for the strip path: a strip in internal RAM
 copied into a frame buffer in PSRAM by a bare core 1.
 
@@ -171,7 +171,7 @@ Shared state is atomics only; each field names its single writer in `src/strips/
 
 ### Board checks (2026-11-11)
 
-Reader on core 1 (`poc-p4-eth`, `RUN_CORE1`, plans in `src/core1_soak.rs`), logs in
+Reader on core 1 (`poc-p4-eth`, `RUN_CORE1`), logs in
 `/tmp/p4perf-logs/TwoCore/`.
 
 1. Call-graph walk of the core-1 runner from its entry: **pass**. No reference to
@@ -224,4 +224,4 @@ Reader on core 1 (`poc-p4-eth`, `RUN_CORE1`, plans in `src/core1_soak.rs`), logs
 ## Build
 
 `cargo build --release` and `cargo clippy --release` in this directory (the target is set in
-`.cargo/config.toml`). It is linked into `cam-p4`, `poc-p4-eth` and `poc-p4-stream`.
+`.cargo/config.toml`). It is linked into `cam-p4`.

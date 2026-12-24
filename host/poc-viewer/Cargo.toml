@@ -1,6 +1,6 @@
 [package]
 name         = "poc-viewer"
-description  = "Live view and control of the OV9281 on the ESP32-P4-ETH proof of concept (camera stream of espion-proto), with a fake camera"
+description  = "Bench viewer: live view and control of a camera board's OV9281 (camera stream of espion-proto), with a fake camera and a screen target"
 version      = "0.1.0"
 edition.workspace      = true
 rust-version.workspace = true

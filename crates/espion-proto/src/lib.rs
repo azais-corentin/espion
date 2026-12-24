@@ -4,8 +4,8 @@
 //! header (magic, protocol version, message kind) followed by one postcard-encoded body; see
 //! `docs/protocol.md`. Any change to the format bumps [`VERSION`] and updates that document.
 //!
-//! - [`cam`]: the camera stream (kinds `0x20`..=`0x23`), used by the `poc-p4-stream` firmware
-//!   and the `poc-viewer` host app.
+//! - [`cam`]: the camera stream (kinds `0x20`..=`0x23`), used by the `cam-p4` firmware
+//!   and the host apps.
 //! - [`mgmt`]: board management (updates, logs, status), with its own magic and version.
 //! - The tracking messages (kinds `0x01`, `0x02`, `0x10`, `0x11`) are a draft and not
 //!   implemented yet: [`read_header`] reports them as [`Error::Kind`].

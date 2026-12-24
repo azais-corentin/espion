@@ -1,5 +1,6 @@
 //! UDP datagrams sent beside smoltcp, straight onto the TX ring: the camera stream's frame
-//! chunks and blobs (from `poc-p4-stream`, `src/net/chunk.rs`, whose README has the measurements).
+//! chunks and blobs (measurements: `firmware/poc-p4-stream/README.md`, "Measured: step 3, chunk
+//! datagrams beside smoltcp").
 //!
 //! A datagram is a small *head* the caller writes (the chunk's header) and a *body* (a part of a
 //! PSRAM frame or JPEG file, or of an internal buffer). The Ethernet, IPv6 and UDP headers, the

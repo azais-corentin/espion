@@ -9,9 +9,8 @@
 //!   keeps the SYSTIMER clocked (`KEEP_ENABLED`) and never resets it.
 //! - **No comparator** is used by esp-hal 1.2.2 or esp-rtos 0.4.0 in this firmware: esp-rtos
 //!   takes its alarm from the timer it is started with, TIMG0 timer 0 here
-//!   (`esp_rtos::start(timg0.timer0, …)` in `poc-p4-stream` and `cam-p4`); esp-hal's
-//!   comparators belong to its `SystemTimer` driver (`alarm0..2`), which no firmware crate of
-//!   this repo creates.
+//!   (`esp_rtos::start(timg0.timer0, …)` in `cam-p4`); esp-hal's comparators belong to its
+//!   `SystemTimer` driver (`alarm0..2`), which no firmware crate of this repo creates.
 //!
 //! So any comparator is free; [`Comparator::C2`] is the suggested one: esp-hal's
 //! `SystemTimer::new` hands out `alarm0` first, so a later user of that driver most likely

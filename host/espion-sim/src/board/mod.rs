@@ -1,5 +1,5 @@
 //! The board engine: a simulated camera board that speaks the whole camera stream of
-//! `espion-proto` over UDP, as `poc-p4-stream` does (moved from poc-viewer's fake camera).
+//! `espion-proto` over UDP, as `cam-p4` does.
 //!
 //! It checks every `SetCamera` with the `ov9281` driver as the board does
 //! ([`camera::validate`]), "captures" frames at the solver's frame rate (or on its sensor's

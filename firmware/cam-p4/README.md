@@ -544,6 +544,8 @@ pictures at 60 fps at most, 28 Mbit/s allowed each. Mbit/s received, headers inc
 - `src/logs.rs`: the log and its way to USB.
 - `src/panic.rs`, `src/keep.rs`: the crash report and what LP RAM keeps; `src/fault.rs`: test images.
 - `tools/run.sh`: the cargo runner; `tools/flash-usb.sh`: the first flash.
+- `tools/ptp4l-gm.cfg`, `tools/ptp4l-slave.cfg`: linuxptp's `ptp4l` as the boards' grandmaster, or as a
+  slave-only clock that checks one.
 - `src/board.rs`: the GPIO map and the safe state.
 - `src/report.rs`: `check!`, `event!`, the summary.
 - `src/chip.rs`, `src/power.rs`, `src/adc.rs`, `src/phy.rs`, `src/imu.rs`,

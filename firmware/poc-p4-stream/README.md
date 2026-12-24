@@ -1,5 +1,12 @@
 # poc-p4-stream
 
+> **The code of this crate is gone.** The last commit that has it is `f8a5599`
+> (`git show f8a5599:firmware/poc-p4-stream/src/main.rs`). This document stays because `cam-p4`, the
+> drivers and the design documents cite its measurements and findings. It describes the crate as
+> it was: `src/…`, `net/…`, `tools/…`, `dram_dma.x` and `.cargo/…` are paths in this directory at that
+> commit, and what it says about the other crates dates from the measurements. The product's
+> camera stream is [`cam-p4`](../cam-p4/README.md#camera-stream)'s.
+
 A throwaway proof of concept on the Waveshare ESP32-P4-ETH dev board (the board of
 [`poc-p4-eth`](../poc-p4-eth/README.md)): the OV9281 camera streamed live over Ethernet to
 [`poc-viewer`](../../host/poc-viewer/README.md), with every camera setting taken from it (the
@@ -44,7 +51,7 @@ by statime over UDP/IPv6 multicast with hardware timestamps, and its PPS capture
   The network alone sends and
   receives at the wire limit with every byte checked (see [Measured results](#measured-results)).
   esp-hal's Ethernet driver needs three workarounds on the P4 (see
-  [The Ethernet driver](#the-ethernet-driver)).
+  [The Ethernet driver](#the-ethernet-driver-esp-hal-122-ethernet-for-the-bring-up-this-crates-dma-rings)).
 
 ## Pins
 
@@ -79,79 +86,25 @@ with ID `0x0243 0x0c54` (IC Plus IP101G).
 The camera is set up as in `poc-p4-eth` (SCCB on GPIO7/GPIO8, LDO VO3 at 2.5 V, the
 `esp32p4-csi` whole-frame path, mode 1280x800 RAW8 at 120 fps from the `ov9281` crate).
 
-## Build, flash, run
-
-From this directory, inside the dev shell (or prefix with `nix develop -c` from the repo root).
-`PORT` is the CH343's serial device: `ls /dev/serial/by-id/` lists it as
-`usb-1a86_USB_Single_Serial_<serial>-if00`.
-
-```sh
-PORT=/dev/serial/by-id/usb-1a86_USB_Single_Serial_<serial>-if00
-cargo build --release
-E=target/riscv32imafc-unknown-none-elf/release/poc-p4-stream
-espflash flash   --chip esp32p4 --port "$PORT" --non-interactive "$E"
-espflash monitor --chip esp32p4 --port "$PORT" --non-interactive --no-addresses \
-  --monitor-baud 2000000 --elf "$E"
-```
-
-`ESPFLASH_PORT=$PORT cargo run --release` does both (the runner in `.cargo/config.toml` has no
-port). The monitor resets the board, and the firmware runs on after the monitor ends. The
-stream service is ready once the log shows `stream: ready` and
-`net: link up, 100 Mbit/s full duplex`. Then, from the repository root:
-
-```sh
-cargo run -p poc-viewer --release                     # the window; finds the board on ff02::1
-cargo test -p poc-viewer --release --test board -- --ignored --nocapture --test-threads=1 settings
-python3 firmware/poc-p4-stream/tools/streamdiag.py mark     # the board's CPU report: mark,
-python3 firmware/poc-p4-stream/tools/streamdiag.py report   # then report,
-python3 firmware/poc-p4-stream/tools/streamdiag.py irq      # the interrupt handlers,
-python3 firmware/poc-p4-stream/tools/streamdiag.py net      # the send path (copies, driver)
-python3 firmware/poc-p4-stream/tools/streamdiag.py path     # the frame path (encode, prefetch)
-python3 firmware/poc-p4-stream/tools/streamdiag.py strips   # and the strip path (laps, copies)
-```
-
-Cargo features: `accounting` (default) builds the CPU accounts; `--no-default-features`
-leaves them out; `--features idle-counter` adds the idle counter (see
-[What the firmware does](#what-the-firmware-does)); `--features markers` the marker pins and
-the STROBE output ([Marker pins](#marker-pins-feature-markers)).
-
-With `SERVICE = Service::Bench` the board runs the network test service instead (ready at
-`bench: ready`); on the host (the tools take the interface the board answers a ping on;
-`--iface` names one):
-
-```sh
-ping -6 -c 20 fe80::82f1:b2ff:feda:e467%enp6s0                # the bench board, on its interface
-python3 tools/netbench.py tx --source internal --seconds 20   # also psram, camera, capture
-python3 tools/netbench.py tx --source camera --seconds 20 --pgm /tmp/frame.pgm
-python3 tools/netbench.py rx --rate 0 --seconds 60            # host to board, unpaced
-python3 tools/netbench.py rx --rate 100 --size 64 --seconds 18  # beside a tx run
-python3 tools/netbench.py done                                # the board logs "bench: host done"
-```
-
-With `SERVICE = Service::BenchVision` the same test service runs on core 0 while core 1,
-started bare (`espion-core1`), runs the blob detector or the pixel check on the camera's live
-1280x800 RAW8 strips at 120 fps ([Co-load](#co-load-the-detector-on-core-1-beside-the-wire-rate-2026-11-11));
-build it with `--features stats` for the cache lock's per-core figures. Core 1 starts at the
-first `vision` request (the boot and the first runs are the same service without core 1):
-
-```sh
-python3 tools/netbench.py vision --job detect --autoload 1    # or --job check / --job off
-python3 tools/netbench.py tx --source psram --seconds 60      # internal and psram only here
-```
-
-`tools/netbench.py` (Python standard library only) binds every socket to the link-local address
-of the interface (the first whose ICMPv6 echo the board answers, through an unprivileged ping
-socket, unless `--iface` names one), sends the request first, and prints the host's figures
-(rate, lost, duplicate, reordered and bad datagrams, the host's UDP6 and interface counters)
-and the board's report. The board logs every report too, after the run. `bench: ready` in the
-log means the service listens.
-
-### Choosing what runs
+## Choosing what runs
 
 `SERVICE` at the top of `src/main.rs`: `Service::Stream` (default) runs the camera stream,
-`Service::Bench` the network test service below, `Service::BenchVision` that service with
-core 1 on the camera's strips, `Service::Network` only the network (ping, neighbour
-discovery).
+`Service::Bench` the network test service below, `Service::BenchVision` that service on core 0
+with core 1 on the camera's live 1280x800 RAW8 strips at 120 fps, running the blob detector or the
+pixel check
+([Co-load](#co-load-the-detector-on-core-1-beside-the-wire-rate-2026-11-11)), `Service::Network` only
+the network (ping, neighbour discovery). In `BenchVision` core 1 starts at the first `vision`
+request: the boot and the first runs are the same service without core 1.
+
+Cargo features: `accounting` (default) and `idle-counter`
+([What the firmware does](#what-the-firmware-does)), `markers`
+([Marker pins](#marker-pins-feature-markers)), `stats` (the cache lock's per-core figures),
+`ptp-checks` ([PTP](#ptp)).
+
+The bench figures below come from `tools/netbench.py`, the test service's host side: it sends the
+request first and prints the host's figures (rate, lost, duplicate, reordered and bad datagrams,
+the host's UDP6 and interface counters) and the board's report. Those of the stream come from
+`poc-viewer`, its board test and `tools/streamdiag.py`, the host side of the stream's test hooks.
 
 ## What the firmware does
 
@@ -1275,9 +1228,9 @@ ETM crate [`esp32p4-etm`](../esp32p4-etm/README.md).
   PPS), run after the network is up and before PTP starts. Build them with `Service::Network`
   so no service competes (`cargo build --release --features ptp-checks`); results below.
 
-Host side: `tools/ptp4l-gm.cfg` (ptp4l as grandmaster, priority1 127, UDPv6 link-local,
-hardware stamps) and `tools/ptp4l-slave.cfg` (ptp4l slave-only to the board):
-`sudo ptp4l -i <interface> -f tools/ptp4l-gm.cfg -m` (`linuxptp` and `ethtool` are in the dev
+Host side: `ptp4l-gm.cfg` (ptp4l as grandmaster, priority1 127, UDPv6 link-local, hardware
+stamps) and `ptp4l-slave.cfg` (ptp4l slave-only to the board), now in `firmware/cam-p4/tools/`:
+`sudo ptp4l -i <interface> -f firmware/cam-p4/tools/ptp4l-gm.cfg -m` (`linuxptp` and `ethtool` are in the dev
 shell; `ethtool -T <interface>` shows whether the NIC stamps in hardware). The host's
 firewall must accept UDP 319 and 320 on that interface. A ptp4l slave run steers the NIC's
 clock; `phc_ctl /dev/ptp0 freq 0` resets its frequency afterwards.

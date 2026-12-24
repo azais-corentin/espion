@@ -54,8 +54,8 @@ buffer and descriptor (`ethernet/dma.rs` through `dma/aligned.rs`), `interrupt::
 (vector table write-back), the DMA buffer helpers (`dma/buffers/`, `dma/aligned.rs`), the SPI
 master's DMA path, the DSI frame buffers, and at boot the PSRAM set-up and the flash
 invalidate. A firmware that runs esp-hal's Ethernet driver on one core and calls this crate
-on the other is still exposed. `poc-p4-stream` keeps esp-hal's driver for the bring-up only
-and runs its own Ethernet DMA rings (`net/eth.rs`, since `64d4b17`), which call this crate.
+on the other is still exposed. `cam-p4` keeps esp-hal's driver for the bring-up only and runs
+its own Ethernet DMA rings (`src/net/eth.rs`), which call this crate.
 
 ## Prefetch
 
@@ -99,7 +99,7 @@ Caveats:
 Run on the board on 2026-11-11 in two places, each limited to a buffer the DMA had finished
 and that was invalidated, with no prefetch in flight at that buffer's next invalidate:
 
-- **Per-strip L1 data autoload** (`poc-p4-eth`, `strip_soak::AUTOLOAD`): miss+hit, ascending,
+- **Per-strip L1 data autoload** (`poc-p4-eth`; now `espion-core1`): miss+hit, ascending,
   one section over exactly the strip the detector holds, set before `push_rows_with` and
   disabled right after it (`autoload_disable` waits for `DONE`). Strip check with the sensor's
   random test pattern in four modes, 30 s each: 10 874 992 rows, 0 bad. Live strip soak,
@@ -107,9 +107,9 @@ and that was invalidated, with no prefetch in flight at that buffer's next inval
   takes the PIE dark frame from 985 to 753 us (-23.6 %) and the scalar one by 8.9 %
   (`firmware/poc-p4-eth/README.md`, "L1 data autoload on the strip path", "Live strip soak,
   final configuration").
-- **Manual L1 data preload of the next chunk** (`poc-p4-stream`, `src/prefetch.rs`, mode
-  `preload_ahead`): once a datagram is queued, the next datagram's bytes of the same PSRAM
-  buffer (camera frame or JPEG file) are preloaded; the reader waits for the preload before
+- **Manual L1 data preload of the next chunk** (`poc-p4-stream`, mode `preload_ahead`;
+  now `cam-p4`'s `src/prefetch.rs`): once a datagram is queued, the next datagram's bytes of
+  the same PSRAM buffer (camera frame or JPEG file) are preloaded; the reader waits for the preload before
   it gives the buffer back, and no invalidate runs while a prefetch may be in flight. The
   body copy from PSRAM falls from 4400-4900 to 1070-1200 cycles per datagram. Rolling-bars
   check at the wire rate under live capture, 180 s: 1967 frames, 0 failed; `poc-viewer`'s
@@ -129,9 +129,8 @@ Beside the network on the other core (2026-11-11, `poc-p4-stream`'s `Service::Be
   load: hold 14 us on each core, wait 10 us (core 0) and 19 us (core 1).
 - **Prefetch owners, settled**: the L1 data autoload registers belong to core 1 while its
   run has the autoload on; core 0 keeps the manual L1 data preload and the L2 autoload.
-  `poc-p4-stream` refuses the modes that would write the autoload registers meanwhile, and
-  the other way round. The two register groups are separate (preload 0xD8-0xE0, autoload
-  0x134-0x154), so no register has two writers. Measured combinations, every byte the host
+  `cam-p4` keeps to that split. The two register groups are separate (preload 0xD8-0xE0,
+  autoload 0x134-0x154), so no register has two writers. Measured combinations, every byte the host
   received right: core 1's autoload beside core 0's preload ahead, preload of the same
   chunk, L2 autoload, prefetch off; core 0's L1+L2 autoload beside core 1 without autoload.
 - **They interact in time**: core 0's manual preload waits while core 1's autoload section
@@ -145,7 +144,7 @@ Beside the network on the other core (2026-11-11, `poc-p4-stream`'s `Service::Be
   only when it is set, and write only the sync registers (0x98-0xA4). That ELF's default
   table is at 0x4fc1fd3c, so the v3.2 chip's ROM differs from it; its code is not read.
 - **esp-hal's own cache calls** (Ethernet TX buffers and descriptors, DMA buffer helpers)
-  still bypass the lock. `poc-p4-stream` makes its rings' maintenance through this crate;
+  still bypass the lock. `cam-p4` makes its rings' maintenance through this crate;
   esp-hal's EMAC bring-up runs once before core 1 starts. Not covered otherwise.
 
 Not tested:
@@ -187,5 +186,4 @@ contention above ran without them, so the co-load step still has to exercise the
 
 `cargo build --release` and `cargo clippy --release` in this directory (the target is set in
 `.cargo/config.toml`). `esp32p4-csi` and `esp32p4-jpeg` depend on it, so it is linked into
-`cam-p4`, `poc-p4-eth` and `poc-p4-stream`; the two PoCs also call it directly (prefetch, and
-the stream's Ethernet rings).
+`cam-p4`, which also calls it directly (prefetch, and the Ethernet rings).

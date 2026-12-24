@@ -11,7 +11,7 @@ publish      = false
 # Build for the P4 with `--target riscv32imafc-unknown-none-elf`.
 
 [dependencies]
-# I2C and delay traits. The version esp-hal 1.2.2 implements (firmware/poc-p4-eth/Cargo.lock).
+# I2C and delay traits. The version esp-hal 1.2.2 implements (firmware/cam-p4/Cargo.lock).
 embedded-hal-async = "1.0.0"
 
 [lints.rust]

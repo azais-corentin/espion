@@ -1,10 +1,19 @@
 # poc-viewer
 
-Live view and control of the OV9281 camera of the ESP32-P4-ETH proof of concept, over the
-camera stream of `espion-proto` (`docs/protocol.md`, "Camera stream"; protocol version 13). The
-board runs `firmware/poc-p4-stream` with its `Stream` service; the viewer shows its frames as
-they arrive and sends every camera setting the `ov9281` driver knows (format, size, crop or 2x2
-binning, origin, frame rate and tolerance, exposure or automatic exposure, gain, test pattern),
+A bench viewer: live view and control of one board's OV9281 camera, over the camera stream of
+`espion-proto` (`docs/protocol.md`, "Camera stream"; protocol version 13). The other end is a
+board running [`cam-p4`](../../firmware/cam-p4/README.md#camera-stream), or the fake camera below,
+which needs no board. The fake also serves the tests of the stream from end to end; its engine is
+the simulated rig's (`espion-sim`). To track with several boards, use
+[`espion-viewer`](../espion-viewer/README.md).
+
+The viewer was written for the proof of concept
+[`poc-p4-stream`](../../firmware/poc-p4-stream/README.md), whose code is gone; "Measured on the real
+camera" below is from that board. `cam-p4` refuses the modes its detector can't take in strips
+(`Receiver`), which that firmware streamed without detection.
+
+It shows the board's frames as they arrive and sends every camera setting the `ov9281` driver
+knows (format, size, crop or 2x2 binning, origin, frame rate and tolerance, exposure or automatic exposure, gain, test pattern),
 the stream settings (on or off, JPEG, RAW8 or RAW10 on the wire, the JPEG quality and automatic
 quality, a frame-rate limit) and the marker detection settings (on or off, the threshold, the
 area filter). It draws the markers the board finds (IR spots) over the picture, with their
@@ -559,8 +568,12 @@ cargo run -p poc-viewer --release -- --selftest 8 --screenshot /tmp/shot.png \
   real board with the screen target as the known answer). No board needed. The
   throughput tests (link limit, automatic quality, missing chunks, decoding only the frames
   taken) need a quiet machine.
-- `tests/board.rs`, against the real board, ignored by default. With the board running
-  `poc-p4-stream`, found as the viewer finds it (`POC_CAMERA` overrides the address):
+- `tests/board.rs`, against a real board, ignored by default. Written for
+  `poc-p4-stream`. `ids` and `lens` need only the camera stream. `soak` and some
+  sections of `settings` (`rtt`, `faults`, `garbage`, `jpeg_check`) use test hooks on UDP 5010
+  that `cam-p4` doesn't have, and other sections ask for modes it refuses: those need the old
+  firmware (its README names the commit). The board is found as the viewer finds it
+  (`POC_CAMERA` overrides the address):
 
   ```sh
   cargo test -p poc-viewer --release --test board -- --ignored --nocapture --test-threads=1 settings
@@ -610,9 +623,8 @@ cargo run -p poc-viewer --release -- --selftest 8 --screenshot /tmp/shot.png \
   2026-12-01: `host/espion-sim/README.md`, "Optics".
   `soak`
   streams for `POC_SOAK_SECS` with a mode change every 20 s, dropping and restarting the client
-  and sending malformed datagrams in between. Both use the board's test hooks on UDP 5010
-  (`firmware/poc-p4-stream/src/stream/diag.rs`): the CPU report, fault injection, a sensor
-  stall.
+  and sending malformed datagrams in between. The test hooks: the CPU report, fault
+  injection, a sensor stall.
 
 ## Driving it as an agent (`inspection`)
 

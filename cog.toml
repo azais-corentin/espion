@@ -51,10 +51,6 @@ scopes = [
   "msa3s02",
   # firmware/ov9281: OV9281 sensor driver (mode solver and SCCB control).
   "ov9281",
-  # firmware/poc-p4-eth: throwaway proof of concept on the Waveshare ESP32-P4-ETH.
-  "poc-p4-eth",
-  # firmware/poc-p4-stream: throwaway Ethernet and streaming proof of concept on the same board.
-  "poc-p4-stream",
   # host/espion-server, espion-viewer, espion-calib, espion-sync.
   "server",
   "viewer",
@@ -64,7 +60,7 @@ scopes = [
   "sim",
   # host/espion-bringup: updates, logs and status of cam-p4 boards, and the bring-up's checks.
   "bringup",
-  # host/poc-viewer: viewer and fake camera for the ESP32-P4-ETH camera stream.
+  # host/poc-viewer: bench viewer, fake camera and screen target for the camera stream.
   "poc-viewer",
   # flake.nix, flake.lock and the dev shell.
   "nix",

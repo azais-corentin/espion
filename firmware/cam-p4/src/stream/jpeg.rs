@@ -1,5 +1,5 @@
 //! The JPEG stage of the stream ([`Encoding::Jpeg`]): the encode task, its output buffers and
-//! the automatic quality (from `poc-p4-stream`, `src/stream/jpeg.rs`).
+//! the automatic quality.
 //!
 //! The hardware encoder works while the frame comes in: the task arms an encode into a free output
 //! buffer, core 1 binds it to the next frame and feeds it the rows it has copied

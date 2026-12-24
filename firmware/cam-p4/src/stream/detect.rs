@@ -1,6 +1,6 @@
 //! Blob detection in the stream (`docs/protocol.md`, "Detection"): the blob detector of
 //! `espion-vision` on a bare core 1 (`espion-core1`'s stream job) over the strips of each frame,
-//! and core 0's side of it (from `poc-p4-stream`, `src/stream/detect.rs`).
+//! and core 0's side of it.
 //!
 //! - **Per frame on core 1**: the detector and the background sample on each strip while the
 //!   strip is copied into a frame buffer; after the last strip the kept blobs (area filter, at

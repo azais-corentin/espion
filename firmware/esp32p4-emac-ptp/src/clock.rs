@@ -333,10 +333,10 @@ impl Clock {
     }
 
     /// PPS0, the only mode this EMAC has (`regs::PPSCR`): `PPSCTRL0` = `ctrl`, 0..=15.
-    /// Measured on the board (poc-p4-stream README, "PTP checks"): 0 gives one short pulse a
-    /// second, its rising edge on the second, in both rollovers. In binary rollover `n` gives
-    /// a square wave of exactly 2ⁿ Hz, 50 % duty, its falling edge on each period boundary. In
-    /// digital rollover `n` gives bit 31 − `n` of the nanoseconds, cut at every second: periods
+    /// Measured on the board (poc-p4-stream README, "Measured: ETM and PPS"): 0 gives one
+    /// short pulse a second, its rising edge on the second, in both rollovers. In binary
+    /// rollover `n` gives a square wave of exactly 2ⁿ Hz, 50 % duty, its falling edge on each
+    /// period boundary. In digital rollover `n` gives bit 31 − `n` of the nanoseconds, cut at every second: periods
     /// of 2³¹⁻ⁿ ns with a short one each second, so no regular rate but 1 Hz.
     pub fn pps_fixed(&mut self, ctrl: u8) -> Result<(), Error> {
         if ctrl > 15 {

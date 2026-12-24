@@ -2,10 +2,9 @@
 //! its DMA then run by this crate's rings in [`eth`]) with the IP101G PHY ([`ip101`]),
 //! embassy-net with the link-local address of the board's MAC, smoltcp's automatic ICMPv6
 //! echo reply (ping), the UDP echo service ([`echo`]) and the camera stream's way past smoltcp
-//! (`chunk`). Ported from `poc-p4-stream`'s
-//! `src/net/`, whose README ("The Ethernet driver", items 1–4 and 7) explains the workarounds
-//! kept here: TX threshold mode with software checksums, the `.dram_dma` section, the slow PHY
-//! poll and the socket metadata slots.
+//! (`chunk`). `firmware/poc-p4-stream/README.md` ("The Ethernet driver", items 1–4 and 7) explains
+//! the workarounds needed here: TX threshold mode with software checksums, the `.dram_dma`
+//! section, the slow PHY poll and the socket metadata slots.
 //!
 //! Pins (`docs/hardware/firmware-rules.md` FW-12): RMII on IO MUX function 3, CRS_DV GPIO28,
 //! RXD0 GPIO29, RXD1 GPIO30, TXD0 GPIO34, TXD1 GPIO35, TX_EN GPIO49; the 50 MHz REF_CLK from

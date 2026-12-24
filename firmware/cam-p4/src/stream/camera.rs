@@ -1,4 +1,4 @@
-//! The sensor and the strip receiver of the camera stream (from `poc-p4-stream`, `src/camera.rs`).
+//! The sensor and the strip receiver of the camera stream.
 //!
 //! A triggered mode takes one frame per `XVS` edge (`sync::trigger`, started and stopped here with the
 //! sensor); else the sensor runs free and `XVS` stays low. Each frame arrives as strips in a ring in internal RAM

@@ -141,8 +141,7 @@ pub struct Stats {
     pub overflow: u32,
 }
 
-/// Detector with the capacities sized for the PoC: 256 runs per row, 256 live components,
-/// 256 blobs per frame.
+/// Detector with room for 256 runs per row, 256 live components and 256 blobs per frame.
 pub type DefaultDetector = Detector<256, 256, 256>;
 
 /// Component slots and run labels whose values are below the table size by construction,

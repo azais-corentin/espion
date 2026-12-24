@@ -11,7 +11,7 @@ for `Clock` (statime 0.4, no default features).
 The arithmetic (`Config`, `addend_at`, `ppt_of`, `Timestamp`, `Rollover`) builds and tests on
 the host (`cargo test`); everything that touches a register is built for
 `target_arch = "riscv32"` only (`cargo build --release --target riscv32imafc-unknown-none-elf
---features statime`). Used by `poc-p4-stream` (`src/ptp/`), whose README ("PTP checks") holds
+--features statime`). Used by `cam-p4` (`src/pps.rs`, `src/sync/`). `firmware/poc-p4-stream/README.md` ("PTP") holds
 every board measurement this crate's documentation quotes.
 
 ## What it covers
@@ -58,7 +58,7 @@ windows:
 - The PTP block belongs to the one `Clock`; `Clock::start` is `unsafe` because it changes
   `HP_SYS_CLKRST` without a lock (esp-hal changes it in its critical section when drivers are
   created), so call it at start-up, after the EMAC's clocks are on.
-- The descriptor timestamps belong to the Ethernet driver's rings (`poc-p4-stream`
+- The descriptor timestamps belong to the Ethernet driver's rings (`cam-p4`'s
   `src/net/eth.rs`); this crate only decodes them.
 
 ## Sources

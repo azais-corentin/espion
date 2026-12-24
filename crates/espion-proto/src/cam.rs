@@ -1,6 +1,6 @@
 //! Camera stream: live frames from one board's OV9281 and remote control of its settings.
 //!
-//! Used by the `poc-p4-stream` firmware and the `poc-viewer` host app over IPv6 link-local
+//! Used by the `cam-p4` firmware and the host apps over IPv6 link-local
 //! (`docs/protocol.md`, "Camera stream"). Four kinds:
 //!
 //! - [`Request`] (`0x20`, host to board): read the state, set the camera or the stream

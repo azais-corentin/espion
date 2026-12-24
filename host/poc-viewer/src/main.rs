@@ -1,4 +1,4 @@
-//! poc-viewer: live view and control of the OV9281 on the ESP32-P4-ETH proof of concept.
+//! poc-viewer: live view and control of a camera board's OV9281.
 //!
 //! One window: a status bar, the settings rail, the picture and the pipeline timing under it,
 //! the counters in a drawer ([`app`], drawn with [`ui`]). Networking runs on its own thread

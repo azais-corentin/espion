@@ -9,8 +9,8 @@ marker (`Tracker::update` with the frame's capture time; constant-velocity predi
 nearest-first association, coasting through missed frames, markers merged into one blob
 kept apart; integer arithmetic, about 8 KB for `DefaultTracker`'s 96 tracks; the module's
 documentation has the rules, `docs/protocol.md` "Identities" what a host can rely on). It
-also holds `synth`, the deterministic synthetic frame generator that the tests and the board
-benchmark (`firmware/poc-p4-eth`) use.
+also holds `synth`, the deterministic synthetic frame generator that the tests use, and
+that the board benchmark used (`firmware/poc-p4-eth/README.md`).
 
 - `no_std`, no heap, no dependency by default: it builds and tests on the host.
 - Fixed capacities as const generics: `Detector<RUNS, COMPS, BLOBS>`. `DefaultDetector` is

@@ -95,9 +95,8 @@ and binned 640 × 400), `area` as `u16` pixels, `peak` as `u8` intensity.
 ## Camera stream
 
 Live frames from one board's OV9281 and remote control of its settings
-(`espion_proto::cam`). Used by `cam-p4`, by the `poc-p4-stream` firmware on the Waveshare
-ESP32-P4-ETH, by `espion-server` and `espion-viewer`, by `espion-sim` and by `poc-viewer`; not by the
-tracking draft above.
+(`espion_proto::cam`). Used by `cam-p4`, by `espion-server` and `espion-viewer`, by `espion-sim`
+and by `poc-viewer`; not by the tracking draft above.
 
 ### Transport
 
@@ -464,7 +463,7 @@ detected frame.
 | detect_us | `u32` | Time the detector took for the frame, µs |
 | timing | `DetectTiming` | Where the frame's detection spent its time on the board (below) |
 | flags | `u8` | Bit 0 (`OVERFLOW`): blobs were lost (the detector's capacity or `FRAME_BLOBS_MAX`). Bit 1 (`AUTO_THRESHOLD`): the threshold was chosen automatically. Bit 2 (`DARK`): the LEDs were off for this frame (one dark frame every N, [timing.md](timing.md) section 4): its blobs are ambient light, not markers |
-| sync | `Option<FrameSync>` | The frame on the rig's timeline (below); `None` when the board triggers no frame schedule (no PTP, or a mode the sensor runs free in: `cam-p4` triggers the 120 Hz ones, `poc-p4-stream` none) |
+| sync | `Option<FrameSync>` | The frame on the rig's timeline (below); `None` when the board triggers no frame schedule (no PTP, or a mode the sensor runs free in: `cam-p4` triggers the 120 Hz ones) |
 | blobs | `[u8]` | The blobs, 21 bytes each (`BLOB_BYTES`), in the detector's order (postcard: length, then the bytes) |
 
 `FrameSync`:

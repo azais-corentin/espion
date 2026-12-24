@@ -1,5 +1,5 @@
 //! The camera stream service: the protocol of `espion_proto::cam` on UDP [`CAM_PORT`]
-//! (`docs/protocol.md`, "Camera stream"), ported from `poc-p4-stream`, whose README has the
+//! (`docs/protocol.md`, "Camera stream"). `firmware/poc-p4-stream/README.md` has the
 //! measurements behind this shape. Not in the `boost-test` and `led-test` builds, where the LED
 //! test owns the camera.
 //!

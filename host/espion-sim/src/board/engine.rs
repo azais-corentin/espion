@@ -421,7 +421,7 @@ impl Engine {
                 hold_budget_us: sat16(job.period_us),
             },
             flags,
-            // The sensor's schedule; free-running, as `poc-p4-stream`: none.
+            // The sensor's schedule; none when it runs free.
             sync: job.capture.sync,
             blobs: sent,
         }

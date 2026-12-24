@@ -1,6 +1,7 @@
 //! Manual L1 data preload for core 0's reads of PSRAM: the body copy of every datagram sent beside
-//! smoltcp ([`crate::net::chunk`]). The mode `poc-p4-stream` measured as the fastest (its README,
-//! step 6.2): the bytes read are preloaded, and while the sender waits, the next ones.
+//! smoltcp ([`crate::net::chunk`]). The bytes read are preloaded, and while the sender waits, the
+//! next ones: the fastest mode measured (`firmware/poc-p4-stream/README.md`, "Measured: plan step
+//! 6.2").
 //!
 //! **No stale line.** A preload loads lines whether or not a DMA still writes them. Here it only
 //! ever loads lines of the buffer being read: a frame core 1 assembled or a JPEG file, whose

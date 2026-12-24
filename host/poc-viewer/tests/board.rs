@@ -1,8 +1,10 @@
-//! The viewer's network layer ([`poc_viewer::net::Client`]) against the real board running
-//! `poc-p4-stream`'s `Stream` service. Ignored by default: run them with the board on this
-//! computer's own port or on its network, found on whichever interface it answers
-//! (`POC_CAMERA` overrides the address, default the discovery group `[ff02::1]:5009`: the
-//! first board that answers):
+//! The viewer's network layer ([`poc_viewer::net::Client`]) against a real board. Ignored by
+//! default: run them with the board on this computer's own port or on its network, found on
+//! whichever interface it answers (`POC_CAMERA` overrides the address, default the discovery
+//! group `[ff02::1]:5009`: the first board that answers). Written for the proof of concept
+//! `poc-p4-stream` (`firmware/poc-p4-stream/README.md` names the commit that has its code):
+//! `soak` and the sections `rtt`, `faults`, `garbage` and `jpeg_check` of `settings` need its
+//! test hooks, which `cam-p4` doesn't have:
 //!
 //! ```sh
 //! cargo test -p poc-viewer --release --test board -- --ignored --nocapture --test-threads=1 settings
@@ -95,7 +97,7 @@ use poc_viewer::{
     },
 };
 
-/// The board's test hooks (`firmware/poc-p4-stream/src/stream/diag.rs`).
+/// The test hooks of `poc-p4-stream`.
 const DIAG_PORT: u16 = 5010;
 /// How long an answer may take: a mode change waits for the first frame (2 Hz: 0.5 s).
 const ANSWER_WAIT: Duration = Duration::from_secs(5);
@@ -651,7 +653,7 @@ fn field(report: &str, key: &str) -> Option<f64> {
 }
 
 #[test]
-#[ignore = "needs the board running poc-p4-stream"]
+#[ignore = "needs a board running poc-p4-stream"]
 fn settings() {
     let mut b = Board::connect();
     let st = b.state();
@@ -2435,7 +2437,7 @@ fn line(s: &Stats) -> String {
 }
 
 #[test]
-#[ignore = "needs the board running poc-p4-stream; 10 minutes"]
+#[ignore = "needs a board running poc-p4-stream; 10 minutes"]
 fn soak() {
     let secs: u64 = std::env::var("POC_SOAK_SECS")
         .ok()
@@ -2639,7 +2641,7 @@ fn calibrated_rig(settings: CameraSettings) -> TargetRig {
 /// Several views (`POC_LENS_VIEWS`: the `a b` pairs of earlier runs, `;`-separated) are solved
 /// together by least squares.
 #[test]
-#[ignore = "needs the board running poc-p4-stream and the screen target's page in its view"]
+#[ignore = "needs a camera board with the screen target's page in its view"]
 fn lens() {
     // A fixed exposure longer than a backlight's PWM period, so the dots come out alike and
     // bright whatever the automatic exposure would hold without a marker in view.
@@ -2723,7 +2725,7 @@ fn focal_equations(h: &[f64; 9], cx: f64, cy: f64) -> [(f64, f64); 2] {
 /// frames to `DIR/<scene>.jsonl`. It fails when a marker changed its ID in the static scene,
 /// or when the IDs are not far steadier than the frame index in the others.
 #[test]
-#[ignore = "needs the board running poc-p4-stream and the screen target's page in its view"]
+#[ignore = "needs a camera board with the screen target's page in its view"]
 fn ids() {
     let mut rig = calibrated_rig(fake_default());
 

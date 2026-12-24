@@ -1,6 +1,5 @@
 //! The IP101G PHY (U1) for esp-hal's EMAC driver, over the clause 22 registers and the
-//! IP101G's page 16 register 18, with the link polled at most every [`LINK_POLL`] (from
-//! `poc-p4-stream`, `src/net/ip101.rs`).
+//! IP101G's page 16 register 18, with the link polled at most every [`LINK_POLL`].
 //!
 //! esp-hal's `GenericPhy` reads BMSR twice and ANLPAR on every `poll_link` and wakes the
 //! caller each time; embassy-net calls `link_state` at the end of every poll of its runner, so

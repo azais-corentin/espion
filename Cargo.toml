@@ -2,7 +2,7 @@
 #
 # The firmware crates (cam-logic, cam-p4, esp32p4-cache, esp32p4-csi, esp32p4-emac-ptp,
 # esp32p4-etm, esp32p4-jpeg, esp32p4-perf, esp32p4-pie, espion-core1, espion-ota, espion-vision,
-# msa3s02, ov9281, poc-p4-eth, poc-p4-stream) are excluded:
+# msa3s02, ov9281) are excluded:
 # they have their own target, runner and lockfile, and are built from their own directories.
 [workspace]
 resolver = "3"
@@ -22,8 +22,6 @@ exclude  = [
   "firmware/espion-vision",
   "firmware/msa3s02",
   "firmware/ov9281",
-  "firmware/poc-p4-eth",
-  "firmware/poc-p4-stream",
 ]
 
 [workspace.package]

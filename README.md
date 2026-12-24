@@ -15,7 +15,7 @@ real time.
 | **Hardware (`espion-cam`)** | 4-layer 64 × 64 mm KiCad schematic and PCB complete; first boards fabricated and in bring-up (PSRAM, 60 Mbit/s Ethernet soak, IMU, PPS loop-back, OV9281 1280×800 @ 120 fps CSI-2, and boost converter verified on the bench; LED ring and PoE checks next). |
 | **Enclosure** | Support-free 3D-printed PLA front/rear shells and a two-part screw-together 850 nm filter holder modelled in SolidCraft (`hardware/enclosure/`). |
 | **Host software** | Tracking pipeline (`espion-server`), wand calibration and online refinement (`espion-calib`), simulated multi-camera rig (`espion-sim`), live/replay/sim 3D GUI (`espion-viewer`), and board update and bring-up CLI (`espion-bringup`) are implemented and tested. `espion-sync` is still a stub. |
-| **Firmware (`cam-p4`)** | Runs board bring-up mode (safe pin state, automated self-test, log over Ethernet and USB, RGB status LED, IPv6 link-local UDP echo, optional `boost-test` and `led-test`), with firmware updates over Ethernet that roll back by themselves. All P4 peripheral drivers and the dual-core 120 fps blob detector + PTP stack exist and have been validated in `poc-p4-stream`; integrating full tracking mode into `cam-p4` is next. |
+| **Firmware (`cam-p4`)** | Runs board bring-up mode (safe pin state, automated self-test, log over Ethernet and USB, RGB status LED, IPv6 link-local UDP echo, optional `boost-test` and `led-test`), with firmware updates over Ethernet that roll back by themselves. Then it serves the camera stream: JPEG video and the blobs of the 120 fps detector on the second core, every board's frames triggered at the same instant on PTP time and lit by the IR LEDs on request. |
 
 ## Try it without hardware
 
@@ -114,13 +114,13 @@ Explore the schematic, PCB layout and 3D board online at
 | `hardware/lib/` | Project-local KLC-checked KiCad symbols, footprints and SolidCraft 3D models |
 | `docs/` | [architecture](docs/architecture.md), [protocol](docs/protocol.md), [timing](docs/timing.md), [board design](docs/hardware/README.md) |
 
-### Proofs of concept (Waveshare ESP32-P4-ETH dev board; not part of the product)
+### Bench tools and measurements (not part of the product)
 
 | Path | Content |
 |---|---|
-| `firmware/poc-p4-eth/` | Early OV9281 CSI-2 and 120 fps blob-detector timing benchmark |
-| `firmware/poc-p4-stream/` | Live Ethernet camera stream (raw/JPEG + core 1 blob detection + hardware-timestamped PTP) |
-| `host/poc-viewer/` | Live viewer, camera control and screen-target accuracy check for `poc-p4-stream` (also runs with `--fake`) |
+| `host/poc-viewer/` | Live view and control of one camera's stream and the screen-target accuracy check (also runs without a board, with `--fake`) |
+| `firmware/poc-p4-eth/` | README only: OV9281 CSI-2, blob-detector and JPEG measurements of a proof of concept on the Waveshare ESP32-P4-ETH dev board; its code is gone |
+| `firmware/poc-p4-stream/` | README only: Ethernet, camera-stream and PTP measurements of a second one on the same board; its code is gone |
 
 ## Dev environment
 

@@ -3,7 +3,7 @@
 //! and its PPS0 output (`emac_ptp_pps_pad_out`, GPIO matrix signal 243) drives GPIO32 (`PPS`,
 //! TP6). R34 (0 Ω) ties GPIO32 to GPIO33 (`PPS_IN`), an input only, whose rising edges are
 //! captured by TG1 timer 0 through ETM: GPIO ETM event channel 0 → ETM channel 0 → the timer's
-//! capture task, as `poc-p4-stream`'s `src/ptp/pps.rs` does on its own pad.
+//! capture task.
 //!
 //! PPS0 has its fixed mode only, in binary rollover (measured: poc-p4-stream README, "Measured:
 //! ETM and PPS"): `PPSCTRL0` = 0 is one short pulse (about 36 ns) a second, its rising edge on
@@ -30,9 +30,9 @@ use crate::check;
 use crate::net::EmacUp;
 use crate::report::Verdict;
 
-/// The clock: PLL_F80M with binary rollover, as `poc-p4-stream` runs it. Descriptor stamps
-/// only for PTPv2 event messages (`Snapshot::Filter`): stamping every frame locked the RX
-/// path up after a FIFO overflow there (esp32p4-emac-ptp README).
+/// The clock: PLL_F80M with binary rollover, the one whose PPS has regular rates above 1 Hz.
+/// Descriptor stamps only for PTPv2 event messages (`Snapshot::Filter`): stamping every frame
+/// locked the RX path up after a FIFO overflow (esp32p4-emac-ptp README).
 pub const CONFIG: Config =
     Config::new(Source::PllF80m, Rollover::Binary).with_snapshot(Snapshot::Filter {
         snap_type: 1,

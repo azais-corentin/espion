@@ -19,7 +19,7 @@ const PTP_SETTLE_S: f64 = 1.5;
 const PTP_OFFSET_START_NS: f64 = 50_000.0;
 /// The frequency correction the servo settles at, ppb.
 const PTP_FREQ_PPB: f64 = -2_400.0;
-/// Sync and Delay_Req messages per second (as `poc-p4-stream` and `ptp4l` are configured).
+/// Sync and Delay_Req messages per second (as `cam-p4` is configured).
 const PTP_EVENT_HZ: f64 = 8.0;
 /// The board's own `clockIdentity` (EUI-64 of [`FAKE_MAC`]); the grandmaster while it
 /// listens.

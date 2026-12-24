@@ -1,7 +1,7 @@
-//! The 12 board-verified modes of the proof of concept (`firmware/poc-p4-eth/src/ov9281.rs`,
-//! `MODES`, at commit 6963e63): a request for each mode's size, format, readout and rate gives
-//! the same register writes, in the same order, as that mode's table, except where a measured
-//! rule now sets the value:
+//! The 12 board-verified modes of the proof of concept (`MODES` in
+//! `git show 6963e63:firmware/poc-p4-eth/src/ov9281.rs`): a request for each mode's size,
+//! format, readout and rate gives the same register writes, in the same order, as that mode's
+//! table, except where a measured rule now sets the value:
 //! - 0x4601 (VFIFO read start) in every mode: `width / 16` instead of the table's 0x30 or 0x04;
 //! - mode 7 ("640x400 253fps", binned VTS 434 = h + 34): below the minimum VTS with the margin
 //!   (h + 35), so its rate is above the 80 MHz maximum and no longer gives that mode. The

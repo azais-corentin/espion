@@ -120,8 +120,8 @@ static PSRAM_DRIVER: StaticCell<Psram> = StaticCell::new();
 /// lines), and one word in every later one (the high address lines).
 const PSRAM_BLOCK: usize = 16 * 1024;
 
-/// Brings PSRAM up (esp-hal's default 250 MHz bus, as the PoCs) and samples it before anything
-/// uses it ([`PSRAM_BLOCK`]): each tested word written with its own address, then with its
+/// Brings PSRAM up (esp-hal's default 250 MHz bus) and samples it before anything uses it
+/// ([`PSRAM_BLOCK`]): each tested word written with its own address, then with its
 /// inverse, written back and dropped from the cache before every read, so the reads come from
 /// the chip. `None` when it is missing or a word is wrong.
 #[allow(

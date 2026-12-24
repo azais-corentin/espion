@@ -1,7 +1,6 @@
-//! The send task: the only sender on the camera port (from `poc-p4-stream`,
-//! `src/stream/send.rs`). Answers go first, through the socket; then the `FrameBlobs` datagrams;
-//! the frame in flight (a raw frame or a JPEG file) goes out chunk by chunk on the protocol's
-//! grid. Blobs and chunks go beside smoltcp ([`chunk`]): `espion_proto` writes the header into a
+//! The send task: the only sender on the camera port. Answers go first, through the
+//! socket; then the `FrameBlobs` datagrams; the frame in flight (a raw frame or a JPEG file)
+//! goes out chunk by chunk on the protocol's grid. Blobs and chunks go beside smoltcp ([`chunk`]): `espion_proto` writes the header into a
 //! TX descriptor's buffer and PIE copies the bytes from PSRAM after it. Until a frame from the
 //! peer was received (its MAC unknown), they go through the socket.
 //!

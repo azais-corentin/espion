@@ -1,5 +1,11 @@
 # poc-p4-eth
 
+> **The code of this crate is gone.** The last commit that has it is `f8a5599`
+> (`git show f8a5599:firmware/poc-p4-eth/src/main.rs`). This document stays because the drivers, the
+> detector and the design documents cite its measurements and findings. It describes the crate
+> as it was: `src/…`, `tools/…` and `.cargo/…` are paths in this directory at that commit, and what
+> it says about the other crates dates from the measurements.
+
 A throwaway proof of concept on a Waveshare ESP32-P4-ETH dev board. It is not part of the
 product (that is `firmware/cam-p4` on the espion-cam board). It answers three questions before
 the camera PCBs are ordered:
@@ -81,52 +87,7 @@ sheet 1 of 3), next to the espion-cam board ([docs/hardware/camera.md](../../doc
 The dev board's I2C bus is shared with the ES8311 audio codec and the DSI connector. GPIO7 is
 SCCB data here but XVS on the espion-cam board.
 
-## Build, flash, capture the log
-
-From this directory, inside the dev shell (or prefix with `nix develop -c` from the repo root).
-`PORT` is the CH343's serial device. It shows up as a `ttyACM` device (`/dev/ttyACM0` on the
-computer of the first runs, but the number depends on what else is plugged in);
-`ls /dev/serial/by-id/` lists it by name as `usb-1a86_USB_Single_Serial_<serial>-if00`, which
-does not change.
-
-```sh
-PORT=/dev/serial/by-id/usb-1a86_USB_Single_Serial_<serial>-if00
-cargo build --release
-E=target/riscv32imafc-unknown-none-elf/release/poc-p4-eth
-timeout 120 espflash flash   --chip esp32p4 --port "$PORT" --non-interactive "$E"
-timeout 330 espflash monitor --chip esp32p4 --port "$PORT" --non-interactive --no-addresses \
-  --monitor-baud 2000000 --elf "$E" > /tmp/poc-p4-eth/soak.log 2>&1   # exits 124 at the timeout: expected
-sed 's/\x1b\[[0-9;]*m//g' /tmp/poc-p4-eth/soak.log | tr -d '\r' | grep -aE 'camera|soak|^INFO - \|'
-python3 tools/still.py /tmp/poc-p4-eth/soak.log   # only with still_dump: true
-```
-
-- `monitor` resets the chip through the CH343's DTR/RTS on connect, so the log starts at the
-  ROM banner. No BOOT or RESET press is needed.
-- The firmware switches UART0 to 2 Mbaud right after `esp_hal::init` (`LOG_BAUD` in
-  `main.rs`). The ROM and bootloader lines before that are at 115200 and look garbled in a
-  2 Mbaud monitor.
-- How long to let `monitor` run: the boot report is out within about 1 s; the default plan
-  (frame soak, four modes) needs about 330 s; the RAW8 strip soak finishes in under 300 s;
-  capture only takes about 70 s for four modes with the cache check (about 100 s with the
-  still dumps too); `MODE_STILLS_PLAN` about 180 s, `REQUESTS_PLAN` about 25 min,
-  `STRIP_CHECK_PLAN` about 45 s, `RAW10_STRIP_SOAK_PLAN` about 190 s, `STRIP_STALL_PLAN` about
-  90 s, `JPEG_PLAN` about 8 min; the detector benchmark (`RUN_BENCH = true`) about 15 s.
-  Every camera plan ends with the line `camera: done`.
-- `--no-addresses` stops espflash from printing symbol lines for hex numbers in the log.
-- `cargo run --release` uses the runner in `.cargo/config.toml`,
-  `espflash flash --monitor ... --port /dev/ttyACM0`: interactive, and with the first
-  computer's port.
-- `tools/still.py <log> [out dir]` (Python standard library only) checks each still's CRC and
-  line count and writes `<out dir>/<name>.pgm` and `.png` (default `/tmp/poc-p4-eth`). RAW10
-  stills become a 16-bit PGM and an 8-bit PNG. It also writes the JPEG files of `JPEG_PLAN`
-  (`@@JPG` lines) as `<name>.jpg`.
-- `tools/jpeg_check.py <dir>` checks every `<name>-q<q>.jpg` there against its source
-  `<name>.pgm`: markers (SOF0, 8-bit, one component, size, EOI), decoding with `djpeg`, PSNR
-  against the source, and `cjpeg -grayscale -baseline -quality <q>` of the same source as the
-  reference (size and PSNR); it writes `<name>-q<q>.decoded.png`. Run it with libjpeg-turbo:
-  `nix shell nixpkgs#libjpeg_turbo -c python3 tools/jpeg_check.py /tmp/poc-p4-eth/jpeg`.
-
-### Choosing what runs
+## Choosing what runs
 
 All in constants at the top of `src/main.rs`; one plan per boot. The default selection is
 `RUN_BENCH = false`, `PLAN = &CAMERA_PLAN`, `SOAK = Soak::Frames`.

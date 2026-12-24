@@ -1,7 +1,7 @@
 # Rust build outputs (host workspace and each firmware crate)
 target/
-# Library crates built standalone only for checks and tests; their lockfiles live in the
-# firmware that uses them (cam-p4, poc-p4-eth, poc-p4-stream)
+# Library crates built standalone only for checks and tests; their lockfile is that of the
+# firmware that uses them (cam-p4)
 firmware/cam-logic/Cargo.lock
 firmware/esp32p4-cache/Cargo.lock
 firmware/esp32p4-csi/Cargo.lock
