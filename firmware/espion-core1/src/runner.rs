@@ -1,5 +1,5 @@
 //! The runner: core 1's entry, trap vector and loop, and core 0's handle on it ([`Core1`]).
-//! Board results: `firmware/poc-p4-eth/README.md`, "Detector on core 1", and
+//! Measured on the dev board: `firmware/poc-p4-eth/README.md`, "Detector on core 1", and
 //! `firmware/poc-p4-stream/README.md`, "Co-load".
 //!
 //! # How core 1 starts (esp-hal 1.2.2, `system/multi_core.rs`, `soc/esp32p4/cpu_control.rs`)
@@ -32,9 +32,6 @@
 //!    [`core1_trap`] instead stores `mcause`, `mepc` and `mtval` in [`TRAP`], uses no stack,
 //!    and waits for ever; core 0 reports it.
 //! 3. `esp32p4_perf::init()`: the event counters are per core and count nothing until then.
-//!    With feature `markers`, this core's marker channels' outputs on (its own
-//!    `cpu_gpio_oen` CSR); the loop toggles channel [`crate::MARKER_STRIP`] as each strip
-//!    of a detector run comes in and [`crate::MARKER_FRAME`] when a frame's blobs are final.
 //! 4. PIE on core 1 if [`start`]'s `skip` asks for it: `Pie::enable` reads the chip revision
 //!    from eFuse (a read-only register, through the PAC), reads `mhartid`, swaps this core's
 //!    flag in the crate's `IN_USE` table and writes this core's PIE status CSR (0x7F2): no
@@ -42,53 +39,51 @@
 //!    that runs on core 1 (no interrupt, no other thread), so the PIE rule of one user per
 //!    core holds. Core 0's token is a different one (its own flag and CSR); a `Pie` is neither
 //!    `Send` nor `Sync`, so core 0's cannot reach core 1. If it refuses, core 1 runs the scalar
-//!    skip; [`skip_used`] tells core 0.
+//!    skip.
 //!
 //! # The loop
 //!
-//! Take a new [`StripReader`] from the mailbox if core 0 left one; answer a clock request
-//! ([`Core1::clock_offset`]); handle an abort request ([`Core1::abort_stream`]); poll; on a
-//! strip, do the run's job, release the strip; without one, measure the next blob of a stream
-//! frame waiting for its spots ([`refine_step`]), or wait [`POLL_GAP_CYCLES`]. Every turn it
-//! increments [`HEARTBEAT`] and stores its `mcycle` in [`NOW`].
+//! Take a new [`StripReader`] from the mailbox if core 0 left one; handle an abort request
+//! ([`Core1::abort_stream`]); poll; on a strip, do the stream job and release the strip;
+//! without one, measure the next blob of a frame waiting for its spots ([`refine_step`]), or
+//! wait [`POLL_GAP_CYCLES`]. Every turn it increments [`HEARTBEAT`] and stores its `mcycle` in
+//! [`NOW`].
 //!
-//! - [`Job::Detect`]: the detector on the strip's rows ([`detect_rows`], the only detector
-//!   call: `push_rows_with` with the skip chosen at the entry), or on a synthetic strip core 0
-//!   prepared, with the L1 data autoload over the strip if the run asks for it; at the end of
-//!   a frame a [`FrameResult`] in the queue.
-//! - [`Job::Check`]: every row's checksum ([`row_sum`]) against the reference row checksums
-//!   core 0 took from whole frames of the sensor's random test pattern, the strip sequence,
-//!   and the test holds of the lap and stall tests, with the L1 data autoload over the strip
-//!   if the run asks for it; counters in [`CHECK`] and [`CHECK_MAX`].
-//! - The stream job ([`Core1::set_stream`], [`stream_strip`]): at a frame's first strip its
-//!   detection settings ([`Core1::set_detect`]) and a frame buffer claimed from [`FREE`] (none
-//!   free: the frame is detected, not copied, [`NOT_COPIED`]). Per strip: its hold counted
-//!   from a lower bound of its block's end ([`strip_bound`]), the DMA copy of the strip to
-//!   its rows in the frame buffer started ([`DmaCopy`], one block), the detector and the
-//!   background sample (`espion_vision::auto`) on the strip while the copy runs (with the L1
-//!   data autoload over the strip if the run asks for it). The detector is one bounded call
-//!   (`push_rows_until`) that stops at a row boundary once its next step could end past
-//!   [`StreamRun::budget_cycles`]; stopped short, the rest of the frame is copied and
-//!   sampled only ([`FrameResult::cut`]; its background still covers the whole frame). Then
-//!   the copy waited for (at most [`COPY_MAX_CYCLES`]) and the strip released. A strip whose
-//!   copy ended while it was intact is released with `release_copied`: lapped after that, the
-//!   frame goes on without detection. Any other strip released `false` abandons the frame and
-//!   its buffer goes back. After the last
-//!   strip ([`stream_end`]): `finish`, the
-//!   background, the frame buffer's lines invalidated, a reserved result slot; the kept blobs
-//!   (area filter, at most [`StreamDetect::spots`]) are measured on the assembled frame
-//!   (`espion_vision::refine`) one per loop turn between strips, and the result is published
-//!   after the last, handing the buffer to core 0. The next frame's end finishes a waiting
-//!   one first. An abort request or a new reader drops the frame being assembled and the one
-//!   waiting, with their buffers, once the copy in flight has ended ([`stream_drop`]).
+//! # The stream job ([`Core1::set_stream`], [`stream_strip`])
 //!
-//! What core 1 may call: atomics, `mcycle`/`minstret`, the strip reader (no critical
-//! section, no esp-hal driver call, see `esp32p4-csi`'s README), the copier's register
-//! accesses (`DmaCopy::start`, `poll`, `wait`, `abort`: no critical section, no interrupt),
-//! `esp32p4-cache` (the reader's invalidate, the frame buffer's invalidate, the flush of a
-//! synthetic strip and the autoload registers), `esp32p4-perf`, the detector, the background
-//! sample and the refined measure. Never `critical_section`, `log`/`esp-println`, esp-rtos,
-//! embassy or an esp-hal driver.
+//! - **A frame's first strip:** its detection settings ([`Core1::set_detect`]) and a frame
+//!   buffer claimed from [`FREE`] (none free: the frame is detected, not copied,
+//!   [`NOT_COPIED`]).
+//! - **Each strip:** its hold counts from a lower bound of its block's end ([`strip_bound`]).
+//!   The DMA copy of the strip to its rows in the frame buffer is started ([`DmaCopy`], one
+//!   block), then the background sample (`espion_vision::auto`) and the detector run on the
+//!   strip while the copy does (with the L1 data autoload over the strip if the run asks for
+//!   it). The detector is one bounded call (`push_rows_until`) that stops at a row boundary
+//!   once its next step could end past [`StreamRun::budget_cycles`]; stopped short, the rest of
+//!   the frame is copied and sampled only ([`FrameResult::cut`]; its background still covers
+//!   the whole frame). Then the copy is waited for (at most [`COPY_MAX_CYCLES`]) and the strip
+//!   released, and the live JPEG encode gets the rows copied ([`feed_jpeg`]).
+//! - **Release:** a strip whose copy ended while it was intact is released with
+//!   `release_copied`: lapped after that, the frame goes on without detection. Any other strip
+//!   released `false` abandons the frame and its buffer goes back.
+//! - **After the last strip** ([`stream_end`]): a reserved result slot, `finish`, the
+//!   background, the frame buffer's lines invalidated; the kept blobs (area filter, at most
+//!   [`StreamDetect::spots`]) are measured on the assembled frame (`espion_vision::refine`) one
+//!   per loop turn between strips, and the result is published after the last, handing the
+//!   buffer to core 0. A frame still waiting when the next one ends goes out first, with the
+//!   spots measured so far.
+//! - **An abort request or a new reader** drops the frame being assembled and the one waiting,
+//!   with their buffers, once the copy in flight has ended ([`stream_drop`]).
+//!
+//! # What core 1 may call
+//!
+//! Atomics, `mcycle`/`minstret`, the strip reader (no critical section, no esp-hal driver
+//! call, see `esp32p4-csi`'s README), the copier's register accesses (`DmaCopy::start`, `poll`,
+//! `wait`, `abort`, `is_busy`: no critical section, no interrupt), `esp32p4-cache` (the reader's
+//! invalidate, the frame buffer's invalidate and the autoload registers), `esp32p4-perf`, the
+//! detector, the background sample, the refined measure and the live JPEG encode's input side
+//! (`esp32p4_jpeg::live`). Never `critical_section`, `log`/`esp-println`, esp-rtos, embassy or
+//! an esp-hal driver.
 //!
 //! # L1 data autoload on core 1
 //!
@@ -127,12 +122,12 @@ use crate::spsc::{Consumer, Producer, Spsc};
 const STACK_BYTES: usize = 16 * 1024;
 /// Blobs per frame result: the detector's own capacity (`DefaultDetector`).
 pub const MAX_BLOBS: usize = 256;
-/// Blobs per frame [`Job::Stream`] measures with `espion_vision::refine` (the kept ones, at
-/// most the limit of [`StreamDetect::spots`]).
+/// Blobs per frame measured with `espion_vision::refine` (the kept ones, at most the limit of
+/// [`StreamDetect::spots`]).
 pub const MAX_SPOTS: usize = 128;
 /// [`FrameResult::buffer`] of a frame that was not copied.
 pub const NO_BUFFER: u8 = 0xFF;
-/// Most frame buffers of [`Job::Stream`] (one bit each of [`FREE`]).
+/// Most frame buffers of the stream job (one bit each of [`FREE`]).
 pub const MAX_FRAME_BUFFERS: usize = 8;
 /// Frame results in flight: a few frames (33 ms at 120 fps) of slack for core 0.
 const QUEUE_FRAMES: usize = 4;
@@ -166,73 +161,66 @@ pub struct FrameResult {
     /// The strip path's frame number: frame ends since the receiver's start before this frame
     /// (its own end not included).
     pub frame: u32,
-    /// [`Job::Stream`]: the run number of [`StreamRun::run`] (0 for the other jobs).
+    /// The run number of [`StreamRun::run`].
     pub run: u32,
-    /// [`Job::Stream`]: the frame buffer holding the assembled frame, now core 0's (give it
-    /// back with [`give_frame`]); [`NO_BUFFER`] if the frame was not copied.
+    /// The frame buffer holding the assembled frame, now core 0's (give it back with
+    /// [`give_frame`]); [`NO_BUFFER`] if the frame was not copied.
     pub buffer: u8,
-    /// [`Job::Stream`]: the detector ran on the frame (detection on), and the detection
-    /// serial its settings came with ([`StreamDetect::serial`]).
+    /// The detector ran on the frame (detection on), and the detection serial its settings
+    /// came with ([`StreamDetect::serial`]).
     pub detected: bool,
     pub serial: u32,
-    /// [`Job::Stream`]: detection was on but cut short for this frame: the detector's next
-    /// step on a strip could have ended past the hold the ring allows
-    /// ([`StreamRun::budget_cycles`]), or a strip was lapped after its copy, so the rest of
-    /// the frame was copied but not detected (`detected` is false).
+    /// Detection was on but cut short for this frame: the detector's next step on a strip
+    /// could have ended past the hold the ring allows ([`StreamRun::budget_cycles`]), or a
+    /// strip was lapped after its copy, so the rest of the frame was copied but not detected
+    /// (`detected` is false).
     pub cut: bool,
     /// Strips of the frame taken.
     pub strips: u16,
-    /// Strips consumed more than one strip period after the reader took them (the detector
-    /// fell behind the DMA there; [`Job::Stream`]: released after that).
+    /// Strips released more than one strip period ([`StreamRun::late_cycles`]) after the end
+    /// of their block ([`strip_bound`]): core 1 fell behind the DMA there.
     pub late_strips: u16,
     /// Valid entries of `blobs`.
     pub blob_count: u16,
     /// The detector's counters for the frame.
     pub stats: Stats,
-    /// Core-1 cycles and instructions in the detector (rows, `finish`; [`Job::Stream`]: also
-    /// the background sample).
+    /// Core-1 cycles and instructions in the detector (rows, `finish`) and the background
+    /// sample.
     pub cycles: u32,
     pub instructions: u32,
-    /// Longest time from a strip's `queued_at_cycles` (a lower bound of its block's end,
-    /// [`Job::Stream`]: [`strip_bound`]) to the end of its detector call ([`Job::Stream`]: to
-    /// its release), in cycles.
-    pub worst_latency: u32,
-    /// Longest time from a strip's `queued_at_cycles` to the start of its detector call.
+    /// Longest time from the end of a strip's block ([`strip_bound`]) to core 1's start on the
+    /// strip, in cycles.
     pub start_latency: u32,
-    /// From the last strip's `queued_at_cycles` to the publication of this result.
+    /// From `queued_at` to the publication of this result, in cycles.
     pub ready: u32,
-    /// [`Job::Stream`]: from core 1's start on the frame's first strip (its `mcycle` before
-    /// the strip's copy and detector call, detection on or off) to the last strip's
-    /// `queued_at_cycles` ([`strip_bound`]), in cycles; 0 if that start came after it, and for
-    /// the other jobs.
+    /// From core 1's start on the frame's first strip (its `mcycle` before the strip's copy
+    /// and detector call, detection on or off) to `queued_at`, in cycles; 0 if that start came
+    /// after it.
     pub lead: u32,
-    /// [`Job::Stream`]: the last strip's hold, from its `queued_at_cycles` to its release, in
-    /// cycles (0 for the other jobs).
+    /// The last strip's hold, from `queued_at` to its release, in cycles.
     pub last_hold: u32,
-    /// The last strip's `queued_at_cycles` (core 1's `mcycle`, see [`age`]).
+    /// The end of the last strip's block ([`strip_bound`]; core 1's `mcycle`, see [`age`]).
     pub queued_at: u32,
-    /// Core 1's `mcycle` at the publication (see [`Core1::clock_offset`]).
-    pub pushed_at: u32,
     /// Threshold the frame was detected with, in its format's units, and its format.
     pub threshold: u16,
     pub raw10: bool,
-    /// [`Job::Stream`]: the background of the frame's sample, taken over every strip of a
-    /// frame whose detection was on at its first strip, a `cut` one's too (`None` for an
-    /// empty sample, a frame without detection and the other jobs).
+    /// The background of the frame's sample, taken over every strip of a frame whose
+    /// detection was on at its first strip, a `cut` one's too (`None` for an empty sample and
+    /// a frame without detection).
     pub background: Option<Background>,
     pub blobs: [Blob; MAX_BLOBS],
-    /// [`Job::Stream`], copied frames: the kept blobs (area filter) measured on the assembled
-    /// frame (`espion_vision::refine`: Gaussian-weighted centroid over the local background),
-    /// at most [`StreamDetect::spots`]; `spot_blob[i]` is the index in `blobs` of `spots[i]`.
+    /// Copied frames: the kept blobs (area filter) measured on the assembled frame
+    /// (`espion_vision::refine`: Gaussian-weighted centroid over the local background), at
+    /// most [`StreamDetect::spots`]; `spot_blob[i]` is the index in `blobs` of `spots[i]`.
     pub spot_count: u16,
     pub spots: [Spot; MAX_SPOTS],
     pub spot_blob: [u8; MAX_SPOTS],
-    /// [`Job::Stream`]: core-1 cycles of the frame's end work after its last strip's release
-    /// and before the publication: the frame buffer's invalidate and every loop turn's refined
-    /// measure ([`refine_step`]) of this frame (0 when not copied). The detector's `finish` and
-    /// the background are in `cycles`.
+    /// Core-1 cycles of the frame's end work after its last strip's release and before the
+    /// publication: the frame buffer's invalidate and every loop turn's refined measure
+    /// ([`refine_step`]) of this frame (0 when not copied). The detector's `finish` and the
+    /// background are in `cycles`.
     pub refine_cycles: u32,
-    /// [`Job::Stream`]: per strip, cycles from the reader's take to the release (total and
+    /// Per strip, cycles from the end of its block ([`strip_bound`]) to its release (total and
     /// longest), of the detector (longest), and spent waiting for the copy after the detector
     /// (total and longest).
     pub hold_total: u32,
@@ -240,11 +228,11 @@ pub struct FrameResult {
     pub detect_max: u32,
     pub copy_wait_total: u32,
     pub copy_wait_max: u32,
-    /// [`Job::Stream`]: every band of the frame went to the live JPEG encode
-    /// (`esp32p4_jpeg::live`): its file comes from that encode ([`live_frame`]).
+    /// Every band of the frame went to the live JPEG encode (`esp32p4_jpeg::live`): its file
+    /// comes from that encode ([`live_frame`]).
     pub jpeg: bool,
-    /// [`Job::Stream`]: the longest feed of the live JPEG encode after one of the frame's
-    /// strips, cycles (after the strip's release, so outside its hold).
+    /// The longest feed of the live JPEG encode after one of the frame's strips, cycles (after
+    /// the strip's release, so outside its hold).
     pub feed_max: u32,
 }
 
@@ -267,13 +255,11 @@ impl FrameResult {
         },
         cycles: 0,
         instructions: 0,
-        worst_latency: 0,
         start_latency: 0,
         ready: 0,
         lead: 0,
         last_hold: 0,
         queued_at: 0,
-        pushed_at: 0,
         threshold: 0,
         raw10: false,
         background: None,
@@ -307,8 +293,8 @@ impl FrameResult {
 static RESULTS: Spsc<FrameResult, QUEUE_FRAMES> =
     Spsc::new([const { UnsafeCell::new(FrameResult::EMPTY) }; QUEUE_FRAMES]);
 
-/// [`Job::Stream`]'s run parameters. Writer: core 0 ([`Core1::set_stream`]), only while the
-/// strip path is stopped (published to core 1 like [`PARAMS`]).
+/// The run's geometry and frame buffers. Writer: core 0 ([`Core1::set_stream`]), only while
+/// the strip path is stopped (published to core 1 like [`PARAMS`]).
 struct StreamParams {
     /// Width (bits 0..16), RAW10 (bit 31).
     format: AtomicU32,
@@ -334,7 +320,7 @@ static STREAM: StreamParams = StreamParams {
     run: AtomicU32::new(0),
 };
 
-/// [`Job::Stream`]'s detection settings, read by core 1 at each frame's first strip. Writer:
+/// The detection settings, read by core 1 at each frame's first strip. Writer:
 /// core 0 ([`Core1::set_detect`]), any time: the other words first, `serial` last (Release);
 /// core 1 loads `serial` first (Acquire).
 struct DetectParams {
@@ -353,7 +339,7 @@ static DETECT: DetectParams = DetectParams {
     serial: AtomicU32::new(0),
 };
 
-/// [`Job::Stream`]'s free frame buffers, one bit each: core 1 claims one at a frame's first
+/// The free frame buffers, one bit each: core 1 claims one at a frame's first
 /// strip (compare and swap) and gives back those it does not publish; core 0 gives back each
 /// frame it was handed once it is done with it ([`give_frame`]).
 static FREE: AtomicU32 = AtomicU32::new(0);
@@ -398,32 +384,12 @@ static ABORT_ACK: AtomicU32 = AtomicU32::new(0);
 static HEARTBEAT: AtomicU32 = AtomicU32::new(0);
 /// Writer: core 1, once per turn of its loop: its `mcycle` then ([`age`]).
 static NOW: AtomicU32 = AtomicU32::new(0);
-/// Writer: core 1. Frames begun but not published: a strip released `false` (lapped, or the
-/// run stopped), or a new frame began before the last strip.
-static ABANDONED: AtomicU32 = AtomicU32::new(0);
-/// Writer: core 1. [`Job::Stream`]: frames begun without a free frame buffer (detected, not
-/// copied), and copies that failed (the channel's error or [`COPY_MAX_CYCLES`]).
+/// Writer: core 1. Frames begun without a free frame buffer (detected, not copied), and copies
+/// that failed (the channel's error or [`COPY_MAX_CYCLES`]).
 static NOT_COPIED: AtomicU32 = AtomicU32::new(0);
 static COPY_ERRORS: AtomicU32 = AtomicU32::new(0);
 /// The lowest word of core 1's stack ([`Core1::stack_unused`]).
 static STACK_BOTTOM: AtomicUsize = AtomicUsize::new(0);
-/// Writer: core 1, once, at its entry: which skip the detector runs with ([`SkipUsed`] as
-/// `u32`; 0 until core 1 got there).
-static SKIP_USED: AtomicU32 = AtomicU32::new(0);
-/// The skip core 1 runs with, as [`skip_used`] reports it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SkipUsed {
-    /// Core 1 has not reached its loop yet.
-    Unknown,
-    Scalar,
-    Pie,
-    /// [`start`] asked for PIE and `Pie::enable` refused: the scalar skip.
-    ScalarPieRefused,
-}
-
-const SKIP_SCALAR: u32 = 1;
-const SKIP_PIE: u32 = 2;
-const SKIP_REFUSED: u32 = 3;
 
 /// Trap record. Writer: [`core1_trap`] only (words 1 to 3 first, then word 0).
 #[repr(C)]
@@ -432,185 +398,33 @@ struct TrapRecord([AtomicU32; 4]);
 /// Word 0: 1 once core 1 trapped; 1: `mcause`; 2: `mepc`; 3: `mtval`.
 static TRAP: TrapRecord = TrapRecord([const { AtomicU32::new(0) }; 4]);
 
-/// What core 1 does with each strip of a run.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Job {
-    /// The blob detector, a [`FrameResult`] per frame.
-    Detect,
-    /// Row checksums against a reference, the strip sequence and the test holds.
-    Check,
-}
-
-/// Run parameters. Writer: core 0 ([`Core1::set_run`]), only while the strip path is
-/// stopped; the reader's start publishes them to core 1 (they are stored before the start's
-/// SeqCst run number, which core 1 loads before it uses them).
+/// The run's cycle limits and its autoload. Writer: core 0 ([`Core1::set_stream`]), only while
+/// the strip path is stopped; the reader's start publishes them to core 1 (they are stored
+/// before the start's SeqCst run number, which core 1 loads before it uses them).
 struct Params {
-    /// 0 [`Job::Detect`], 1 [`Job::Check`], 2 the stream job ([`Core1::set_stream`]).
-    job: AtomicU32,
-    /// Width (bits 0..16), threshold (16..26), RAW10 (bit 31).
-    format: AtomicU32,
-    /// A strip consumed later than this many cycles after the reader took it counts as late.
+    /// A strip released later than this many cycles after the end of its block
+    /// ([`strip_bound`]) counts as late.
     late: AtomicU32,
-    /// [`Job::Stream`]: cycles of sensor time per row, 15/16 of the mode's line time: a block
-    /// finishes at least its rows' time after the block before it.
+    /// Cycles of sensor time per row, 15/16 of the mode's line time: a block finishes at least
+    /// its rows' time after the block before it.
     row: AtomicU32,
     /// 1: L1 data autoload (miss and hit) over each strip the detector reads.
     autoload: AtomicU32,
-    /// Synthetic strip the detector reads instead of each strip (address, bytes; 0: live).
-    synth: AtomicUsize,
-    synth_len: AtomicUsize,
-    /// Reference row checksums of the check (address of `ref_rows` words).
-    reference: AtomicUsize,
-    ref_rows: AtomicU32,
-    /// Bytes per row (check).
-    line_bytes: AtomicU32,
-    /// Test hold (check): the strip starting at row `hold_row` of every `hold_every`-th frame
-    /// is kept until `hold` cycles after the reader took it (0: no hold).
-    hold: AtomicU32,
-    hold_row: AtomicU32,
-    hold_every: AtomicU32,
-    /// The ring (diagnostics of the test holds): strip buffers, list items, bytes per strip
-    /// and strips.
-    ring: AtomicUsize,
-    links: AtomicUsize,
-    strip_bytes: AtomicU32,
-    count: AtomicU32,
-    /// [`Job::Stream`]: cycles from the end of a strip's block within which the detector
-    /// ends ([`StreamRun::budget_cycles`]).
+    /// Cycles from the end of a strip's block within which the detector ends
+    /// ([`StreamRun::budget_cycles`]).
     budget: AtomicU32,
-    /// [`Job::Stream`]: the detector's longest step, cycles (see [`STEP_CYCLES_PER_PIXEL`]):
-    /// it starts no step later than `budget - step` after the strip's block ended.
+    /// The detector's longest step, cycles (see [`STEP_CYCLES_PER_PIXEL`]): it starts no step
+    /// later than `budget - step` after the strip's block ended.
     step: AtomicU32,
 }
 
 static PARAMS: Params = Params {
-    job: AtomicU32::new(0),
-    format: AtomicU32::new(0),
     late: AtomicU32::new(u32::MAX),
     row: AtomicU32::new(0),
+    autoload: AtomicU32::new(0),
     budget: AtomicU32::new(u32::MAX),
     step: AtomicU32::new(0),
-    autoload: AtomicU32::new(0),
-    synth: AtomicUsize::new(0),
-    synth_len: AtomicUsize::new(0),
-    reference: AtomicUsize::new(0),
-    ref_rows: AtomicU32::new(0),
-    line_bytes: AtomicU32::new(0),
-    hold: AtomicU32::new(0),
-    hold_row: AtomicU32::new(0),
-    hold_every: AtomicU32::new(1),
-    ring: AtomicUsize::new(0),
-    links: AtomicUsize::new(0),
-    strip_bytes: AtomicU32::new(0),
-    count: AtomicU32::new(0),
 };
-
-/// Writer: core 0 ([`Core1::note_stop`]), right after each `StripControl::stop` returns.
-/// The check compares it before a strip's checks and before its release: a strip whose stop
-/// count changed in between belongs to a run that had ended before its release began.
-static STOPS: AtomicU32 = AtomicU32::new(0);
-
-/// Clock request: core 0 raises `SYNC_REQ`; core 1 stores its `mcycle` in `SYNC_CYCLES` and
-/// then copies `SYNC_REQ` into `SYNC_ACK`.
-static SYNC_REQ: AtomicU32 = AtomicU32::new(0);
-static SYNC_ACK: AtomicU32 = AtomicU32::new(0);
-static SYNC_CYCLES: AtomicU32 = AtomicU32::new(0);
-
-macro_rules! counters {
-    ($(#[$m:meta])* $name:ident, $snap:ident { $($(#[$fm:meta])* $f:ident),* $(,)? }) => {
-        $(#[$m])*
-        pub struct $name { $($(#[$fm])* $f: AtomicU32,)* }
-        /// A copy of the counters.
-        #[derive(Clone, Copy, Debug, Default)]
-        pub struct $snap { $($(#[$fm])* pub $f: u32,)* }
-        impl $name {
-            const fn new() -> Self {
-                Self { $($f: AtomicU32::new(0),)* }
-            }
-            /// The counters now.
-            pub fn snap(&self) -> $snap {
-                $snap { $($f: self.$f.load(Ordering::Relaxed),)* }
-            }
-        }
-        impl $snap {
-            /// Field by field `self - earlier`.
-            #[allow(dead_code, reason = "used for the counters, not the maxima")]
-            pub fn since(&self, earlier: &Self) -> Self {
-                Self { $($f: self.$f.wrapping_sub(earlier.$f),)* }
-            }
-        }
-    };
-}
-
-counters!(
-    /// The check's counters (writer: core 1; they only grow).
-    CheckCounters, CheckSnap {
-    /// Strips released `true` and `false`.
-    kept,
-    dropped,
-    /// Rows checked and rows unlike the reference, of strips released `true`.
-    rows,
-    rows_bad,
-    /// Rows unlike the reference in strips released `false` (written over, not an error).
-    rows_bad_dropped,
-    /// Strips not where the frame is (row, frame, end of frame).
-    seq_errors,
-    /// Strips whose length is not their rows times the row bytes.
-    size_errors,
-    /// Frames whose every strip came in order and released `true`, and those of them whose
-    /// every row matched.
-    frames,
-    frames_good,
-    /// Test holds, by (bytes changed during the hold, release result). `changed_kept` must
-    /// stay 0: a changed strip released as good.
-    held,
-    held_changed_kept,
-    held_changed_dropped,
-    held_same_dropped,
-    held_same_kept,
-    /// Holds where the strip's first bytes changed while the done bit of the item before it
-    /// was not yet visible (read after the bytes): the order the lap check relies on, broken.
-    /// Must stay 0.
-    order_errors,
-    /// Strips whose run ended (stop) between their checks and their release: released
-    /// `true` (must stay 0) and `false`.
-    old_kept,
-    old_dropped,
-    /// Good frames ended after a test hold.
-    recoveries,
-});
-
-counters!(
-    /// The check's maxima (writer: core 1; core 0 zeroes them while stopped).
-    CheckMaxima, CheckMaxSnap {
-    /// Cycles from the end of a test hold to the end of the next good frame.
-    recovery,
-    /// Cycles from a strip's `queued_at_cycles` to the start of its check.
-    start_latency,
-    /// Cycles of one strip's check (without a hold).
-    check,
-    /// First bad row of a strip released `true`: frame << 12 | row, plus 1 (0: none).
-    first_bad,
-});
-
-counters!(
-    /// When things happened during the test holds, in cycles after the reader took the held
-    /// strip `k` (writer: core 1; zeroed by [`Core1::set_run`]; 0: not seen in any hold).
-    /// `doneN`: the done bit of item `k + N` (ring order) set again; `change`: the first 16
-    /// bytes of `k` changed (read through the non-cacheable alias). Minimum and maximum over
-    /// the holds where it was seen.
-    HoldTimes, HoldTimesSnap {
-    done1_min, done1_max, done2_min, done2_max, done3_min, done3_max, done0_min, done0_max,
-    change_min, change_max,
-});
-
-/// The test holds' timeline.
-pub static HOLD_TIMES: HoldTimes = HoldTimes::new();
-
-/// The check's counters.
-pub static CHECK: CheckCounters = CheckCounters::new();
-/// The check's maxima.
-pub static CHECK_MAX: CheckMaxima = CheckMaxima::new();
 
 /// Hands [`StripReader`]s from core 0 to core 1 in place (a reader is 304 bytes; core 1 uses
 /// it where it lies, it is never moved through a stack there). Two slots: core 0 writes the
@@ -651,36 +465,10 @@ pub struct Trap {
     pub mtval: u32,
 }
 
-/// The parameters of a run ([`Core1::set_run`]).
-#[derive(Clone, Copy)]
-pub struct Run {
-    pub job: Job,
-    /// Row width in pixels, RAW10 or RAW8, threshold in 8 or 10 bits (detector).
-    pub width: u16,
-    pub raw10: bool,
-    pub threshold: u16,
-    /// Cycles after which a strip counts as late (detector).
-    pub late_cycles: u32,
-    /// L1 data autoload over each strip (detector and check).
-    pub autoload: bool,
-    /// A synthetic strip read instead of each strip, from where core 0 left it (detector).
-    pub synth: Option<&'static [u8]>,
-    /// Reference row checksums, one per row of the frame (check).
-    pub reference: &'static [u32],
-    /// Bytes per row (check).
-    pub line_bytes: u32,
-    /// The test hold (check): cycles after the reader's take, the strip's first row, and
-    /// one frame in how many.
-    pub hold: Option<(u32, u16, u32)>,
-    /// The ring, for the test holds' timeline: strip buffers, list items, bytes per strip,
-    /// strips.
-    pub ring: (usize, usize, u32, u32),
-}
-
 /// Starts core 1 with `det` and `scratch` (where a frame's blobs go when the queue is full),
 /// its detector running the dark skip `skip` ([`SkipChoice::Pie`]: PIE enabled on core 1 by
 /// its entry, the scalar skip if `Pie::enable` refuses), and `copy`, the DMA channel of the
-/// stream job's strip copies (`None`: that job copies nothing). Paints core 1's stack first
+/// strip copies (`None`: nothing is copied). Paints core 1's stack first
 /// ([`Core1::stack_unused`]). Call once; `None` if core 1 runs already.
 #[inline(never)]
 pub fn start(
@@ -709,7 +497,7 @@ pub fn start(
 
 impl Core1 {
     /// Core 1 has switched to the last reader posted, so another one can be posted.
-    pub fn can_post(&self) -> bool {
+    pub(crate) fn can_post(&self) -> bool {
         MAILBOX.taken.load(Ordering::Acquire) == MAILBOX.posted.load(Ordering::Relaxed)
     }
 
@@ -717,7 +505,7 @@ impl Core1 {
     /// afresh with this one; the caller must drop `reader` without using it again. By
     /// reference so that the 304-byte reader is copied once, straight into the mailbox.
     /// Only after [`Core1::can_post`]; otherwise nothing happens and `false` is returned.
-    pub fn post(&mut self, reader: &StripReader) -> bool {
+    pub(crate) fn post(&mut self, reader: &StripReader) -> bool {
         // A bitwise copy stands for a move only if dropping the original does nothing.
         const _: () = assert!(!core::mem::needs_drop::<StripReader>());
         if !self.can_post() {
@@ -737,66 +525,6 @@ impl Core1 {
         true
     }
 
-    /// The parameters of the next run. Only while the strip path is stopped. Zeroes the
-    /// check's maxima.
-    pub fn set_run(&mut self, run: &Run) {
-        let p = &PARAMS;
-        let format = u32::from(run.width)
-            | u32::from(run.threshold & 0x3FF) << 16
-            | u32::from(run.raw10) << 31;
-        p.job.store(
-            match run.job {
-                Job::Detect => 0,
-                Job::Check => 1,
-            },
-            Ordering::Relaxed,
-        );
-        p.format.store(format, Ordering::Relaxed);
-        p.late.store(run.late_cycles, Ordering::Relaxed);
-        p.autoload.store(u32::from(run.autoload), Ordering::Relaxed);
-        let (synth, synth_len) = run.synth.map_or((0, 0), |s| (s.as_ptr() as usize, s.len()));
-        p.synth.store(synth, Ordering::Relaxed);
-        p.synth_len.store(synth_len, Ordering::Relaxed);
-        p.reference
-            .store(run.reference.as_ptr() as usize, Ordering::Relaxed);
-        p.ref_rows
-            .store(run.reference.len() as u32, Ordering::Relaxed);
-        p.line_bytes.store(run.line_bytes, Ordering::Relaxed);
-        let (hold, row, every) = run.hold.unwrap_or((0, 0, 1));
-        p.hold.store(hold, Ordering::Relaxed);
-        p.hold_row.store(u32::from(row), Ordering::Relaxed);
-        p.hold_every.store(every.max(1), Ordering::Relaxed);
-        let (strips, links, strip_bytes, count) = run.ring;
-        p.ring.store(strips, Ordering::Relaxed);
-        p.links.store(links, Ordering::Relaxed);
-        p.strip_bytes.store(strip_bytes, Ordering::Relaxed);
-        p.count.store(count, Ordering::Relaxed);
-        let m = &CHECK_MAX;
-        for a in [&m.recovery, &m.start_latency, &m.check, &m.first_bad] {
-            a.store(0, Ordering::Relaxed);
-        }
-        let t = &HOLD_TIMES;
-        for a in [
-            &t.done1_min,
-            &t.done1_max,
-            &t.done2_min,
-            &t.done2_max,
-            &t.done3_min,
-            &t.done3_max,
-            &t.done0_min,
-            &t.done0_max,
-            &t.change_min,
-            &t.change_max,
-        ] {
-            a.store(0, Ordering::Relaxed);
-        }
-    }
-
-    /// Call right after each `StripControl::stop` (see [`STOPS`]).
-    pub fn note_stop(&mut self) {
-        STOPS.fetch_add(1, Ordering::Release);
-    }
-
     /// Hands the oldest frame result to `read`; `None` if there is none.
     pub fn pop_with<R>(&mut self, read: impl FnOnce(&FrameResult) -> R) -> Option<R> {
         self.results.pop_with(read)
@@ -807,42 +535,10 @@ impl Core1 {
         self.results.dropped()
     }
 
-    /// The offset of core 1's `mcycle` against core 0's (add it to a core-0 reading to get
-    /// core 1's time) and its uncertainty (half the round trip), in cycles: the best of 16
-    /// requests. Core 1 answers between polls and while it pauses. Spins until core 1 answers,
-    /// at most `max_cycles` per request; `None` if it did not.
-    pub fn clock_offset(&mut self, max_cycles: u32) -> Option<(u32, u32)> {
-        let mut best: Option<(u32, u32)> = None;
-        for _ in 0..16 {
-            let (offset, half) = self.clock_offset_once(max_cycles)?;
-            if best.is_none_or(|(_, h)| half < h) {
-                best = Some((offset, half));
-            }
-        }
-        best
-    }
-
-    fn clock_offset_once(&mut self, max_cycles: u32) -> Option<(u32, u32)> {
-        let req = SYNC_REQ.load(Ordering::Relaxed).wrapping_add(1);
-        let t0 = cycles();
-        SYNC_REQ.store(req, Ordering::Release);
-        while SYNC_ACK.load(Ordering::Acquire) != req {
-            if cycles().wrapping_sub(t0) > max_cycles {
-                return None;
-            }
-            core::hint::spin_loop();
-        }
-        let t1 = cycles();
-        let c1 = SYNC_CYCLES.load(Ordering::Relaxed);
-        let half = t1.wrapping_sub(t0) / 2;
-        Some((c1.wrapping_sub(t0.wrapping_add(half)), half))
-    }
-
-    /// The parameters of the next stream run, and the stream job for it (instead of
-    /// [`Core1::set_run`]'s): per strip the detector (when [`Core1::set_detect`] has it on),
-    /// the background sample and the copy into the frame's buffer; per frame the refined
-    /// measure of the kept blobs on the assembled frame and one [`FrameResult`]. Only while
-    /// the strip path is stopped.
+    /// The parameters of the next run: per strip the detector (when [`Core1::set_detect`] has
+    /// it on), the background sample and the copy into the frame's buffer; per frame the
+    /// refined measure of the kept blobs on the assembled frame and one [`FrameResult`]. Only
+    /// while the strip path is stopped.
     pub fn set_stream(&mut self, run: &StreamRun) {
         let s = &STREAM;
         s.format.store(
@@ -870,8 +566,6 @@ impl Core1 {
         let skip = run.line_bytes * u32::from(run.strip_lines) * SKIP_CYCLES_PER_BYTE;
         p.step.store(row.max(skip), Ordering::Relaxed);
         p.autoload.store(u32::from(run.autoload), Ordering::Relaxed);
-        p.synth.store(0, Ordering::Relaxed);
-        p.job.store(2, Ordering::Relaxed);
     }
 
     /// The detection settings of the stream job's next frames (any time; a frame takes them
@@ -1051,28 +745,12 @@ pub fn heartbeat() -> u32 {
     HEARTBEAT.load(Ordering::Relaxed)
 }
 
-/// Frames core 1 abandoned.
-pub fn abandoned() -> u32 {
-    ABANDONED.load(Ordering::Relaxed)
-}
-
-/// Stream job: frames detected without a free frame buffer (not copied), and strip copies
-/// that failed.
+/// Frames detected without a free frame buffer (not copied), and strip copies that failed.
 pub fn copy_counts() -> (u32, u32) {
     (
         NOT_COPIED.load(Ordering::Relaxed),
         COPY_ERRORS.load(Ordering::Relaxed),
     )
-}
-
-/// The skip core 1 runs the detector with.
-pub fn skip_used() -> SkipUsed {
-    match SKIP_USED.load(Ordering::Acquire) {
-        SKIP_SCALAR => SkipUsed::Scalar,
-        SKIP_PIE => SkipUsed::Pie,
-        SKIP_REFUSED => SkipUsed::ScalarPieRefused,
-        _ => SkipUsed::Unknown,
-    }
 }
 
 /// The trap core 1 took, if any.
@@ -1142,10 +820,6 @@ fn entry(
         asm!("csrw mtvec, {0}", in(reg) new, options(nomem, nostack));
     }
     esp32p4_perf::init();
-    // Feature `markers`: this core's marker channels, enabled by this core (the enable CSR is
-    // per hart; core 0 routed them to pads before starting core 1).
-    #[cfg(feature = "markers")]
-    esp32p4_perf::marker::enable(crate::markers::CORE1_MASK);
     let pie = match skip {
         SkipChoice::Pie => esp32p4_pie::Pie::enable().ok(),
         SkipChoice::Scalar => None,
@@ -1154,9 +828,6 @@ fn entry(
         det,
         scratch,
         out,
-        open: None,
-        check: None,
-        hold_end: None,
         hist: Histogram::new(),
         copy,
         asm: None,
@@ -1164,39 +835,9 @@ fn entry(
         bound: None,
     };
     match &pie {
-        Some(p) => {
-            SKIP_USED.store(SKIP_PIE, Ordering::Release);
-            run(p, st)
-        }
-        None => {
-            let used = match skip {
-                SkipChoice::Pie => SKIP_REFUSED,
-                SkipChoice::Scalar => SKIP_SCALAR,
-            };
-            SKIP_USED.store(used, Ordering::Release);
-            run(&Scalar, st)
-        }
+        Some(p) => run(p, st),
+        None => run(&Scalar, st),
     }
-}
-
-/// The frame being detected.
-struct Open {
-    frame: u32,
-    strips: u16,
-    late: u16,
-    cycles: u32,
-    instructions: u32,
-    worst: u32,
-    start: u32,
-}
-
-/// The frame being checked.
-struct CheckOpen {
-    frame: u32,
-    next_row: u16,
-    good: bool,
-    /// [`STOPS`] when the frame began: a frame of an earlier run left open is not an error.
-    stops: u32,
 }
 
 /// The frame the stream job is assembling.
@@ -1270,18 +911,13 @@ struct Core1State<'a> {
     det: &'a mut DefaultDetector,
     scratch: &'a mut [Blob; MAX_BLOBS],
     out: Producer<FrameResult, QUEUE_FRAMES>,
-    open: Option<Open>,
-    check: Option<CheckOpen>,
-    /// `mcycle` at the end of the last test hold and [`STOPS`] then, until the next good
-    /// frame of the same run ends.
-    hold_end: Option<(u32, u32)>,
-    /// The background sample of the frame being detected (stream job).
+    /// The background sample of the frame being detected.
     hist: Histogram,
-    /// The stream job's strip copies.
+    /// The strip copies.
     copy: Option<DmaCopy<'static>>,
     asm: Option<Asm>,
     pending: Option<Pending>,
-    /// The stream job: the last strip's lower bound of the end of its block ([`strip_bound`]).
+    /// The last strip's lower bound of the end of its block ([`strip_bound`]).
     bound: Option<u32>,
 }
 
@@ -1302,14 +938,9 @@ fn run<S: Skip>(skip: &S, mut st: Core1State<'_>) -> ! {
             // core 1 never touches the slot it used before.
             reader = Some(unsafe { (*MAILBOX.slots[posted as usize % 2].get()).assume_init_mut() });
             MAILBOX.taken.store(posted, Ordering::Release);
-            if st.open.take().is_some() {
-                ABANDONED.fetch_add(1, Ordering::Relaxed);
-            }
-            st.check = None;
             stream_drop(&mut st);
             st.bound = None;
         }
-        answer_clock();
         let abort = ABORT_REQ.load(Ordering::Acquire);
         if abort != abort_seen {
             abort_seen = abort;
@@ -1321,11 +952,7 @@ fn run<S: Skip>(skip: &S, mut st: Core1State<'_>) -> ! {
             None => None,
         };
         match strip {
-            Some(s) => match PARAMS.job.load(Ordering::Relaxed) {
-                1 => check_strip(&mut st, s),
-                2 => stream_strip(skip, &mut st, s),
-                _ => on_strip(skip, &mut st, s),
-            },
+            Some(s) => stream_strip(skip, &mut st, s),
             None if st.pending.is_some() => refine_step(&mut st),
             None => pause(),
         }
@@ -1336,18 +963,7 @@ fn run<S: Skip>(skip: &S, mut st: Core1State<'_>) -> ! {
 fn pause() {
     let t0 = cycles();
     while cycles().wrapping_sub(t0) < POLL_GAP_CYCLES {
-        answer_clock();
         core::hint::spin_loop();
-    }
-}
-
-/// Answers core 0's clock request ([`Core1::clock_offset`]), if there is one.
-#[inline(always)]
-fn answer_clock() {
-    let req = SYNC_REQ.load(Ordering::Acquire);
-    if req != SYNC_ACK.load(Ordering::Relaxed) {
-        SYNC_CYCLES.store(cycles(), Ordering::Relaxed);
-        SYNC_ACK.store(req, Ordering::Release);
     }
 }
 
@@ -1355,133 +971,6 @@ fn answer_clock() {
 #[inline(always)]
 fn bump(a: &AtomicU32, n: u32) {
     a.store(a.load(Ordering::Relaxed).wrapping_add(n), Ordering::Relaxed);
-}
-
-/// Raises a maximum only core 1 writes (core 0 may zero it while stopped).
-#[inline(always)]
-fn raise(a: &AtomicU32, v: u32) {
-    if v > a.load(Ordering::Relaxed) {
-        a.store(v, Ordering::Relaxed);
-    }
-}
-
-/// The detector input for strip `s`: the strip, or the synthetic strip of the run (written
-/// back and dropped from the cache first, so it is read cold like a strip the DMA wrote).
-fn detector_input(s: &[u8]) -> &[u8] {
-    let addr = PARAMS.synth.load(Ordering::Relaxed);
-    let len = PARAMS.synth_len.load(Ordering::Relaxed);
-    if addr == 0 || len < s.len() {
-        return s;
-    }
-    esp32p4_cache::writeback_invalidate(addr, s.len().next_multiple_of(esp32p4_cache::L1_LINE));
-    // SAFETY: core 0 left `len` bytes there for the whole run and writes them only while
-    // the strip path is stopped (`Core1::set_run`).
-    unsafe { core::slice::from_raw_parts(addr as *const u8, s.len()) }
-}
-
-/// One strip of [`Job::Detect`]: begin a frame on row 0, the detector on the rows, the
-/// release check, and the frame result after the last strip.
-fn on_strip<S: Skip>(skip: &S, st: &mut Core1State<'_>, s: StripRef<'_>) {
-    mark(crate::MARKER_STRIP);
-    let det = &mut *st.det;
-    if s.first_row() == 0 {
-        if st.open.is_some() {
-            ABANDONED.fetch_add(1, Ordering::Relaxed);
-        }
-        let format = PARAMS.format.load(Ordering::Acquire);
-        let (width, threshold) = (format as u16, (format >> 16) as u16 & 0x3FF);
-        if format >> 31 != 0 {
-            det.begin_frame_raw10(width, threshold);
-        } else {
-            det.begin_frame(width, threshold as u8);
-        }
-        st.open = Some(Open {
-            frame: s.frame(),
-            strips: 0,
-            late: 0,
-            cycles: 0,
-            instructions: 0,
-            worst: 0,
-            start: 0,
-        });
-    }
-    let o = match &mut st.open {
-        Some(o) if o.frame == s.frame() => o,
-        _ => {
-            // Not part of a frame begun here: give it back unused.
-            let _ = s.release();
-            return;
-        }
-    };
-    let rows = detector_input(&s);
-    let autoload = PARAMS.autoload.load(Ordering::Relaxed) != 0;
-    let a = CpuSample::now();
-    let start = a.cycles.wrapping_sub(s.queued_at_cycles());
-    if autoload {
-        autoload_on(rows);
-    }
-    detect_rows(skip, det, rows, s.first_row(), || false);
-    if autoload {
-        prefetch::autoload_disable(Level::L1Data);
-    }
-    let d = CpuSample::now().since(&a);
-    let latency = cycles().wrapping_sub(s.queued_at_cycles());
-    o.strips = o.strips.wrapping_add(1);
-    o.cycles = o.cycles.wrapping_add(d.cycles);
-    o.instructions = o.instructions.wrapping_add(d.instructions);
-    o.worst = o.worst.max(latency);
-    o.start = o.start.max(start);
-    if latency > PARAMS.late.load(Ordering::Relaxed) {
-        o.late = o.late.wrapping_add(1);
-    }
-    let last = s.is_last();
-    let queued_at = s.queued_at_cycles();
-    if !s.release() {
-        // Lapped or stopped: what the detector read may not be this frame's.
-        st.open = None;
-        ABANDONED.fetch_add(1, Ordering::Relaxed);
-        return;
-    }
-    if !last {
-        return;
-    }
-    let Some(o) = st.open.take() else {
-        return;
-    };
-    let a = CpuSample::now();
-    let queued = st.out.push_with(|r| {
-        r.blob_count = det.finish(&mut r.blobs) as u16;
-        let d = CpuSample::now().since(&a);
-        r.frame = o.frame;
-        r.strips = o.strips;
-        r.late_strips = o.late;
-        r.stats = det.stats();
-        r.cycles = o.cycles.wrapping_add(d.cycles);
-        r.instructions = o.instructions.wrapping_add(d.instructions);
-        r.worst_latency = o.worst;
-        r.start_latency = o.start;
-        let now = cycles();
-        r.ready = now.wrapping_sub(queued_at);
-        r.pushed_at = now;
-        let format = PARAMS.format.load(Ordering::Relaxed);
-        r.threshold = (format >> 16) as u16 & 0x3FF;
-        r.raw10 = format >> 31 != 0;
-        r.run = 0;
-        r.buffer = NO_BUFFER;
-        r.detected = true;
-        r.queued_at = queued_at;
-        r.lead = 0;
-        r.last_hold = 0;
-        r.jpeg = false;
-        r.feed_max = 0;
-        r.background = None;
-        r.spot_count = 0;
-    });
-    if !queued {
-        // Counted as dropped by the queue; the detector still has to close the frame.
-        det.finish(st.scratch);
-    }
-    mark(crate::MARKER_FRAME);
 }
 
 /// Claims a free frame buffer of the stream run (the lowest), or [`NO_BUFFER`].
@@ -1549,7 +1038,6 @@ fn drop_frame(a: &Asm) {
 /// begun. A frame still open is abandoned.
 fn stream_begin(st: &mut Core1State<'_>, frame: u32) {
     if let Some(a) = st.asm.take() {
-        ABANDONED.fetch_add(1, Ordering::Relaxed);
         drop_frame(&a);
     }
     let d = &DETECT;
@@ -1618,7 +1106,6 @@ fn stream_begin(st: &mut Core1State<'_>, frame: u32) {
 /// after the last strip the frame's end ([`stream_end`]).
 #[inline(never)]
 fn stream_strip<S: Skip>(skip: &S, st: &mut Core1State<'_>, s: StripRef<'_>) {
-    mark(crate::MARKER_STRIP);
     let queued_at = strip_bound(&mut st.bound, &s);
     if s.first_row() == 0 {
         stream_begin(st, s.frame());
@@ -1677,7 +1164,7 @@ fn stream_strip<S: Skip>(skip: &S, st: &mut Core1State<'_>, s: StripRef<'_>) {
         let last_start = budget.saturating_sub(PARAMS.step.load(Ordering::Relaxed));
         // The background sample first, over the whole strip.
         sample_strip(&s, hist);
-        let rows = detect_rows(skip, det, &s, s.first_row(), || {
+        let rows = det.push_rows_until(skip, &s, s.first_row(), || {
             let age = cycles().wrapping_sub(queued_at);
             // No lap before the budget: the copy's end is worth a look (a register read) only
             // once the strip is past half of it, for a detector that might still overrun.
@@ -1754,7 +1241,6 @@ fn stream_strip<S: Skip>(skip: &S, st: &mut Core1State<'_>, s: StripRef<'_>) {
     }
     if !kept {
         // Lapped or stopped: neither the copy nor the detector read this frame's rows.
-        ABANDONED.fetch_add(1, Ordering::Relaxed);
         drop_frame(a);
         *asm = None;
         return;
@@ -1900,7 +1386,6 @@ fn stream_end(st: &mut Core1State<'_>, queued_at: u32) {
         if buffer != NO_BUFFER {
             drop_frame(&a);
         }
-        mark(crate::MARKER_FRAME);
         return;
     }
     let Some(r) = st.out.reserved() else {
@@ -1945,7 +1430,6 @@ fn stream_end(st: &mut Core1State<'_>, queued_at: u32) {
     r.instructions = a
         .instructions
         .wrapping_add(if a.detect { d.instructions } else { 0 });
-    r.worst_latency = a.worst;
     r.start_latency = a.start;
     r.queued_at = queued_at;
     let lead = queued_at.wrapping_sub(a.first_start);
@@ -1992,12 +1476,9 @@ fn stream_end(st: &mut Core1State<'_>, queued_at: u32) {
 /// Publishes the reserved result.
 fn publish(st: &mut Core1State<'_>) {
     if let Some(r) = st.out.reserved() {
-        let now = cycles();
-        r.ready = now.wrapping_sub(r.queued_at);
-        r.pushed_at = now;
+        r.ready = cycles().wrapping_sub(r.queued_at);
     }
     st.out.commit();
-    mark(crate::MARKER_FRAME);
 }
 
 /// The next kept blob of the frame waiting for its spots measured on the frame
@@ -2045,15 +1526,6 @@ fn refine_step(st: &mut Core1State<'_>) {
     }
 }
 
-/// Toggles core 1's marker channel `channel` (feature `markers`; nothing without it).
-#[inline(always)]
-fn mark(channel: u8) {
-    #[cfg(feature = "markers")]
-    esp32p4_perf::marker::toggle(1 << channel);
-    #[cfg(not(feature = "markers"))]
-    let _ = channel;
-}
-
 /// The L1 data autoload (miss and hit, ascending) over `strip` and nothing else.
 #[inline(always)]
 fn autoload_on(strip: &[u8]) {
@@ -2085,254 +1557,5 @@ fn sample_strip(s: &StripRef<'_>, hist: &mut Histogram) {
         auto::sample_raw10(s, format as u16, s.first_row(), hist);
     } else {
         auto::sample_raw8(s, format as u16, s.first_row(), hist);
-    }
-}
-
-/// The detector on one strip's rows with the dark skip `skip`, stopping at a row boundary once
-/// `stop` says so (`push_rows_until`); the rows done. The only detector call of the runner.
-#[inline(always)]
-fn detect_rows<S: Skip>(
-    skip: &S,
-    det: &mut DefaultDetector,
-    rows: &[u8],
-    first_row: u16,
-    stop: impl FnMut() -> bool,
-) -> usize {
-    det.push_rows_until(skip, rows, first_row, stop)
-}
-
-/// Checksum of one row, the one [`Job::Check`] compares: two running sums over its
-/// little-endian 32-bit words (Fletcher style, so the order of the words counts), then a tail
-/// of up to 3 bytes. Core 0 computes the reference with it from whole frames. Rows of both
-/// paths start on a word boundary (frame buffers 4 KiB aligned, strip buffers 64 B, rows of a
-/// multiple of 4 bytes); another start takes a slower path with the same result.
-pub fn row_sum(row: &[u8]) -> u32 {
-    let (mut a, mut b) = (0u32, 0u32);
-    let mut add = |w: u32| {
-        a = a.wrapping_add(w);
-        b = b.wrapping_add(a);
-    };
-    // SAFETY: every bit pattern is a valid `u32`.
-    let (pre, words, post) = unsafe { row.align_to::<u32>() };
-    let tail = if pre.is_empty() {
-        words.iter().for_each(|&w| add(u32::from_le(w)));
-        post
-    } else {
-        let (words, tail) = row.as_chunks::<4>();
-        words.iter().for_each(|w| add(u32::from_le_bytes(*w)));
-        tail
-    };
-    tail.iter().for_each(|&x| add(u32::from(x)));
-    a ^ b.rotate_left(16)
-}
-
-/// The number of `data`'s rows of `line_bytes` unlike `want` (row `first` on) and the first
-/// of them.
-#[inline(never)]
-fn check_rows(data: &[u8], line_bytes: usize, want: &[u32], first: usize) -> (u32, Option<u16>) {
-    let (mut bad, mut first_bad) = (0u32, None);
-    if line_bytes == 0 {
-        return (bad, first_bad);
-    }
-    for (i, row) in data.chunks_exact(line_bytes).enumerate() {
-        if want.get(first + i) != Some(&row_sum(row)) {
-            bad += 1;
-            first_bad.get_or_insert((first + i) as u16);
-        }
-    }
-    (bad, first_bad)
-}
-
-/// The test hold: spins until `hold` cycles after the reader took `s` (strip `k`), recording
-/// when the other list items finish and when the strip's first 16 bytes change
-/// ([`HOLD_TIMES`], read through the non-cacheable alias), and counting
-/// [`CheckCounters::order_errors`]. Says whether those bytes changed during the hold; the
-/// caller releases the strip right after.
-#[inline(never)]
-fn hold_changed(s: &StripRef<'_>, hold: u32) -> bool {
-    let p = &PARAMS;
-    let (ring, links) = (
-        p.ring.load(Ordering::Relaxed),
-        p.links.load(Ordering::Relaxed),
-    );
-    let strip_bytes = p.strip_bytes.load(Ordering::Relaxed) as usize;
-    let count = p.count.load(Ordering::Relaxed) as usize;
-    let head = esp32p4_cache::non_cacheable(s.as_ptr() as usize) as *const [u32; 4];
-    // SAFETY: the first 16 bytes of the strip buffer (L2MEM, owned by the driver; strips are
-    // longer), read through the non-cacheable alias.
-    let read_head = || unsafe { ptr::read_volatile(head) };
-    let before = read_head();
-    let slot = (s.as_ptr() as usize)
-        .wrapping_sub(ring)
-        .checked_div(strip_bytes)
-        .filter(|_| count >= 2);
-    // SAFETY: word 13 of a list item of the ring (L2MEM), read through the non-cacheable
-    // alias; reading changes nothing.
-    let done = |item: usize| unsafe {
-        let item = links + item * core::mem::size_of::<[u32; 16]>();
-        ptr::read_volatile((esp32p4_cache::non_cacheable(item) as *const u32).add(13)) & 1 << 30
-            != 0
-    };
-    // [done k+1, k+2, k+3, k (again)], first bytes changed.
-    let mut seen = [0u32; 5];
-    loop {
-        let t = cycles().wrapping_sub(s.queued_at_cycles());
-        if t >= hold {
-            break;
-        }
-        let Some(k) = slot else { continue };
-        for (d, v) in [1, 2, 3, 0].into_iter().zip(&mut seen[..4]) {
-            if *v == 0 && d < count && done((k + d) % count) {
-                *v = t.max(1);
-            }
-        }
-        // The data first, then the done bit of item k - 1: bytes of `k` written while that
-        // bit is not yet visible are an order error.
-        if seen[4] == 0 && read_head() != before {
-            seen[4] = t.max(1);
-            if !done((k + count - 1) % count) {
-                bump(&CHECK.order_errors, 1);
-            }
-        }
-    }
-    record_hold_times(&seen);
-    read_head() != before
-}
-
-/// Folds one hold's timeline into [`HOLD_TIMES`].
-#[inline(never)]
-fn record_hold_times(seen: &[u32; 5]) {
-    let h = &HOLD_TIMES;
-    let pairs = [
-        (&h.done1_min, &h.done1_max),
-        (&h.done2_min, &h.done2_max),
-        (&h.done3_min, &h.done3_max),
-        (&h.done0_min, &h.done0_max),
-        (&h.change_min, &h.change_max),
-    ];
-    for ((lo, hi), &v) in pairs.into_iter().zip(seen) {
-        if v != 0 {
-            let cur = lo.load(Ordering::Relaxed);
-            if cur == 0 || v < cur {
-                lo.store(v, Ordering::Relaxed);
-            }
-            raise(hi, v);
-        }
-    }
-}
-
-/// One strip of [`Job::Check`] (see [`CheckCounters`]).
-#[inline(never)]
-fn check_strip(st: &mut Core1State<'_>, s: StripRef<'_>) {
-    let start = cycles();
-    let c = &CHECK;
-    let stops = STOPS.load(Ordering::Acquire);
-    raise(
-        &CHECK_MAX.start_latency,
-        start.wrapping_sub(s.queued_at_cycles()),
-    );
-    let (frame, first, rows, last) = (s.frame(), s.first_row(), s.rows(), s.is_last());
-    let p = &PARAMS;
-    let line_bytes = p.line_bytes.load(Ordering::Relaxed) as usize;
-    // SAFETY: core 0 keeps the reference (`ref_rows` words) for the whole run and writes it
-    // only while the strip path is stopped.
-    let want = unsafe {
-        core::slice::from_raw_parts(
-            p.reference.load(Ordering::Relaxed) as *const u32,
-            p.ref_rows.load(Ordering::Relaxed) as usize,
-        )
-    };
-    if first == 0 {
-        if matches!(&st.check, Some(o) if o.stops == stops) {
-            bump(&c.seq_errors, 1);
-        }
-        st.check = Some(CheckOpen {
-            frame,
-            next_row: 0,
-            good: true,
-            stops,
-        });
-    }
-    let in_order = matches!(&st.check, Some(o) if o.frame == frame && o.next_row == first);
-    if !in_order {
-        bump(&c.seq_errors, 1);
-        st.check = None;
-    }
-    if s.len() != usize::from(rows) * line_bytes {
-        bump(&c.size_errors, 1);
-    }
-    let autoload = p.autoload.load(Ordering::Relaxed) != 0;
-    if autoload {
-        autoload_on(&s);
-    }
-    let (bad, first_bad) = check_rows(&s, line_bytes, want, usize::from(first));
-    if autoload {
-        prefetch::autoload_disable(Level::L1Data);
-    }
-    raise(&CHECK_MAX.check, cycles().wrapping_sub(start));
-    let every = p.hold_every.load(Ordering::Relaxed);
-    let hold = p.hold.load(Ordering::Relaxed);
-    let held = hold != 0
-        && u32::from(first) == p.hold_row.load(Ordering::Relaxed)
-        && frame.checked_rem(every) == Some(0);
-    let changed = held && hold_changed(&s, hold);
-    let stops_before_release = STOPS.load(Ordering::Acquire);
-    let kept = s.release();
-    let end = cycles();
-    if held {
-        bump(&c.held, 1);
-        bump(
-            match (changed, kept) {
-                (true, true) => &c.held_changed_kept,
-                (true, false) => &c.held_changed_dropped,
-                (false, false) => &c.held_same_dropped,
-                (false, true) => &c.held_same_kept,
-            },
-            1,
-        );
-        st.hold_end = Some((end, stops));
-    }
-    if stops_before_release != stops {
-        bump(if kept { &c.old_kept } else { &c.old_dropped }, 1);
-    }
-    if !kept {
-        bump(&c.dropped, 1);
-        bump(&c.rows_bad_dropped, bad);
-        st.check = None;
-        return;
-    }
-    bump(&c.kept, 1);
-    bump(&c.rows, u32::from(rows));
-    bump(&c.rows_bad, bad);
-    if let Some(row) = first_bad
-        && CHECK_MAX.first_bad.load(Ordering::Relaxed) == 0
-    {
-        CHECK_MAX.first_bad.store(
-            (frame << 12 | u32::from(row)).wrapping_add(1),
-            Ordering::Relaxed,
-        );
-    }
-    let Some(o) = st.check.as_mut() else {
-        return;
-    };
-    o.next_row = o.next_row.wrapping_add(rows);
-    o.good &= bad == 0;
-    if !last {
-        return;
-    }
-    if usize::from(o.next_row) != want.len() {
-        bump(&c.seq_errors, 1);
-    }
-    let good = o.good && usize::from(o.next_row) == want.len();
-    st.check = None;
-    bump(&c.frames, 1);
-    if good {
-        bump(&c.frames_good, 1);
-        if let Some((h, hold_stops)) = st.hold_end.take()
-            && hold_stops == stops
-        {
-            bump(&c.recoveries, 1);
-            raise(&CHECK_MAX.recovery, end.wrapping_sub(h));
-        }
     }
 }

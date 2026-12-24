@@ -1,22 +1,14 @@
 [package]
 name         = "espion-core1"
-description  = "The blob detector on a bare second core of the ESP32-P4: entry, trap vector, poll/detect/publish loop, result queue, and the core-0 handle that starts and watches it (no_std, no heap)"
+description  = "The blob detector and the frame copy on a bare second core of the ESP32-P4: entry, trap vector, poll/detect/copy/publish loop, result queue, and the core-0 handle that starts and watches it (no_std, no heap)"
 version      = "0.1.0"
 edition      = "2024"
 rust-version = "1.99"
 license      = "MIT OR Apache-2.0"
 publish      = false
 
-[features]
-# The cross-core cache lock's per-core statistics (operations, longest hold and wait), read by
-# the monitor's lock lines (`esp32p4-cache` feature `stats`).
-stats = ["esp32p4-cache/stats"]
-# Marker pins: core 1 toggles two dedicated-IO channels (strip taken, frame done); the module
-# `markers` routes a channel of either core to a pad and reads the marker pads back at boot.
-markers = ["dep:esp32p4"]
-
 [dependencies]
-# `CpuControl::start_app_core` and its stack, the CPU clock for the log lines.
+# `CpuControl::start_app_core` and its stack.
 esp-hal = { version = "~1.2.2", features = ["esp32p4", "unstable"] }
 esp32p4-cache = { path = "../esp32p4-cache" }
 esp32p4-csi   = { path = "../esp32p4-csi" }
@@ -28,11 +20,7 @@ esp32p4-pie   = { path = "../esp32p4-pie" }
 # RAM, so core 1's detector does not compete for the shared L2 cache with core 0's PSRAM reads
 # (firmware/poc-p4-eth/README.md, "Hot code in RAM and Zb/Zcb").
 espion-vision = { path = "../espion-vision", features = ["pie", "ram"] }
-# Core 0 only (the monitor and the mailbox wait): never reached from core 1's entry.
-embassy-futures = "0.1.2"
+# Core 0 only (the mailbox wait and the watch): never reached from core 1's entry.
 embassy-time    = "0.5.1"
 log             = "0.4.34"
 static_cell     = "2.1.1"
-# `markers` only: `GPIO_IN` and `GPIO_STATUS` in the self-check's interrupt handler (core 0).
-# Same major as esp-hal 1.2.2 uses.
-esp32p4 = { version = "0.3.0", optional = true }

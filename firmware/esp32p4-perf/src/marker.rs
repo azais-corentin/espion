@@ -15,8 +15,8 @@ use core::arch::asm;
 /// Enables the outputs of the calling core's channels in `mask` (bit n: channel n).
 ///
 /// The enable is active low: esp-hal's driver (`gpio/dedicated/low_level/riscv_v2.rs`) and
-/// ESP-IDF (`dedic_gpio_cpu_ll.h`) clear the bit, while the TRM (p.175) says 1 enables. The
-/// marker self-check of `espion-core1` reads the pads back on the board.
+/// ESP-IDF (`dedic_gpio_cpu_ll.h`) clear the bit, while the TRM (p.175) says 1 enables;
+/// checked on the board, by reading the pads back.
 #[inline(always)]
 pub fn enable(mask: u32) {
     // SAFETY: clears bits of the calling core's dedicated-IO output enable; no memory access.
