@@ -10,6 +10,7 @@ use core::future::poll_fn;
 use core::sync::atomic::Ordering;
 use core::task::Poll;
 
+use cam_logic::ring::Cursor;
 use embassy_executor::Spawner;
 use embassy_futures::select::{Either, select};
 use embassy_futures::yield_now;
@@ -22,7 +23,6 @@ use espion_proto::mgmt::{
 };
 use static_cell::ConstStaticCell;
 
-use crate::ring::Cursor;
 use crate::update::Updater;
 use crate::{chip, keep, logs, peek, power, report, status_led, update, watchdog};
 

@@ -1,8 +1,5 @@
 //! A byte ring of numbered records: the newest ones, the oldest making room. Readers keep their
 //! own place, so a slow one loses records and sees it in their numbers.
-//!
-//! No hardware here. Its tests run on the host:
-//! `rustc --edition 2024 -O --test src/ring.rs -o /tmp/ring-test && /tmp/ring-test`
 
 /// Bytes before each record: its length.
 const PREFIX: usize = 2;
@@ -26,7 +23,14 @@ pub struct Cursor {
     pos: u32,
 }
 
+impl<const N: usize> Default for Ring<N> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl<const N: usize> Ring<N> {
+    /// An empty ring.
     pub const fn new() -> Self {
         assert!(N.is_power_of_two() && N <= 1 << 16);
         Self {

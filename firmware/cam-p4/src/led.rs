@@ -26,7 +26,7 @@
 //!   R56.
 //!
 //! Commands on the boost service's port:
-//! - `loop <us> <count> <fps>`: the burst, with the headroom loop ([`crate::headroom`]) setting
+//! - `loop <us> <count> <fps>`: the burst, with the headroom loop ([`cam_logic::headroom`]) setting
 //!   the boost's duty after each pulse. The duty stays for the next `loop`, so single pulses
 //!   settle it too. Pulses under [`JUDGED_MIN_US`] keep the duty it last settled at, and are
 //!   refused without one. `up` ([`crate::boost`]) starts the boost for it. While it runs, any
@@ -42,6 +42,8 @@
 use core::cell::Cell;
 use core::fmt;
 
+use cam_logic::budget::{LED_SPARE_LINES, PULSE_MAX_NS, SAMPLE_HOLD_NS, SAMPLE_LEAD_NS};
+use cam_logic::headroom::{self, Headroom};
 use critical_section::{CriticalSection, Mutex as CsMutex};
 use embassy_futures::join::join;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
@@ -58,7 +60,6 @@ use crate::adc::{self, LedKSense};
 use crate::board::CameraOff;
 use crate::boost::Boost;
 use crate::camera::{self, BUFFER_LEN, Micros, STROBE_TOLERANCE_US};
-use crate::headroom::{self, Headroom};
 use crate::{event, power};
 
 /// Shortest pulse `LED_K` is judged in: `LED_K_SENSE` needs ≥ 0.1 ms to settle (led.md, LED_K
@@ -66,19 +67,19 @@ use crate::{event, power};
 /// Below, the duty holds (FW-22). Q1 stays under [`P_LIMIT_MW`] there even at full scale.
 const JUDGED_MIN_US: u32 = 100;
 /// Longest pulse (FW-9).
-const PULSE_MAX_US: u32 = 500;
+const PULSE_MAX_US: u32 = PULSE_MAX_NS / 1000;
 /// Frame rates accepted.
 const FPS: core::ops::RangeInclusive<u32> = 10..=120;
 /// The in-pulse sample starts this long before the pulse's end (FW-22: within the last
 /// 50 µs), to leave room for the task's wake-up.
-const SAMPLE_LEAD_US: u64 = 50;
+const SAMPLE_LEAD_US: u64 = SAMPLE_LEAD_NS as u64 / 1000;
 /// A sample started closer than this to the pulse's end is late. At 10 µs some conversions caught
 /// `LED_K` rising after the pulse: 1.9 V among readings of 0.7 V.
-const SAMPLE_HOLD_US: u64 = 25;
+const SAMPLE_HOLD_US: u64 = SAMPLE_HOLD_NS as u64 / 1000;
 /// How much longer than the pulse the camera exposes, in sensor lines. Up to 2, STROBE lasts
 /// 12.4 µs too long, past the exposure, and with 0 pulses of one and two lines give no light in the
 /// picture; from 3 it is exact (README, third board). One more for margin.
-const EXPOSURE_EXTRA: u16 = 4;
+const EXPOSURE_EXTRA: u16 = LED_SPARE_LINES;
 /// Longest `loop` burst, and its rehearsal, for the thermal test (led.md, first-board check 1).
 const LOOP_MAX_S: u32 = 600;
 /// Pulses in a row whose sample came late: the loop is blind.

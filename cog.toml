@@ -23,6 +23,8 @@ scopes = [
   "proto",
   # firmware/cam-p4.
   "cam-p4",
+  # firmware/cam-logic: cam-p4's decisions without the hardware, host-tested.
+  "cam-logic",
   # firmware/bootloader: ESP-IDF's second-stage bootloader with rollback, for cam-p4.
   "bootloader",
   # firmware/esp32p4-cache: cache maintenance behind a cross-core lock, and cache prefetch.

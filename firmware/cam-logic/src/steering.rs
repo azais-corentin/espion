@@ -1,7 +1,5 @@
-//! The arithmetic that steers a slave's PTP clock, in place of statime's Kalman filter: no
-//! hardware, tested on the host against a simulated clock:
-//!
-//! `rustc --edition 2024 -O --test src/sync/filter.rs -o /tmp/filter-test && /tmp/filter-test`
+//! The arithmetic that steers a slave's PTP clock, in place of statime's Kalman filter. The tests
+//! run it against a simulated clock.
 //!
 //! statime's filter took 1.6 ms a call in software `f64`, and up to 3.7 ms beside the camera stream. It
 //! runs in the executor that sends the blobs, which then waited: 1 to 3 % of one board's frames
@@ -25,7 +23,7 @@ const OFF_NS: i64 = 1_500;
 
 /// The last samples of one direction: the path's delay plus or minus the clock's offset.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct Gate {
+struct Gate {
     last: [i64; WINDOW],
     /// Samples taken, [`WINDOW`] at most.
     len: usize,
@@ -36,7 +34,7 @@ pub struct Gate {
 
 impl Gate {
     /// Takes a sample; whether it is to be used.
-    pub fn pass(&mut self, ns: i64) -> bool {
+    fn pass(&mut self, ns: i64) -> bool {
         let wrong = self.len == WINDOW && {
             let mut s = self.last;
             s.sort_unstable();
@@ -79,6 +77,7 @@ const DELAYS: u32 = 16;
 /// What to do with the clock.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Act {
+    /// Nothing.
     None,
     /// Set the rate this far off nominal, ppm.
     Rate(f64),
@@ -174,6 +173,7 @@ impl Steering {
         self.offset as i64
     }
 
+    /// The path's mean delay, ns.
     pub fn mean_delay_ns(&self) -> i64 {
         self.mean_delay as i64
     }

@@ -1,15 +1,14 @@
 //! One time for the whole rig, and frames started on it (docs/timing.md): PTP between the
-//! boards ([`port`]), the PTP clock tied to the capture timer by its PPS ([`servo`]), and the
-//! camera's trigger from that timer ([`trigger`]). Not in the `boost-test` and `led-test`
+//! boards ([`port`]), the PTP clock tied to the capture timer by its PPS ([`cam_logic::servo`]), and
+//! the camera's trigger from that timer ([`trigger`]). Not in the `boost-test` and `led-test`
 //! builds.
 
-mod filter;
 pub mod port;
-mod servo;
 pub mod trigger;
 
 use core::fmt;
 
+use cam_logic::servo;
 use embassy_executor::Spawner;
 use embassy_net::Stack;
 use esp32p4_emac_ptp::{Rollover, Source};

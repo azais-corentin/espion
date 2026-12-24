@@ -1,0 +1,34 @@
+# cam-logic
+
+What `cam-p4` decides, without the hardware: no_std, no heap, no esp dependency, no `unsafe`.
+`firmware/cam-p4` reads the registers and carries the decisions out.
+
+|Module|What|Used by, in `cam-p4`|
+|---|---|---|
+|`budget`|The times of a triggered frame, from `XVS` to the next one, and the relations between them|`src/sync/trigger.rs`, `src/leds.rs`, `src/stream/check.rs`, `src/camera.rs`, `src/led.rs`|
+|`servo`|Network time against the capture timer, from the PPS edges; the frame schedule `T(k)` ([docs/timing.md](../../docs/timing.md))|`src/sync/trigger.rs`, `src/pps.rs`|
+|`steering`|The controller that keeps a slave's PTP clock on its master's, and drops samples that can't be right|`src/sync/port.rs`|
+|`headroom`|The LED boost's duty from `LED_K` at the end of each pulse (FW-22, [led.md](../../docs/hardware/led.md#headroom-control))|`src/leds.rs`, `src/led.rs`, `src/boost/test.rs`|
+|`ring`|A byte ring of numbered records, each reader with its own place|`src/logs.rs`, `src/net/mgmt.rs`|
+
+## The frame's times
+
+`src/budget.rs` is the only place for a time that has to fit another one. Each relation is a
+`const` assertion with its margin and what sets it, so a time that no longer fits, `espion-proto`'s
+`LED_PULSE_MIN_NS` too, fails the build of this crate. A time that only one module uses, and that
+depends on no other, stays in that module.
+
+## Checks
+
+In this directory:
+
+```sh
+cargo fmt --check
+cargo clippy --all-targets
+cargo test                                                    # host
+cargo build --release --target riscv32imafc-unknown-none-elf  # ESP32-P4
+```
+
+The tests run the modules against models: `headroom` against the boost, the bank and the LED string
+over their tolerances, `steering` against a crystal with the noise measured on the boards, `servo`
+against a clock that runs fast or slow and is stepped.

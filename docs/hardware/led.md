@@ -164,7 +164,7 @@ at the end of the pulse stays in a band, whose edges are set in FW-22:
   each. That is more than one duty tick even for the shortest pulse the loop accepts (0.15 ms,
   FW-22), so stepping down one tick per pulse never leaves the duty far below the rail. On a bank
   left charged, the first pulses drain what is above the string's need, which is at most the band
-  after a normal run. `firmware/cam-p4/src/headroom.rs` has the loop and a host simulation of it over
+  after a normal run. `firmware/cam-logic/src/headroom.rs` has the loop and a host simulation of it over
   the tolerances.
 - **Fallback.** Without a valid reading the firmware turns the LEDs off (`LED_EN` low) and
   reports; it never holds D = 1 with the LEDs pulsing. The loop is a requirement, not an

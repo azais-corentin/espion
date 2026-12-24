@@ -39,7 +39,7 @@ The grandmaster also drives its own XVS through its own PPS servo, like every ot
 - **CPU**: statime computes in f64, in software on the P4: with its Kalman filter its longest call measured
   635 000 cycles (1.6 ms) alone and 1.44 million (3.6 ms) beside the camera stream. On `cam-p4` that held
   up the executor that sends the blobs: 1 to 3 % of one board's frames came too late for their set.
-- **Steering**: so `cam-p4` replaces that filter by a PI controller (`firmware/cam-p4/src/sync/filter.rs`): the longest call
+- **Steering**: so `cam-p4` replaces that filter by a PI controller (`firmware/cam-logic/src/steering.rs`): the longest call
   is 1.4 ms (the port's, not the filter's), the frames too late 0.1 %, and a board is locked 5 s after its start instead of 13. It also drops
   the samples that can't be right: about once a minute a TX stamp is 10 to 35 µs late (seen on two slaves
   at once for one Sync; cause not known), which put the clock 1 to 3 µs off for seconds.

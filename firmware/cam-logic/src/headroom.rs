@@ -7,8 +7,7 @@
 //! cannot jump over it. The boost cannot sink current: only the pulses lower +32V, each by more
 //! than one tick, so one tick down per pulse is never ahead of the rail.
 //!
-//! No hardware here. Host tests, with a model of the boost, the bank and the string:
-//! `rustc --edition 2024 --test src/headroom.rs -o /tmp/headroom-test && /tmp/headroom-test`
+//! The tests run it with a model of the boost, the bank and the string.
 
 /// V(`LED_K`) at the end of a pulse, in mV (FW-22).
 const BAND_MV: core::ops::RangeInclusive<u32> = 600..=900;
@@ -18,8 +17,9 @@ const AIM_MV: u32 = 750;
 const MV_PER_TICK: u32 = 41;
 /// The largest step up: with +5 % on [`MV_PER_TICK`] still under the band's width.
 const RAISE_MAX: u16 = 6;
-/// The lowest duty (D_min), below any string's need, and duty 1.
+/// The lowest duty (D_min), below any string's need.
 pub const DUTY_MIN: u16 = 320;
+/// Duty 1.
 pub const DUTY_MAX: u16 = 800;
 /// The between-pulse `LED_K` that ends the power-up ramp: twice FW-22's sink-off threshold, so
 /// the first pulse can be judged, and less than `LED_K` falls in a pulse (about 6 V on the
@@ -41,7 +41,6 @@ pub enum Fault {
 }
 
 /// Whether `end_mv` is inside the band.
-#[cfg(any(test, feature = "led-test"))]
 pub fn in_band(end_mv: u32) -> bool {
     BAND_MV.contains(&end_mv)
 }

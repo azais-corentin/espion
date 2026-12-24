@@ -3,12 +3,13 @@
 //! builds, where the host drives them.
 //!
 //! **Each pulse is made by hardware.** The sensor's STROBE times it: from the start of the exposure
-//! to [`SPARE_LINES`] before its end, at most [`PULSE_MAX_NS`] (FW-9). `LED_EN` lets it through:
+//! to [`LED_SPARE_LINES`](cam_logic::budget::LED_SPARE_LINES) before its end, at most
+//! [`PULSE_MAX_NS`] (FW-9). `LED_EN` lets it through:
 //! the timer alarm that raises `XVS` raises it too, through ETM, and STROBE's falling edge drops it
 //! again. Software only decides whether the next alarm may ([`Leds::gate`]): nothing lights if it
 //! hangs, nor on a second STROBE pulse of the same frame.
 //!
-//! **The supply** follows the string's voltage (FW-22, [`crate::headroom`]). A SYSTIMER interrupt
+//! **The supply** follows the string's voltage (FW-22, [`cam_logic::headroom`]). A SYSTIMER interrupt
 //! starts one conversion of `LED_K` [`SAMPLE_LEAD_NS`] before the end of each pulse; the
 //! result moves the boost's duty before the next. Another conversion between the pulses shows that
 //! the current flowed.
@@ -26,6 +27,11 @@
 use core::cell::{Cell, RefCell};
 use core::fmt;
 
+use cam_logic::budget::{
+    BETWEEN_NS, FRAME_HZ, LED_PULSE_MIN_NS, PULSE_FAULT_NS, PULSE_MAX_NS, SAMPLE_HOLD_NS,
+    SAMPLE_LEAD_NS, SAMPLE_SETTLE_NS,
+};
+use cam_logic::headroom::{self, Headroom};
 use critical_section::Mutex;
 use embassy_time::{Duration, Instant};
 use esp_hal::handler;
@@ -34,29 +40,14 @@ use esp_hal::peripherals::Interrupt;
 use esp_hal::ram;
 use esp32p4_etm::ids::{EventId, gpio_task};
 use esp32p4_etm::{Comparator, Etm, GpioAction, GpioTask, SystimerCompare};
-use espion_proto::cam::{self, DARK_EVERY, LedFault, LedStatus, LedWait};
+use espion_proto::cam::{DARK_EVERY, LedFault, LedStatus, LedWait};
 
 use crate::adc::{self, LedKSense};
 use crate::boost::{self, Boost};
-use crate::headroom::{self, Headroom};
 use crate::{event, power, temp};
 
-/// Longest pulse (FW-9).
-pub const PULSE_MAX_NS: u32 = 500_000;
-/// Shortest pulse: `LED_K_SENSE` settles in 0.1 ms and is read [`SAMPLE_LEAD_NS`] before the end
-/// (FW-22), so every pulse can be judged.
-const PULSE_MIN_NS: u32 = cam::LED_PULSE_MIN_NS;
-/// Lines the camera exposes longer than the pulse (FW-9: at least 3).
-pub const SPARE_LINES: u16 = cam::LED_SPARE_LINES;
-/// A pulse longer than this is a fault (FW-9).
-const PULSE_FAULT_NS: u32 = PULSE_MAX_NS + 50_000;
-/// The conversion starts this long before the pulse's end (FW-22: within its last 50 µs).
-const SAMPLE_LEAD_NS: u32 = 50_000;
-/// One started closer than this to the pulse's end, or sooner after its start, is not used.
-const SAMPLE_HOLD_NS: u32 = 25_000;
-const SAMPLE_SETTLE_NS: u32 = 95_000;
-/// The between-pulse conversion, after the trigger: the bank has recovered (led.md, Recovery).
-const BETWEEN: Duration = Duration::from_micros(5500);
+/// The between-pulse conversion, after the trigger.
+const BETWEEN: Duration = Duration::from_micros(BETWEEN_NS as u64 / 1000);
 
 /// FW-22's between-pulse floor, V(`LED_K`) = 1 V, and the readings in a row below it that count.
 const FLOOR_MV: u32 = 1000;
@@ -76,7 +67,7 @@ const I_LED_MAX_MA: u32 = 933;
 /// Half the bank's droop over a [`PULSE_MAX_NS`] pulse at [`I_LED_MAX_MA`] and 660 µF − 20 %.
 const HALF_DROOP_MV: u32 = 450;
 /// Energy one frame period earns, and the most that is kept: a pulse at full scale, µJ.
-const EARNED_UJ: u32 = P_LIMIT_MW * 1000 / 120;
+const EARNED_UJ: u32 = P_LIMIT_MW * 1000 / FRAME_HZ as u32;
 const EARNED_MAX_UJ: u32 = 10_000;
 
 /// The chip's temperature that stops the LEDs, m°C (user decision 2026-12-24). It is the P4's die;
@@ -261,8 +252,9 @@ impl Leds {
     pub fn gate(&mut self, k: u64, pulse_ns: u32) -> Gate {
         let dark = self.wanted && k % DARK_EVERY == DARK_EVERY - 1;
         self.earned_uj = (self.earned_uj + EARNED_UJ).min(EARNED_MAX_UJ);
-        let mut lit =
-            self.phase == Phase::On && !dark && (PULSE_MIN_NS..=PULSE_MAX_NS).contains(&pulse_ns);
+        let mut lit = self.phase == Phase::On
+            && !dark
+            && (LED_PULSE_MIN_NS..=PULSE_MAX_NS).contains(&pulse_ns);
         if lit {
             let cost = cost_uj(self.r.in_pulse_mv, pulse_ns);
             if cost <= self.earned_uj {
@@ -363,7 +355,7 @@ impl Leds {
             LedStatus::Waiting(LedWait::Usb)
         } else if !triggering {
             LedStatus::Waiting(LedWait::NotTriggered)
-        } else if pulse_ns < PULSE_MIN_NS {
+        } else if pulse_ns < LED_PULSE_MIN_NS {
             LedStatus::Waiting(LedWait::ShortExposure)
         } else {
             self.run(now, trigger);

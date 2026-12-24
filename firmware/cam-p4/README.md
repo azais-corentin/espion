@@ -119,8 +119,9 @@ How it works and what it reaches: [docs/timing.md](../../docs/timing.md). Not in
 
 - `src/sync/port.rs`: PTP between the boards. They elect the one with the lowest MAC; a board that
   starts takes the others' time before it may be elected. No host is needed.
-- `src/sync/filter.rs`: the controller that steers the PTP clock.
-- `src/sync/servo.rs`: the PTP clock's PPS, captured by TG1 timer 0, ties that timer to the PTP time.
+- `cam_logic::steering` ([firmware/cam-logic](../cam-logic/README.md)): the controller that steers the PTP
+  clock.
+- `cam_logic::servo`: the PTP clock's PPS, captured by TG1 timer 0, ties that timer to the PTP time.
 - `src/sync/trigger.rs`: that timer's alarm raises XVS through ETM at the start of every 1/120 s of
   PTP time. A 120 Hz mode is triggered if its readout takes 3.4 ms or more (a shorter window's second STROBE pulse comes too
   soon to be told apart); in any other the sensor runs free, and its frames carry no `sync`.
@@ -283,18 +284,14 @@ passes FW-22's 0.40 W, or when `LED_K` was read too late twelve pulses in a row;
 resets the chip if a burst hangs. The duty is the host's
 choice, and stays fixed.
 
-`loop <us> <count> <fps>` is the same burst with the headroom loop (FW-22, `src/headroom.rs`): after
+`loop <us> <count> <fps>` is the same burst with the headroom loop (FW-22, `cam_logic::headroom`): after
 each pulse it moves the duty to keep `LED_K` at 0.6–0.9 V, and the 0.40 W limit applies from the first
 pulse. `up` starts the boost low for it (FW-7). The duty stays for the next `loop`, so single
 pulses settle it too. Pulses under 100 µs keep the duty it last settled at, and are refused before it
 has settled once. A `loop` or a `dark` can last 10 minutes, for led.md's
 thermal test: the board answers any datagram with its progress, `off` stops it at once, and so do 3 s
 of silence from the host. The loop's logic has host tests with a model of the boost, the bank and the
-string:
-
-```sh
-rustc --edition 2024 -O --test src/headroom.rs -o /tmp/headroom-test && /tmp/headroom-test
-```
+string ([firmware/cam-logic](../cam-logic/README.md)).
 
 `dark <us> <count> <fps>` is the same burst with `LED_EN` kept low, on any supply and with the
 boost on or off.
@@ -537,12 +534,14 @@ pictures at 60 fps at most, 28 Mbit/s allowed each. Mbit/s received, headers inc
 
 ## Layout
 
+- [firmware/cam-logic](../cam-logic/README.md): what the board decides, without the hardware and tested on the
+  host: the frame's times and their relations (`budget`), the frame schedule on the PTP time (`servo`), the PTP
+  clock's controller (`steering`), the headroom loop (`headroom`), the log's ring (`ring`).
 - `src/main.rs`: the sequence, the summary and the status line.
 - `src/update.rs`: the slot that runs, the trial, writing the other slot; `src/watchdog.rs`: the RTC
   watchdog and the trial's end; `src/net/mgmt.rs`: the management service; `src/peek.rs`: what it may
   read.
-- `src/logs.rs`, `src/ring.rs`: the log's ring and its way to USB; host tests of the ring:
-  `rustc --edition 2024 -O --test src/ring.rs -o /tmp/ring-test && /tmp/ring-test`.
+- `src/logs.rs`: the log and its way to USB.
 - `src/panic.rs`, `src/keep.rs`: the crash report and what LP RAM keeps; `src/fault.rs`: test images.
 - `tools/run.sh`: the cargo runner; `tools/flash-usb.sh`: the first flash.
 - `src/board.rs`: the GPIO map and the safe state.
@@ -554,7 +553,6 @@ pictures at 60 fps at most, 28 Mbit/s allowed each. Mbit/s received, headers inc
   and how much of the stacks was ever used.
 - `src/leds.rs`: the IR LEDs with the frames; `src/boost.rs`: the PWM on `BST_EN`; `src/boost/test.rs`: the
   `boost-test` build's command service on it.
-- `src/led.rs`: the `led-test` build's LED pulses; `src/headroom.rs`: the headroom loop;
-  `tools/led_test.py`: their host side.
+- `src/led.rs`: the `led-test` build's LED pulses; `tools/led_test.py`: their host side.
 - `dram_dma.x`: the internal-RAM range esp-hal's DMA buffer check accepts with the 128 KiB L2
   cache the bootloader sets; the Ethernet DMA rings live there.

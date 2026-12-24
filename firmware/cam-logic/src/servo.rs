@@ -1,20 +1,19 @@
-//! The arithmetic between network time and the capture timer, and the frame schedule: no
-//! hardware, tested on the host:
-//!
-//! `rustc --edition 2024 -O --test src/sync/servo.rs -o /tmp/servo-test && /tmp/servo-test`
+//! The arithmetic between network time and the capture timer, and the frame schedule.
 //!
 //! Both clocks run from the board's crystal, so their ratio is known exactly: it is the rate the
 //! PTP port set last. One PPS edge, captured in ticks, then ties one time to the other; the next
 //! edge, 1/16 s later, replaces it and says how well it was foretold.
+
+use crate::budget::FRAME_HZ;
 
 /// Ticks of the capture timer per second (25 ns each).
 pub const TICKS_PER_SEC: u64 = 40_000_000;
 /// One tick, ns.
 pub const TICK_NS: i64 = 25;
 /// Edges per second, one on each multiple of [`EDGE_NS`] of network time.
-pub const EDGE_HZ: u64 = 16;
+const EDGE_HZ: u64 = 16;
 /// Network time between two edges.
-pub const EDGE_NS: u64 = 1_000_000_000 / EDGE_HZ;
+const EDGE_NS: u64 = 1_000_000_000 / EDGE_HZ;
 /// An edge this far (ns) from where the one before foretold it starts the count again. The rate
 /// changes a few ppm at most between two edges: under 1 µs over 1/16 s.
 const EDGE_ERROR_NS: i64 = 2_000;
@@ -23,8 +22,6 @@ const LOCK_EDGES: u32 = 8;
 /// An edge whose network time, worked out from the two clocks read a moment after it, is
 /// farther than this from a multiple of [`EDGE_NS`] is not one.
 const ROUND_NS: u64 = 5_000_000;
-/// Frames per second.
-const FRAME_HZ: u64 = 120;
 /// The frame period in ticks, less 10 µs: no two frame starts are closer, even when the network
 /// time jumps.
 const MIN_SPACING: u64 = TICKS_PER_SEC / FRAME_HZ - 400;
@@ -35,7 +32,7 @@ pub const fn frame_ns(k: u64) -> u64 {
 }
 
 /// The first frame at or after network time `ns`.
-pub const fn frame_at(ns: u64) -> u64 {
+const fn frame_at(ns: u64) -> u64 {
     (ns as u128 * FRAME_HZ as u128).div_ceil(1_000_000_000) as u64
 }
 
@@ -49,7 +46,7 @@ struct Edge {
 }
 
 /// The relation between network time and ticks.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Servo {
     edge: Option<Edge>,
     /// Edges in a row where they were foretold.
@@ -59,6 +56,7 @@ pub struct Servo {
 }
 
 impl Servo {
+    /// Without an edge yet.
     pub const fn new() -> Self {
         Self {
             edge: None,

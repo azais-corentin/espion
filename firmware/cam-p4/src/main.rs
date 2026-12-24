@@ -37,8 +37,6 @@ mod camera;
 mod chip;
 mod cpu;
 mod fault;
-#[cfg(any(feature = "led-test", not(feature = "boost-test")))]
-mod headroom;
 mod imu;
 mod keep;
 #[cfg(feature = "led-test")]
@@ -55,7 +53,6 @@ mod pps;
 #[cfg(not(feature = "boost-test"))]
 mod prefetch;
 mod report;
-mod ring;
 #[cfg(not(feature = "boost-test"))]
 mod stack;
 mod status_led;

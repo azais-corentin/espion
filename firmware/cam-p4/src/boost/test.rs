@@ -27,6 +27,8 @@ use core::fmt::{self, Write as _};
 #[cfg(feature = "led-test")]
 use core::pin::pin;
 
+#[cfg(feature = "led-test")]
+use cam_logic::headroom;
 use embassy_executor::Spawner;
 #[cfg(feature = "led-test")]
 use embassy_futures::{
@@ -41,8 +43,6 @@ use esp_hal::rmt::ChannelCreator;
 use static_cell::ConstStaticCell;
 
 use super::{Boost, Out, PERIOD, RAMP_STEP, START_TICKS};
-#[cfg(feature = "led-test")]
-use crate::headroom;
 use crate::{adc, event, power};
 
 /// The command port (a bring-up port, not the camera stream's).

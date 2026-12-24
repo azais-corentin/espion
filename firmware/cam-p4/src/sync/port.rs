@@ -15,12 +15,13 @@
 //! statime can't change that on an instance, so the task builds another. If that board then wins
 //! (the lowest identity does), its clock already has the common time.
 //!
-//! **The clock is steered** by a controller of our own ([`super::filter`]) instead of statime's Kalman
+//! **The clock is steered** by a controller of our own ([`cam_logic::steering`]) instead of statime's Kalman
 //! filter. It starts from the rate the clock has, and leaves the learnt one when the master goes.
 
 use core::cell::{Cell, RefCell};
 use core::sync::atomic::{AtomicU32, Ordering};
 
+use cam_logic::steering::{Act, Steering};
 use critical_section::Mutex;
 use embassy_executor::raw::TaskStorage;
 use embassy_futures::select::{Either4, select4};
@@ -42,7 +43,6 @@ use statime::port::{
 };
 use statime::time::{Interval, Time};
 
-use super::filter::{Act, Steering};
 use crate::cpu;
 use crate::net::stamp::{self, Key};
 
@@ -124,7 +124,7 @@ impl statime::Clock for SteeredClock {
 /// [`Steering`] as statime's filter.
 struct Filter(Steering);
 
-/// Samples dropped since boot ([`super::filter::Gate`]).
+/// Samples dropped since boot: those that can't be right ([`cam_logic::steering`]).
 static DROPPED: AtomicU32 = AtomicU32::new(0);
 
 /// See [`DROPPED`].

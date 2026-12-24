@@ -19,6 +19,7 @@
 //! `sync`, which has PPS0 fall on every 1/16 s of the PTP time ([`Pps::follow_boundaries`]). In the
 //! `boost-test` build PPS0 goes to its one pulse a second, counted for the status line.
 
+use cam_logic::servo::TICKS_PER_SEC;
 use embassy_time::{Duration, Timer, with_timeout};
 use esp_hal::gpio::{Flex, Input, InputConfig, OutputSignal, Pull};
 use esp_hal::peripherals::{GPIO32, GPIO33};
@@ -57,8 +58,6 @@ const DIVIDER: u32 = 2;
 /// ETM channel and GPIO ETM event channel of the capture.
 const ETM_CHANNEL: u8 = 0;
 const EVENT_CHANNEL: u8 = 0;
-/// TG1 ticks in one second.
-const TICKS_PER_SEC: u64 = 40_000_000;
 /// Accepted spacing error.
 const TOLERANCE_PPM: u64 = 10;
 /// Captures the check waits for (so `CHECK_CAPTURES - 1` spacings).

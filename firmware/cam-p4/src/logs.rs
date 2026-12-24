@@ -13,6 +13,7 @@ use core::cell::RefCell;
 use core::fmt::{self, Write as _};
 use core::sync::atomic::{AtomicU32, Ordering};
 
+use cam_logic::ring::{Cursor, Ring};
 use critical_section::Mutex;
 use embassy_executor::Spawner;
 use embassy_time::{Duration, Instant, Timer};
@@ -22,7 +23,6 @@ use log::{Level, LevelFilter};
 use static_cell::ConstStaticCell;
 
 use crate::keep;
-use crate::ring::{Cursor, Ring};
 
 /// Bytes of records kept.
 const RING: usize = 32 * 1024;

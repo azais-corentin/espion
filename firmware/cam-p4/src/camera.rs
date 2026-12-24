@@ -22,6 +22,7 @@
 use core::cell::{Cell, RefCell};
 use core::fmt;
 
+use cam_logic::budget::PULSE_TOLERANCE_NS;
 use critical_section::{CriticalSection, Mutex};
 use embassy_time::{Delay, Duration, Instant, Timer, with_timeout};
 use esp_hal::Blocking;
@@ -55,7 +56,7 @@ const XVS_PERIOD_US: u32 = 8335;
 /// Exposure of the triggered capture, ns (≤ 0.5 ms, FW-9, though the LEDs stay off).
 const EXPOSURE_NS: u32 = 400_000;
 /// STROBE width accepted over the set exposure (FW-9's assumption, LED check 5).
-pub const STROBE_TOLERANCE_US: u64 = 50;
+pub const STROBE_TOLERANCE_US: u64 = PULSE_TOLERANCE_NS as u64 / 1000;
 /// Length of the triggered capture and of the free-running pass: 12 frames each.
 const TRIGGERED_RUN: Duration = Duration::from_millis(100);
 const FREE_RUN: Duration = Duration::from_millis(100);

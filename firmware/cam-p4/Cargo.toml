@@ -8,6 +8,9 @@ license      = "MIT OR Apache-2.0"
 publish      = false
 
 [dependencies]
+# The decisions, without the hardware: the frame's times, the PPS servo, the PTP clock's steering,
+# the headroom loop, the log's ring.
+cam-logic     = { path = "../cam-logic" }
 esp32p4-cache = { path = "../esp32p4-cache" }
 esp32p4-csi   = { path = "../esp32p4-csi" }
 # The camera stream (src/stream): the hardware JPEG encoder, PIE for the copies and checksums, the

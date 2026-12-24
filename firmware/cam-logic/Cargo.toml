@@ -1,0 +1,23 @@
+[package]
+name         = "cam-logic"
+description  = "cam-p4's decisions without the hardware: the frame's times and their relations, the PPS servo and the frame schedule, the PTP clock's steering, the LED boost's headroom loop, the log's ring (no_std, no heap)"
+version      = "0.1.0"
+edition      = "2024"
+rust-version = "1.99"
+license      = "MIT OR Apache-2.0"
+publish      = false
+
+# No .cargo/config.toml: the crate has no esp dependency, so `cargo test` runs on the host.
+# Build for the P4 with `--target riscv32imafc-unknown-none-elf`.
+
+[dependencies]
+# The LEDs' limits the host knows too (src/budget.rs).
+espion-proto = { path = "../../crates/espion-proto" }
+
+[lints.rust]
+missing_docs           = "warn"
+unsafe_code            = "forbid"
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }

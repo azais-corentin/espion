@@ -1,4 +1,4 @@
-//! The frame trigger: `XVS` rises at network time `T(k)` ([`super::servo`]), on every board at
+//! The frame trigger: `XVS` rises at network time `T(k)` ([`cam_logic::servo`]), on every board at
 //! the same instant.
 //!
 //! TG1 timer 0 does both halves, on one counter: ETM captures the PPS edges on it
@@ -18,6 +18,11 @@
 
 use core::cell::RefCell;
 
+use cam_logic::budget::{
+    ARM_AHEAD_NS, FRAME_END_MAX_NS, FRAME_END_MIN_NS, LEFT_OUT_NS, LOOK_NS, READ_FROM_NS,
+    READ_TO_NS,
+};
+use cam_logic::servo::{Servo, TICK_NS, frame_ns};
 use critical_section::Mutex;
 use embassy_time::{Duration, Instant, Timer};
 use esp_hal::gpio::{Level, Output, OutputConfig};
@@ -27,17 +32,14 @@ use esp32p4_etm::ids::EventId;
 use esp32p4_etm::{CaptureTimer, Etm, GpioAction, GpioTask, TimerTask};
 use espion_proto::cam::FrameSync;
 
-use super::servo::{Servo, TICK_NS, frame_ns};
 use crate::boost::Boost;
 use crate::leds::{Gate, Leds};
 use crate::{camera, power, pps::Pps, stream};
 
-/// How often the task looks at the timers: often enough to find each PPS edge and to set each
-/// alarm in time.
-const TICK: Duration = Duration::from_millis(1);
-/// An alarm is set at least this far ahead, ticks (1 ms): longer than working out what the frame
-/// needs takes.
-const MARGIN: u64 = 40_000;
+/// How often the task looks at the timers.
+const TICK: Duration = Duration::from_micros(LOOK_NS as u64 / 1000);
+/// An alarm is set at least this far ahead, ticks.
+const MARGIN: u64 = ticks(ARM_AHEAD_NS);
 /// `XVS`'s pad and the GPIO ETM task channel that sets it.
 const XVS_GPIO: u8 = 7;
 const XVS_TASK: u8 = 0;
@@ -47,15 +49,14 @@ const ETM_XVS: u8 = 3;
 const ETM_LATENCY: u8 = 4;
 /// Frame starts kept to be matched with their frames, which arrive less than one period later.
 const STARTS: usize = 4;
-/// A frame ends at least this long after its trigger (2 ms: the wake-up and the readout), and at
-/// most this long after the next one.
-const FRAME_END_MIN: u64 = 80_000;
-/// Longest time from a trigger to its frame's end that is believed, ticks (15 ms).
-const FRAME_END_MAX: u64 = 600_000;
-/// When the latency is read, ticks after the trigger (1.5 to 4 ms). `STROBE` rises twice a
-/// trigger (measured: 0.79 ms after it, the exposure, and again a readout later, at 4.76 ms), and
-/// the latch holds the last rise.
-const LATENCY_READ: core::ops::Range<u64> = 60_000..160_000;
+/// When a frame ends, ticks after its trigger.
+const FRAME_END: core::ops::Range<u64> = ticks(FRAME_END_MIN_NS)..ticks(FRAME_END_MAX_NS);
+/// When the latency is read, ticks after the trigger. `STROBE` rises twice a trigger (measured:
+/// 0.79 ms after it, the exposure, and again a readout later, at 4.76 ms), and the latch holds the
+/// last rise.
+const LATENCY_READ: core::ops::Range<u64> = ticks(READ_FROM_NS)..ticks(READ_TO_NS);
+/// Triggers farther apart than this, ticks: at least one was left out.
+const LEFT_OUT: u64 = ticks(LEFT_OUT_NS);
 
 /// The timers and the way from the alarm to `XVS`.
 pub struct Hardware {
@@ -233,7 +234,7 @@ pub fn frame(end: Instant, exposure_ns: u32) -> Option<(FrameSync, bool)> {
             .starts
             .iter()
             .flatten()
-            .filter(|t| (FRAME_END_MIN..FRAME_END_MAX).contains(&end.saturating_sub(t.tick)))
+            .filter(|t| FRAME_END.contains(&end.saturating_sub(t.tick)))
             .max_by_key(|t| t.tick)?;
         let took = ((end - start.tick) * TICK_NS as u64 / 1000) as u32;
         spread(&mut s.stats.frame_end_min, &mut s.stats.frame_end_max, took);
@@ -250,6 +251,11 @@ pub fn frame(end: Instant, exposure_ns: u32) -> Option<(FrameSync, bool)> {
         };
         Some((sync, start.leds.dark))
     })?
+}
+
+/// `ns` in ticks of the capture timers.
+const fn ticks(ns: u32) -> u64 {
+    ns as u64 / TICK_NS as u64
 }
 
 /// `ticks` of the capture timers, ns.
@@ -491,8 +497,7 @@ fn look(
     if !set {
         return;
     }
-    if last.is_some_and(|l| tick - l > 500_000) {
-        // More than 12.5 ms after the last: at least one was left out.
+    if last.is_some_and(|l| tick - l > LEFT_OUT) {
         with(|s| s.stats.skipped = s.stats.skipped.wrapping_add(1));
     }
     f.armed = Some(Start {
