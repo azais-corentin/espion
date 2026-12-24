@@ -110,6 +110,15 @@ impl CamStatus {
     }
 }
 
+/// The MAC a PTP clock identity is made from: a board's is the MAC and two zeros (statime), a
+/// simulated board's or ptp4l's has ff:fe in its middle. `None` for any other.
+pub fn clock_mac(id: [u8; 8]) -> Option<Mac> {
+    match id {
+        [a, b, c, 0xff, 0xfe, d, e, f] | [a, b, c, d, e, f, 0, 0] => Some(Mac([a, b, c, d, e, f])),
+        _ => None,
+    }
+}
+
 /// The clock's state in words.
 pub fn clock_text(port: PtpPort) -> &'static str {
     match port {

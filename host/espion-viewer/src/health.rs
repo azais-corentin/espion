@@ -394,14 +394,11 @@ fn details(
                         );
                     }
                     let g = p.grandmaster;
-                    // A clock identity is its MAC with ff:fe in the middle.
-                    let gm = Mac([g[0], g[1], g[2], g[5], g[6], g[7]]);
-                    let reference = if gm == mac {
-                        "This camera".to_owned()
-                    } else if ident.number(gm) > 0 {
-                        ident.long_name(gm)
-                    } else {
-                        g.iter().map(|x| format!("{x:02x}")).collect::<String>()
+                    let gm = ident::clock_mac(g);
+                    let reference = match gm {
+                        Some(gm) if gm == mac => "This camera".to_owned(),
+                        Some(gm) if ident.number(gm) > 0 => ident.long_name(gm),
+                        _ => g.iter().map(|x| format!("{x:02x}")).collect::<String>(),
                     };
                     kv(
                         ui,

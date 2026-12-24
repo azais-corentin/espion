@@ -530,11 +530,10 @@ impl ClockWatch {
     }
 }
 
-/// A PTP clock identity as the operator knows it: `camera {mac}` for a board's (its MAC with
-/// `ff:fe` in the middle), else the identity itself.
+/// A PTP clock identity as the operator knows it: `camera {mac}` for a board's
+/// ([`clock_mac`](crate::ident::clock_mac)), else the identity itself.
 fn clock_name(id: [u8; 8]) -> String {
-    if id[3..5] == [0xff, 0xfe] {
-        let mac = Mac([id[0], id[1], id[2], id[5], id[6], id[7]]);
+    if let Some(mac) = crate::ident::clock_mac(id) {
         format!("camera {mac}")
     } else {
         let hex: Vec<String> = id.iter().map(|b| format!("{b:02x}")).collect();
@@ -973,6 +972,8 @@ mod tests {
     fn a_clock_identity_names_its_camera() {
         let id = [0x02, 0x45, 0x8d, 0xff, 0xfe, 0xd0, 0xdd, 0x01];
         assert_eq!(clock_name(id), "camera 02:45:8d:d0:dd:01");
+        let board = [0xe8, 0xf6, 0x0a, 0xeb, 0x78, 0x65, 0, 0];
+        assert_eq!(clock_name(board), "camera e8:f6:0a:eb:78:65");
         let host = [0x6c, 0x1f, 0xf7, 0x01, 0x02, 0x0a, 0x51, 0x3c];
         assert_eq!(clock_name(host), "Clock 6c:1f:f7:01:02:0a:51:3c");
     }
