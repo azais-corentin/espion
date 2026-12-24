@@ -20,12 +20,16 @@
 use core::cell::RefCell;
 
 use cam_logic::budget::LOOK_NS;
-use cam_logic::frames::{Edge, FrameHw, Frames, Lamp, Light, Now, Setting, Settings, Started};
+use cam_logic::frames::{Edge, FrameHw, Frames, Light, Now, Setting, Settings, Started};
+use cam_logic::lamp;
 use cam_logic::servo::{Servo, TICK_NS};
 use critical_section::Mutex;
+use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Instant, Timer};
 use esp_hal::gpio::{Level, Output, OutputConfig};
 use esp_hal::peripherals::GPIO7;
+use esp_hal::ram;
 use esp32p4_emac_ptp::Reader;
 use esp32p4_etm::ids::EventId;
 use esp32p4_etm::{CaptureTimer, Etm, GpioAction, GpioTask, TimerTask};
@@ -58,8 +62,9 @@ pub struct Hardware {
 
 /// What it shares with the camera stream; every access is one short critical section.
 struct State {
-    /// Frames are to be triggered.
+    /// Frames are to be triggered; the task has done as told.
     on: bool,
+    running: bool,
     /// What the sensor was given.
     settings: Settings,
     started: Started,
@@ -88,6 +93,8 @@ pub struct Stats {
 }
 
 static STATE: Mutex<RefCell<Option<State>>> = Mutex::new(RefCell::new(None));
+/// Raised each time [`State::running`] changes.
+static SWITCHED: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 
 fn with<R>(f: impl FnOnce(&mut State) -> R) -> Option<R> {
     critical_section::with(|cs| STATE.borrow_ref_mut(cs).as_mut().map(f))
@@ -130,6 +137,7 @@ impl Hardware {
         critical_section::with(|cs| {
             STATE.borrow_ref_mut(cs).replace(State {
                 on: false,
+                running: false,
                 settings: Settings::new(),
                 started: Started::new(),
                 stats: Stats::default(),
@@ -150,12 +158,31 @@ impl Hardware {
     fn now(&self) -> u64 {
         tick_at(self.tick0, Instant::now())
     }
+
+    /// The time of the capture timer's count `tick`.
+    fn instant(&self, tick: u64) -> Instant {
+        Instant::from_micros(micros_at(self.tick0, tick))
+    }
 }
 
-/// The board, for [`Frames`].
+/// Runs `f` unless `end` has passed, with nothing in between. In RAM and as short as it can be: the
+/// interrupts wait, and this comes about when a pulse ends and `LED_K` is to be read.
+#[ram]
+fn before(end: Instant, f: impl FnOnce()) -> bool {
+    critical_section::with(|_| {
+        let in_time = Instant::now() < end;
+        if in_time {
+            f();
+        }
+        in_time
+    })
+}
+
+/// The board, for [`Frames`]. Without `leds` it has none to drive.
 struct Board<'a> {
     hw: &'a Hardware,
     xvs: &'a mut Output<'static>,
+    leds: Option<&'a mut Leds>,
 }
 
 impl FrameHw for Board<'_> {
@@ -180,53 +207,36 @@ impl FrameHw for Board<'_> {
     }
 
     fn arm(&mut self, at: u64, margin: u64) -> bool {
-        critical_section::with(|_| {
-            let ahead = self.hw.now() + margin < at;
-            if ahead {
-                self.hw.pps.timer.set_alarm(at);
-                self.hw.pps.timer.enable_alarm();
-            }
-            ahead
-        })
+        let latest = self.hw.instant(at - margin);
+        self.hw.pps.timer.set_alarm(at);
+        before(latest, || self.hw.pps.timer.enable_alarm())
     }
 
-    fn take(&mut self, edge: Edge, before: u64) -> bool {
+    fn take(&mut self, edge: Edge, end: u64) -> bool {
         let (on, off) = match edge {
             Edge::Start => (camera::ETM_STROBE_RISE, camera::ETM_STROBE_FALL),
             Edge::End => (camera::ETM_STROBE_FALL, camera::ETM_STROBE_RISE),
         };
-        critical_section::with(|_| {
-            let in_time = self.hw.now() < before;
-            if in_time {
-                self.hw.etm.channel(off).disable();
-                self.hw.etm.channel(on).enable();
-            }
-            in_time
+        before(self.hw.instant(end), || {
+            self.hw.etm.channel(off).disable();
+            self.hw.etm.channel(on).enable();
         })
     }
-}
 
-/// The LEDs, for [`Frames`], in time since boot. `None`: this board has none to drive.
-struct Lit<'a> {
-    leds: Option<&'a mut Leds>,
-    tick0: i64,
-}
-
-impl Lamp for Lit<'_> {
     fn light(&mut self, k: u64, pulse_ns: u32) -> Light {
         let leds = self.leds.as_mut();
-        leds.map_or(Light::Unlit, |l| l.gate(k, pulse_ns))
+        leds.map_or(Light::Unlit, |l| l.light(k, pulse_ns))
     }
 
     fn expect(&mut self, start: u64, pulse_ns: u32) {
-        if let Some(leds) = &self.leds {
-            leds.read_in_pulse(micros_at(self.tick0, start), pulse_ns);
+        if let Some(leds) = &mut self.leds {
+            leds.expect(micros_at(self.hw.tick0, start), pulse_ns);
         }
     }
 
     fn over(&mut self, start: u64, width_ns: Option<u32>) {
         if let Some(leds) = &mut self.leds {
-            leds.pulse(micros_at(self.tick0, start), width_ns);
+            leds.over(micros_at(self.hw.tick0, start), width_ns);
         }
     }
 }
@@ -241,13 +251,13 @@ pub fn triggered() -> u32 {
     with(|s| s.stats.triggered).unwrap_or(0)
 }
 
-/// Starts or stops the triggers. The camera answers on SCCB and waits for them when they start
-/// (FW-15). Once this returns after a stop, `XVS` stays low, but a frame may still be on its way.
+/// Starts or stops the triggers, and returns once it is done. The camera answers on SCCB and waits
+/// for them when they start (FW-15). After a stop `XVS` is low and stays so, but a frame may still be
+/// on its way.
 pub async fn run(on: bool) {
     with(|s| s.on = on);
-    if !on {
-        // The task drops the alarm and `XVS` at its next look.
-        Timer::after(TICK * 3).await;
+    while with(|s| s.running != on).unwrap_or(false) {
+        SWITCHED.wait().await;
     }
 }
 
@@ -375,30 +385,30 @@ pub async fn task(hw: Hardware, boost: Option<Boost>) -> ! {
             (_, kept) => set = kept,
         }
         let triggering = set.is_some();
+        if with(|s| core::mem::replace(&mut s.running, triggering)) != Some(triggering) {
+            SWITCHED.signal(());
+        }
         let board = Board {
             hw: &hw,
             xvs: &mut xvs,
-        };
-        let lit = Lit {
             leds: leds.as_mut(),
-            tick0: hw.tick0,
         };
         look(
             board,
-            lit,
             &mut servo,
             triggering.then_some(&mut frames),
             new_edge,
             &settings,
         );
         if let Some(leds) = &mut leds {
-            let trigger = frames
-                .last()
-                .map(|l| Instant::from_micros(micros_at(hw.tick0, l)));
             let now = Instant::now();
-            let (wanted, cleared) = stream::leds_wanted(now);
-            let pulse_ns = settings.now().pulse_ns;
-            leds.tick(now, wanted, cleared, triggering, trigger, pulse_ns);
+            leds.tick(&lamp::Now {
+                us: now.as_micros(),
+                host: stream::lamps(now),
+                triggering,
+                trigger_us: frames.last().map(|l| micros_at(hw.tick0, l)),
+                pulse_ns: settings.now().pulse_ns,
+            });
         }
     }
 }
@@ -409,7 +419,6 @@ pub async fn task(hw: Hardware, boost: Option<Boost>) -> ! {
 #[inline(never)]
 fn look(
     mut board: Board<'_>,
-    mut lit: Lit<'_>,
     servo: &mut Servo,
     frames: Option<&mut Frames>,
     new_edge: Option<u64>,
@@ -417,7 +426,7 @@ fn look(
 ) {
     let hw = board.hw;
     let (ppt, steps) = (hw.reader.frequency_ppt(), hw.reader.steps());
-    let settled = super::port::status().is_some_and(|s| s.settled && s.steps == steps);
+    let settled = super::port::settled() == Some(steps);
     if let Some(tick) = new_edge {
         // Read together.
         let (net, now) = critical_section::with(|_| (hw.reader.now().as_nanos(), Instant::now()));
@@ -439,7 +448,7 @@ fn look(
             locked,
             settings,
         };
-        f.look(&mut board, &mut lit, &now)
+        f.look(&mut board, &now)
     });
     with(|s| {
         s.stats.locked = locked;

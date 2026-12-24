@@ -225,6 +225,14 @@ pub struct Status {
 
 static STATUS: Mutex<Cell<Option<Status>>> = Mutex::new(Cell::new(None));
 
+/// The clock's step count when it was settled last ([`Status::settled`]); `None`: it is not.
+static SETTLED: Mutex<Cell<Option<u32>>> = Mutex::new(Cell::new(None));
+
+/// The clock is settled as long as its step count is this one.
+pub fn settled() -> Option<u32> {
+    critical_section::with(|cs| SETTLED.borrow(cs).get())
+}
+
 /// The latest [`Status`]; `None` before the first second.
 pub fn status() -> Option<Status> {
     critical_section::with(|cs| STATUS.borrow(cs).get())
@@ -687,6 +695,9 @@ fn report(
         unmatched: (io.tx_unmatched, io.rx_unmatched),
         max_call_cycles: io.max_call,
     };
-    critical_section::with(|cs| STATUS.borrow(cs).set(Some(s)));
+    critical_section::with(|cs| {
+        STATUS.borrow(cs).set(Some(s));
+        SETTLED.borrow(cs).set(settled.then_some(s.steps));
+    });
     settled
 }

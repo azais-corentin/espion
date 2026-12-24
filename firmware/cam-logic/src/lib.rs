@@ -6,6 +6,7 @@
 //! - [`servo`]: network time against the capture timer, and the frame schedule.
 //! - [`steering`]: the controller that keeps a slave's PTP clock on its master's.
 //! - [`headroom`]: the LED boost's duty from the voltage left at the string's end.
+//! - [`lamp`]: when the IR LEDs may light, and what stops them.
 //! - [`ring`]: the log's ring of numbered records.
 
 #![cfg_attr(not(test), no_std)]
@@ -13,6 +14,7 @@
 pub mod budget;
 pub mod frames;
 pub mod headroom;
+pub mod lamp;
 pub mod ring;
 pub mod servo;
 #[cfg(test)]

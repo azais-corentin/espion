@@ -1,114 +1,75 @@
 //! The IR LEDs in normal operation: lit with the triggered frames of the camera stream, while a
 //! host asks for it (`espion_proto::cam::LedSettings`). Not in the `boost-test` and `led-test`
-//! builds, where the host drives them.
+//! builds, where the host drives them. When they may light, how their supply is set and what stops
+//! them, [`cam_logic::lamp`] decides; this is their hardware.
 //!
 //! **Each pulse is made by hardware.** The sensor's STROBE times it: from the start of the exposure
 //! to [`LED_SPARE_LINES`](cam_logic::budget::LED_SPARE_LINES) before its end, at most
-//! [`PULSE_MAX_NS`] (FW-9). `LED_EN` lets it through:
-//! the timer alarm that raises `XVS` raises it too, through ETM, and STROBE's falling edge drops it
-//! again. Software only decides whether the next alarm may ([`Leds::gate`]): nothing lights if it
-//! hangs, nor on a second STROBE pulse of the same frame.
+//! [`PULSE_MAX_NS`](cam_logic::budget::PULSE_MAX_NS) (FW-9). `LED_EN` lets it through: the timer alarm
+//! that raises `XVS` raises it too, through ETM, and STROBE's falling edge drops it again. Software
+//! only decides whether the next alarm may ([`power::gate`]): nothing lights if it hangs, nor on a
+//! second STROBE pulse of the same frame.
 //!
-//! **The supply** follows the string's voltage (FW-22, [`cam_logic::headroom`]). A SYSTIMER interrupt
-//! starts one conversion of `LED_K` [`SAMPLE_LEAD_NS`] before the end of each pulse; the
-//! result moves the boost's duty before the next. Another conversion between the pulses shows that
-//! the current flowed.
+//! **The supply** follows the string's voltage (FW-22). A SYSTIMER interrupt starts one conversion of
+//! `LED_K` near the end of each pulse; another between the pulses shows that the current flowed.
 //!
-//! **Q1's mean power** stays under [`P_LIMIT_MW`] from the first pulse: each frame earns that much
-//! energy, and a pulse that would cost more than was earned is left out (after a warm start, when
-//! the bank still holds more than the string needs).
-//!
-//! **They stop** for good, until the host turns them off and on, at a fault ([`LedFault`]) or when
-//! the chip reaches [`CHIP_MAX_MC`] or its temperature can't be read. They stop at once when the PoE power drops (the `PWR_SRC`
-//! interrupt, `crate::power`), when no host asks any more, and before a flash write.
+//! They stop at once when the PoE power drops (the `PWR_SRC` interrupt, `crate::power`), and before a
+//! flash write.
 //!
 //! [`Leds`] belongs to the trigger's task (`sync::trigger`), which calls it every millisecond.
 
 use core::cell::{Cell, RefCell};
 use core::fmt;
 
-use cam_logic::budget::{
-    BETWEEN_NS, FRAME_HZ, LED_PULSE_MIN_NS, PULSE_FAULT_NS, PULSE_MAX_NS, SAMPLE_HOLD_NS,
-    SAMPLE_LEAD_NS, SAMPLE_SETTLE_NS,
-};
 use cam_logic::frames::Light;
-use cam_logic::headroom::{self, Headroom};
+use cam_logic::headroom;
+use cam_logic::lamp::{Lamp, LampHw, Now, Reading, Report, Start, Supply, When};
 use critical_section::Mutex;
-use embassy_time::{Duration, Instant};
+use embassy_time::Instant;
 use esp_hal::handler;
 use esp_hal::interrupt::{self, Priority};
 use esp_hal::peripherals::Interrupt;
 use esp_hal::ram;
 use esp32p4_etm::ids::{EventId, gpio_task};
 use esp32p4_etm::{Comparator, Etm, GpioAction, GpioTask, SystimerCompare};
-use espion_proto::cam::{DARK_EVERY, LedFault, LedStatus, LedWait};
+use espion_proto::cam::LedStatus;
 
 use crate::adc::{self, LedKSense};
 use crate::boost::{self, Boost};
 use crate::{event, power, temp};
 
-/// The between-pulse conversion, after the trigger.
-const BETWEEN: Duration = Duration::from_micros(BETWEEN_NS as u64 / 1000);
-
-/// FW-22's between-pulse floor, V(`LED_K`) = 1 V, and the readings in a row below it that count.
-const FLOOR_MV: u32 = 1000;
-const FLOOR_MAX: u8 = 2;
-/// Conducting, `LED_K` falls at least this far below its between-pulse level (FW-22), and the
-/// pulses in a row without that that count.
-const SINK_ON_MV: u32 = 1500;
-const SINK_OFF_MAX: u8 = 5;
-/// Pulses, or steps of the ramp, in a row without a reading before the loop counts as blind
-/// (FW-22: 1 s at most).
-const BLIND_MAX: u16 = 120;
-
-/// Q1's mean power limit (FW-22).
-const P_LIMIT_MW: u32 = 400;
-/// The most LED current the design allows (the DC derating curve at 30 °C, led.md).
-const I_LED_MAX_MA: u32 = 933;
-/// Half the bank's droop over a [`PULSE_MAX_NS`] pulse at [`I_LED_MAX_MA`] and 660 µF − 20 %.
-const HALF_DROOP_MV: u32 = 450;
-/// Energy one frame period earns, and the most that is kept: a pulse at full scale, µJ.
-const EARNED_UJ: u32 = P_LIMIT_MW * 1000 / FRAME_HZ as u32;
-const EARNED_MAX_UJ: u32 = 10_000;
-
-/// The chip's temperature that stops the LEDs, m°C (user decision 2026-12-24). It is the P4's die;
-/// the LEDs and Q1 are not measured.
-const CHIP_MAX_MC: i32 = 52_000;
-const CHIP_EVERY: Duration = Duration::from_millis(500);
+const _: () = assert!(headroom::DUTY_MAX == boost::PERIOD);
 
 /// ETM channels: `XVS`'s alarm to `LED_EN` high ([`power::gate`] turns it on and off), STROBE's
 /// falling edge to `LED_EN` low; and the GPIO ETM task channel of `LED_EN`.
 const ETM_LED_OFF: u8 = 6;
 const LED_TASK: u8 = 1;
 
-/// What a conversion is for.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Kind {
-    InPulse,
-    Between,
-}
-
 /// The ADC while the LEDs run (the status line has it otherwise), and the timer that starts it.
 struct Sampler {
     k: Option<LedKSense>,
     timer: Option<SystimerCompare>,
-    running: Option<(Kind, Instant)>,
+    /// The conversion started last, and when.
+    running: Option<(When, Instant)>,
 }
 
 impl Sampler {
-    fn start(&mut self, kind: Kind) {
+    fn start(&mut self, when: When) {
         if let Some(k) = &mut self.k {
             k.begin();
-            self.running = Some((kind, Instant::now()));
+            self.running = Some((when, Instant::now()));
         }
     }
 
-    /// The result of the conversion of `kind`, once: `LED_K` in mV, and when it started.
-    fn take(&mut self, kind: Kind) -> Option<(u32, Instant)> {
-        let (_, at) = self.running.filter(|r| r.0 == kind)?;
+    /// The result of the conversion for `when`, once.
+    fn take(&mut self, when: When) -> Option<Reading> {
+        let (_, at) = self.running.filter(|r| r.0 == when)?;
         let r = self.k.as_mut()?.end()?;
         self.running = None;
-        Some((r.led_k_mv, at))
+        Some(Reading {
+            led_k_mv: r.led_k_mv,
+            at_us: at.as_micros(),
+        })
     }
 }
 
@@ -131,25 +92,8 @@ fn sample_now() {
             t.disable();
             t.clear_interrupt();
         }
-        s.start(Kind::InPulse);
+        s.start(When::InPulse);
     });
-}
-
-/// What the LEDs do, for the camera stream's state and the status line.
-#[derive(Clone, Copy)]
-pub struct Report {
-    pub status: LedStatus,
-    pub pulse_ns: u32,
-    pub duty: u16,
-    /// `LED_K` at the last pulse's end and between pulses, mV.
-    pub in_pulse_mv: u32,
-    pub between_mv: u32,
-    /// Since boot: pulses, those without a reading, and those left out for Q1's sake.
-    pub pulses: u32,
-    pub unread: u32,
-    pub left_out: u32,
-    /// The longest pulse, ns.
-    pub width_max_ns: u32,
 }
 
 static REPORT: Mutex<Cell<Option<Report>>> = Mutex::new(Cell::new(None));
@@ -159,37 +103,104 @@ pub fn report() -> Option<Report> {
     critical_section::with(|cs| REPORT.borrow(cs).get())
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Phase {
-    Off,
-    /// The boost ramps up from its idle level (FW-7); the last step.
-    Ramp(Instant),
-    On,
-}
-
-pub struct Leds {
+/// The boost, `LED_EN` and the ADC, for [`Lamp`].
+struct Hw {
     boost: Boost,
-    phase: Phase,
-    /// A host wants them.
-    wanted: bool,
-    fault: Option<LedFault>,
-    headroom: Headroom,
-    earned_uj: u32,
-    /// The last pulse's reading is still to be compared with the one after it.
-    judged: Option<u32>,
-    asked_between: bool,
-    below_floor: u8,
-    not_conducting: u8,
-    blind: u16,
-    chip_due: Instant,
-    r: Report,
 }
 
-/// The energy a pulse of `pulse_ns` may leave in Q1 when it ends with `led_k_mv`, µJ.
-fn cost_uj(led_k_mv: u32, pulse_ns: u32) -> u32 {
-    // mV x mA = µW.
-    let uw = u64::from(led_k_mv + HALF_DROOP_MV) * u64::from(I_LED_MAX_MA);
-    (uw * u64::from(pulse_ns) / 1_000_000_000) as u32
+impl LampHw for Hw {
+    fn supply(&mut self) -> Supply {
+        if power::boost_locked() {
+            Supply::Locked
+        } else if power::on_poe() {
+            Supply::Poe
+        } else {
+            Supply::Usb
+        }
+    }
+
+    fn chip_mc(&mut self) -> Option<i32> {
+        temp::milli_celsius()
+    }
+
+    fn start(&mut self) -> Start {
+        // The status line may be reading.
+        let Ok(mut slot) = adc::LED_K.try_lock() else {
+            return Start::Busy;
+        };
+        let Some(k) = slot.take() else {
+            return Start::Busy;
+        };
+        sampler(|s| {
+            s.k = Some(k);
+            s.running = None;
+        });
+        match self.boost.begin(boost::START_TICKS) {
+            Ok(()) => Start::Started,
+            Err(e) => {
+                log::error!("leds: boost: {e}");
+                Start::Failed
+            }
+        }
+    }
+
+    fn duty(&mut self) -> u16 {
+        self.boost.duty()
+    }
+
+    fn hold(&mut self, duty: u16) {
+        self.boost.hold(duty);
+    }
+
+    /// FW-7's normal power-down.
+    fn off(&mut self) {
+        power::close_gate();
+        if self.boost.is_on() {
+            self.boost.off();
+        }
+        sampler(|s| {
+            if s.k.is_some()
+                && let Ok(mut slot) = adc::LED_K.try_lock()
+            {
+                if let Some(t) = &s.timer {
+                    t.disable();
+                }
+                s.running = None;
+                *slot = s.k.take();
+            }
+        });
+    }
+
+    fn gate(&mut self, open: bool) -> bool {
+        power::gate(open)
+    }
+
+    fn drop_led_en(&mut self) {
+        power::drop_led_en();
+    }
+
+    fn read_at(&mut self, at_us: u64) {
+        sampler(|s| {
+            if let Some(t) = &s.timer {
+                // SYSTIMER runs at 16 MHz.
+                t.arm(at_us * 16);
+            }
+        });
+    }
+
+    fn read_now(&mut self) {
+        sampler(|s| s.start(When::Between));
+    }
+
+    fn reading(&mut self, when: When) -> Option<Reading> {
+        sampler(|s| s.take(when))
+    }
+}
+
+/// The LEDs and their hardware.
+pub struct Leds {
+    lamp: Lamp,
+    hw: Hw,
 }
 
 impl Leds {
@@ -214,282 +225,42 @@ impl Leds {
         sampler(|s| s.timer = Some(timer));
         interrupt::bind_handler(Interrupt::SYSTIMER_TARGET2, sample_now);
         Self {
-            boost,
-            phase: Phase::Off,
-            wanted: false,
-            fault: None,
-            headroom: Headroom::default(),
-            earned_uj: 0,
-            judged: None,
-            asked_between: false,
-            below_floor: 0,
-            not_conducting: 0,
-            blind: 0,
-            chip_due: Instant::now(),
-            r: Report {
-                status: LedStatus::Off,
-                pulse_ns: 0,
-                duty: 0,
-                in_pulse_mv: 0,
-                between_mv: 0,
-                pulses: 0,
-                unread: 0,
-                left_out: 0,
-                width_max_ns: 0,
-            },
+            lamp: Lamp::new(),
+            hw: Hw { boost },
         }
     }
 
-    /// Decides whether the alarm just set for frame `k` lights it, with STROBE pulses of
-    /// `pulse_ns`.
-    pub fn gate(&mut self, k: u64, pulse_ns: u32) -> Light {
-        let dark = self.wanted && k % DARK_EVERY == DARK_EVERY - 1;
-        self.earned_uj = (self.earned_uj + EARNED_UJ).min(EARNED_MAX_UJ);
-        let mut lit = self.phase == Phase::On
-            && !dark
-            && (LED_PULSE_MIN_NS..=PULSE_MAX_NS).contains(&pulse_ns);
-        if lit {
-            let cost = cost_uj(self.r.in_pulse_mv, pulse_ns);
-            if cost <= self.earned_uj {
-                self.earned_uj -= cost;
-            } else {
-                lit = false;
-                self.r.left_out = self.r.left_out.wrapping_add(1);
-            }
-        }
-        if power::gate(lit) {
-            self.r.pulses = self.r.pulses.wrapping_add(1);
-            Light::Lit
-        } else if dark {
-            Light::Dark
-        } else {
-            Light::Unlit
-        }
+    /// [`Lamp::light`].
+    pub fn light(&mut self, k: u64, pulse_ns: u32) -> Light {
+        self.lamp.light(&mut self.hw, k, pulse_ns)
     }
 
-    /// Has `LED_K` read at `at`: [`SAMPLE_LEAD_NS`] before the end of a pulse that starts at
-    /// `start_us` and lasts `pulse_ns`.
-    pub fn read_in_pulse(&self, start_us: u64, pulse_ns: u32) {
-        let at = start_us + u64::from(pulse_ns.saturating_sub(SAMPLE_LEAD_NS) / 1000);
-        sampler(|s| {
-            if let Some(t) = &s.timer {
-                // SYSTIMER runs at 16 MHz.
-                t.arm(at * 16);
-            }
-        });
+    /// [`Lamp::expect`].
+    pub fn expect(&mut self, start_us: u64, pulse_ns: u32) {
+        self.lamp.expect(&mut self.hw, start_us, pulse_ns);
     }
 
-    /// A lit pulse is over: it started at `start_us` and lasted `width_ns` (`None`: not seen in
-    /// time).
-    pub fn pulse(&mut self, start_us: u64, width_ns: Option<u32>) {
-        if width_ns.is_none() {
-            // Perhaps no pulse came to lower it; the next one may be a dark frame's.
-            power::drop_led_en();
-        }
-        let sample = sampler(|s| s.take(Kind::InPulse));
-        self.asked_between = false;
-        self.judged = None;
-        if self.phase != Phase::On {
-            return;
-        }
-        let read = width_ns.and_then(|width| {
-            self.r.width_max_ns = self.r.width_max_ns.max(width);
-            let (mv, at) = sample?;
-            let after = u32::try_from(at.as_micros().saturating_sub(start_us)).ok()? * 1000;
-            (after >= SAMPLE_SETTLE_NS && after + SAMPLE_HOLD_NS <= width).then_some(mv)
-        });
-        if width_ns.is_some_and(|w| w > PULSE_FAULT_NS) {
-            return self.stop(LedFault::LongPulse);
-        }
-        let Some(mv) = read else {
-            self.r.unread = self.r.unread.wrapping_add(1);
-            self.blind += 1;
-            if self.blind >= BLIND_MAX {
-                self.stop(LedFault::NoReading);
-            }
-            return;
-        };
-        self.blind = 0;
-        self.r.in_pulse_mv = mv;
-        self.judged = Some(mv);
-        match self.headroom.next(self.boost.duty(), mv) {
-            Ok(duty) => self.boost.hold(duty),
-            Err(headroom::Fault::LowSupply) => self.stop(LedFault::LowSupply),
-            Err(headroom::Fault::Shorted) => self.stop(LedFault::Shorted),
-        }
+    /// [`Lamp::over`].
+    pub fn over(&mut self, start_us: u64, width_ns: Option<u32>) {
+        self.lamp.over(&mut self.hw, start_us, width_ns);
     }
 
-    /// Every millisecond: `triggering` frames, the last one's trigger at `trigger`, with pulses of
-    /// `pulse_ns`; `wanted` by a host, which turned them off since the last look if `cleared`.
-    pub fn tick(
-        &mut self,
-        now: Instant,
-        wanted: bool,
-        cleared: bool,
-        triggering: bool,
-        trigger: Option<Instant>,
-        pulse_ns: u32,
-    ) {
-        self.wanted = wanted;
-        self.r.pulse_ns = pulse_ns;
-        if !wanted || cleared {
-            (self.fault, self.chip_due) = (None, now);
-        }
-        if wanted && now >= self.chip_due {
-            self.chip_due = now + CHIP_EVERY;
-            let t = temp::milli_celsius();
-            if t.is_none_or(|t| t >= CHIP_MAX_MC) && self.fault.is_none() {
-                if t.is_none() {
-                    log::error!("leds: no chip temperature");
-                }
-                self.stop(LedFault::Hot);
-            }
-        }
-        let status = if !wanted {
-            LedStatus::Off
-        } else if let Some(f) = self.fault {
-            LedStatus::Stopped(f)
-        } else if power::boost_locked() {
-            LedStatus::Waiting(LedWait::PowerLost)
-        } else if !power::on_poe() {
-            LedStatus::Waiting(LedWait::Usb)
-        } else if !triggering {
-            LedStatus::Waiting(LedWait::NotTriggered)
-        } else if pulse_ns < LED_PULSE_MIN_NS {
-            LedStatus::Waiting(LedWait::ShortExposure)
-        } else {
-            self.run(now, trigger);
-            match (self.fault, self.phase) {
-                (Some(f), _) => LedStatus::Stopped(f),
-                (None, Phase::On) => LedStatus::On,
-                (None, _) => LedStatus::Starting,
-            }
-        };
-        if !matches!(status, LedStatus::On | LedStatus::Starting) {
-            self.off();
-        }
-        if status != self.r.status {
-            self.r.status = status;
+    /// [`Lamp::tick`], and the report for the others.
+    pub fn tick(&mut self, now: &Now) {
+        let changed = self.lamp.tick(&mut self.hw, now);
+        let r = *self.lamp.report();
+        if changed {
             event!(
                 "leds",
-                "{status:?}, duty {}/{}, LED_K {} mV at the pulse's end, {} mV between",
-                self.boost.duty(),
-                boost::PERIOD,
-                self.r.in_pulse_mv,
-                self.r.between_mv,
+                "{:?}, duty {}/{}, LED_K {} mV at the pulse's end, {} mV between",
+                r.status,
+                r.duty,
+                headroom::DUTY_MAX,
+                r.in_pulse_mv,
+                r.between_mv,
             );
         }
-        self.r.duty = self.boost.duty();
-        critical_section::with(|cs| REPORT.borrow(cs).set(Some(self.r)));
-    }
-
-    /// The supply's ramp, then the readings between the pulses.
-    fn run(&mut self, now: Instant, trigger: Option<Instant>) {
-        match self.phase {
-            Phase::Off => {
-                // The status line may be reading: at the next look then.
-                let Ok(mut slot) = adc::LED_K.try_lock() else {
-                    return;
-                };
-                let Some(k) = slot.take() else { return };
-                sampler(|s| {
-                    s.k = Some(k);
-                    s.running = None;
-                });
-                self.headroom = Headroom::default();
-                (self.earned_uj, self.judged, self.asked_between) = (0, None, true);
-                (self.below_floor, self.not_conducting, self.blind) = (0, 0, 0);
-                if let Err(e) = self.boost.begin(boost::START_TICKS) {
-                    log::error!("leds: boost: {e}");
-                    return self.stop(LedFault::NoSupply);
-                }
-                sampler(|s| s.start(Kind::Between));
-                self.phase = Phase::Ramp(now);
-            }
-            Phase::Ramp(step) if now - step >= boost::RAMP_STEP => {
-                if let Some((mv, _)) = sampler(|s| s.take(Kind::Between)) {
-                    self.blind = 0;
-                    self.r.between_mv = mv;
-                    if self.boost.duty() >= headroom::DUTY_MIN && mv >= headroom::START_MV {
-                        // No pulse yet: it can't end higher than this.
-                        self.r.in_pulse_mv = mv;
-                        self.phase = Phase::On;
-                        return;
-                    }
-                    if self.boost.duty() >= headroom::DUTY_MAX {
-                        return self.stop(LedFault::NoSupply);
-                    }
-                    self.boost.hold(self.boost.duty() + 1);
-                } else {
-                    self.blind += 1;
-                    if self.blind >= BLIND_MAX {
-                        return self.stop(LedFault::NoReading);
-                    }
-                }
-                sampler(|s| s.start(Kind::Between));
-                self.phase = Phase::Ramp(now);
-            }
-            Phase::Ramp(_) => {}
-            Phase::On => {
-                if !self.asked_between {
-                    if trigger.is_some_and(|t| now - t >= BETWEEN) {
-                        self.asked_between = true;
-                        sampler(|s| s.start(Kind::Between));
-                    }
-                } else if let Some((mv, _)) = sampler(|s| s.take(Kind::Between)) {
-                    self.between(mv);
-                }
-            }
-        }
-    }
-
-    /// `LED_K` between two pulses: whether the supply is there, and the current flowed.
-    fn between(&mut self, mv: u32) {
-        self.r.between_mv = mv;
-        self.below_floor = if mv < FLOOR_MV {
-            self.below_floor + 1
-        } else {
-            0
-        };
-        if self.below_floor >= FLOOR_MAX {
-            return self.stop(LedFault::NoSupply);
-        }
-        if let Some(inside) = self.judged.take() {
-            self.not_conducting = if inside + SINK_ON_MV > mv {
-                self.not_conducting + 1
-            } else {
-                0
-            };
-            if self.not_conducting >= SINK_OFF_MAX {
-                self.stop(LedFault::NoCurrent);
-            }
-        }
-    }
-
-    /// Off for `why`, until the host turns them off and on.
-    fn stop(&mut self, why: LedFault) {
-        self.fault = Some(why);
-        self.off();
-    }
-
-    /// FW-7's normal power-down: `LED_EN`, then the boost; and the ADC back to the status line.
-    fn off(&mut self) {
-        power::close_gate();
-        if self.phase != Phase::Off {
-            self.phase = Phase::Off;
-            self.boost.off();
-        }
-        sampler(|s| {
-            if s.k.is_some()
-                && let Ok(mut slot) = adc::LED_K.try_lock()
-            {
-                if let Some(t) = &s.timer {
-                    t.disable();
-                }
-                s.running = None;
-                *slot = s.k.take();
-            }
-        });
+        critical_section::with(|cs| REPORT.borrow(cs).set(Some(r)));
     }
 }
 
@@ -513,7 +284,7 @@ impl fmt::Display for Status {
                 f,
                 " duty={}/{} in={}mV between={}mV pulses={} unread={} left_out={} pulse={}us widest={}us",
                 r.duty,
-                boost::PERIOD,
+                headroom::DUTY_MAX,
                 r.in_pulse_mv,
                 r.between_mv,
                 r.pulses,

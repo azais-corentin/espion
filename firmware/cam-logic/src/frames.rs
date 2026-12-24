@@ -29,8 +29,8 @@ pub enum Edge {
     End,
 }
 
-/// The board as [`Frames`] sees it: the timer whose alarm raises `XVS`, and the one `XVS` restarts
-/// and `STROBE` latches. Time passes between two calls, a few milliseconds at worst.
+/// The board as [`Frames`] sees it: the timer whose alarm raises `XVS`, the one `XVS` restarts and
+/// `STROBE` latches, and the LEDs. Time passes between two calls, a few milliseconds at worst.
 pub trait FrameHw {
     /// The time, in ticks.
     fn now(&mut self) -> u64;
@@ -47,6 +47,13 @@ pub trait FrameHw {
     /// Has `edge` of `STROBE` taken from now on, unless tick `before` has passed. Returns whether
     /// it did.
     fn take(&mut self, edge: Edge, before: u64) -> bool;
+    /// Decides, and prepares, the light of frame `k`, whose pulse is to last `pulse_ns`.
+    fn light(&mut self, k: u64, pulse_ns: u32) -> Light;
+    /// The next pulse starts at tick `start` and lasts `pulse_ns`.
+    fn expect(&mut self, start: u64, pulse_ns: u32);
+    /// A lit frame's pulse is over: it started at tick `start` and lasted `width_ns`, or longer if
+    /// it still goes on. `None`: not seen in time.
+    fn over(&mut self, start: u64, width_ns: Option<u32>);
 }
 
 /// The LEDs' part of a frame.
@@ -59,17 +66,6 @@ pub enum Light {
     Lit,
     /// Dark on every board, for the ambient light.
     Dark,
-}
-
-/// The LEDs, as [`Frames`] drives them.
-pub trait Lamp {
-    /// Decides, and prepares, the light of frame `k`, whose pulse is to last `pulse_ns`.
-    fn light(&mut self, k: u64, pulse_ns: u32) -> Light;
-    /// The next pulse starts at tick `start` and lasts `pulse_ns`.
-    fn expect(&mut self, start: u64, pulse_ns: u32);
-    /// A lit frame's pulse is over: it started at tick `start` and lasted `width_ns`, or longer if
-    /// it still goes on. `None`: not seen in time.
-    fn over(&mut self, start: u64, width_ns: Option<u32>);
 }
 
 /// How long the sensor exposes, and pulses `STROBE`.
@@ -202,11 +198,11 @@ impl Frames {
 
     /// One look at the timers: reads the last frame's pulse once it is over, and sets the next
     /// alarm once this one has fired.
-    pub fn look(&mut self, hw: &mut impl FrameHw, lamp: &mut impl Lamp, now: &Now<'_>) -> Seen {
+    pub fn look(&mut self, hw: &mut impl FrameHw, now: &Now<'_>) -> Seen {
         let mut seen = Seen::default();
         if let Some(armed) = self.armed {
             if hw.alarm_pending() {
-                seen.latency_ns = self.wait(hw, lamp, armed, now.settings.now());
+                seen.latency_ns = self.wait(hw, armed, now.settings.now());
                 return seen;
             }
             hw.lower();
@@ -220,7 +216,7 @@ impl Frames {
             seen.started = Some(frame);
             if frame.set != armed.set {
                 // Written since the last look; its pulse is still to come.
-                self.foretell(lamp, &frame);
+                self.foretell(hw, &frame);
             }
         }
         let Some((k, at)) =
@@ -230,7 +226,7 @@ impl Frames {
             return seen;
         };
         let set = now.settings.now();
-        let light = lamp.light(k, set.pulse_ns);
+        let light = hw.light(k, set.pulse_ns);
         // Not for a time that has passed since: the alarm would fire at once, late.
         if !hw.arm(at, ticks(ARM_AHEAD_NS) / 10) {
             return seen;
@@ -249,17 +245,11 @@ impl Frames {
 
     /// Until the frame `next` is triggered: once the last one's pulse is over, what was timed of it
     /// and what `next` needs; then `next`'s pulse again if its setting is changed to `set`.
-    fn wait(
-        &mut self,
-        hw: &mut impl FrameHw,
-        lamp: &mut impl Lamp,
-        next: Frame,
-        set: Setting,
-    ) -> Option<u32> {
+    fn wait(&mut self, hw: &mut impl FrameHw, next: Frame, set: Setting) -> Option<u32> {
         if next.prepared && next.set != set {
             let next = Frame { set, ..next };
             self.armed = Some(next);
-            self.foretell(lamp, &next);
+            self.foretell(hw, &next);
         }
         let now = hw.now();
         let last = self
@@ -284,7 +274,7 @@ impl Frames {
                 let end = edge.or((in_time && high).then(|| nanos(since)))?;
                 Some(end.saturating_sub(latency))
             });
-            lamp.over(start, width);
+            hw.over(start, width);
         }
         let edge = if next.light == Light::Lit {
             Edge::End
@@ -303,14 +293,14 @@ impl Frames {
             ..next
         };
         self.armed = Some(next);
-        self.foretell(lamp, &next);
+        self.foretell(hw, &next);
         latency
     }
 
-    /// Tells `lamp` when the pulse of `frame` comes, if it lights it.
-    fn foretell(&self, lamp: &mut impl Lamp, frame: &Frame) {
+    /// Tells the LEDs when the pulse of `frame` comes, if they light it.
+    fn foretell(&self, hw: &mut impl FrameHw, frame: &Frame) {
         if let (Light::Lit, Some(latency)) = (frame.light, self.latency_ns) {
-            lamp.expect(frame.at + ticks(latency), frame.set.pulse_ns);
+            hw.expect(frame.at + ticks(latency), frame.set.pulse_ns);
         }
     }
 }
@@ -395,7 +385,7 @@ impl Started {
 mod tests {
     use super::*;
     use crate::budget::PULSE_FAULT_NS;
-    use crate::sim::{Board, LATENCY, MS};
+    use crate::sim::{Board, LATENCY, Lights, MS, Rig};
 
     /// Lights two frames of three, and compares what it is told of each pulse with the board.
     #[derive(Default)]
@@ -407,18 +397,18 @@ mod tests {
         told: Vec<(u64, Option<u32>)>,
     }
 
-    impl Lamp for Judge {
-        fn light(&mut self, k: u64, _: u32) -> Light {
+    impl Lights for Judge {
+        fn light(&mut self, _: &mut Board, k: u64, _: u32) -> Light {
             match k {
                 _ if k % 120 == 119 => Light::Dark,
                 _ if k.is_multiple_of(3) => Light::Unlit,
                 _ => Light::Lit,
             }
         }
-        fn expect(&mut self, start: u64, pulse_ns: u32) {
+        fn expect(&mut self, _: &mut Board, start: u64, pulse_ns: u32) {
             self.expected = Some((start, pulse_ns));
         }
-        fn over(&mut self, start: u64, width_ns: Option<u32>) {
+        fn over(&mut self, _: &mut Board, start: u64, width_ns: Option<u32>) {
             if let Some(width) = width_ns {
                 if self.expected == Some((start, width)) {
                     self.foretold.0 += 1;
@@ -431,8 +421,7 @@ mod tests {
     }
 
     struct Run {
-        board: Board,
-        lamp: Judge,
+        rig: Rig<Judge>,
         started: Vec<Frame>,
         latencies: Vec<(u64, u32)>,
         left_out: usize,
@@ -454,8 +443,10 @@ mod tests {
         let mut servo = Servo::new();
         servo.edge(0, 0, 0, 0, 0);
         let mut r = Run {
-            board,
-            lamp: Judge::default(),
+            rig: Rig {
+                board,
+                lights: Judge::default(),
+            },
             started: vec![],
             latencies: vec![],
             left_out: 0,
@@ -466,12 +457,12 @@ mod tests {
         let mut started = Started::new();
         let mut due = 100;
         for i in 0..ms {
-            r.board.pass(MS);
-            if steps && i >= due && started.may_write(r.board.t) {
+            r.rig.board.pass(MS);
+            if steps && i >= due && started.may_write(r.rig.board.t) {
                 due = i + 100;
                 let to = pulse - (i as u64 * 7919) % (pulse / 2);
-                r.board.write(to);
-                settings.write(r.board.t, set(to));
+                r.rig.board.write(to);
+                settings.write(r.rig.board.t, set(to));
             }
             let now = Now {
                 servo: &servo,
@@ -479,7 +470,7 @@ mod tests {
                 locked: true,
                 settings: &settings,
             };
-            let seen = f.look(&mut r.board, &mut r.lamp, &now);
+            let seen = f.look(&mut r.rig, &now);
             started.add(&seen);
             r.started.extend(seen.started);
             r.latencies
@@ -491,8 +482,8 @@ mod tests {
 
     /// Whether the sensor took the trigger at `at`.
     fn taken(r: &Run, at: u64) -> bool {
-        let i = r.board.fired().binary_search_by_key(&at, |f| f.0);
-        r.board.fired()[i.unwrap()].1
+        let i = r.rig.board.fired().binary_search_by_key(&at, |f| f.0);
+        r.rig.board.fired()[i.unwrap()].1
     }
 
     const SEEDS: std::ops::Range<u64> = 1..21;
@@ -506,7 +497,7 @@ mod tests {
                 assert!(taken(&r, at), "a latency without an exposure");
                 assert_eq!(ns, nanos(LATENCY));
             }
-            for &(start, width) in &r.lamp.told {
+            for &(start, width) in &r.rig.lights.told {
                 pulses += 1;
                 let Some(width) = width else { continue };
                 read += 1;
@@ -525,7 +516,7 @@ mod tests {
     fn a_pulse_that_goes_on_is_a_fault_at_the_first_look() {
         for seed in SEEDS {
             let r = run(seed, 5_000, ticks(PULSE_FAULT_NS) + 100_000, false);
-            let read: Vec<_> = r.lamp.told.iter().filter_map(|t| t.1).collect();
+            let read: Vec<_> = r.rig.lights.told.iter().filter_map(|t| t.1).collect();
             assert!(read.len() > 100);
             assert!(read.iter().all(|&w| w > PULSE_FAULT_NS));
         }
@@ -535,7 +526,7 @@ mod tests {
     fn frames_start_on_their_time_and_only_stalls_leave_some_out() {
         for seed in SEEDS {
             let r = run(seed, 20_000, 19_652, false);
-            let fired = r.board.fired();
+            let fired = r.rig.board.fired();
             // The last one may not have been seen yet.
             assert!(fired.len() - r.started.len() <= 1);
             for (f, &(at, _)) in r.started.iter().zip(fired) {
@@ -557,12 +548,12 @@ mod tests {
         for seed in SEEDS {
             let r = run(seed, 20_000, 19_652, true);
             for f in &r.started {
-                if let Some(pulse) = r.board.pulse_of(f.at) {
+                if let Some(pulse) = r.rig.board.pulse_of(f.at) {
                     assert_eq!(f.set, set(pulse), "seed {seed}, frame {}", f.k);
                 }
             }
-            foretold.0 += r.lamp.foretold.0;
-            foretold.1 += r.lamp.foretold.1;
+            foretold.0 += r.rig.lights.foretold.0;
+            foretold.1 += r.rig.lights.foretold.1;
         }
         // Also the first with a new pulse, but when the core was busy in between.
         assert!(foretold.1 * 100 < foretold.0, "{foretold:?}");

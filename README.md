@@ -90,7 +90,7 @@ Explore the schematic, PCB layout and 3D board online at
 | Path | Content |
 |---|---|
 | `firmware/cam-p4/` | Product firmware for `espion-cam`: currently boots into automated bring-up self-test mode ([README](firmware/cam-p4/README.md)); tracking mode next |
-| `firmware/cam-logic/` | `no_std` decisions of `cam-p4` without the hardware: a frame's times and their relations, frame triggering, frame schedule, PTP clock steering, LED headroom loop, log ring; host-tested |
+| `firmware/cam-logic/` | `no_std` decisions of `cam-p4` without the hardware: a frame's times and their relations, frame triggering, frame schedule, PTP clock steering, LED rules and headroom loop, log ring; host-tested |
 | `firmware/bootloader/` | Second-stage bootloader with rollback, for `cam-p4` (ESP-IDF, committed binary and build script) |
 | `firmware/espion-ota/` | `no_std` A/B update logic: slot choice, image checks, crash report; tested with a power cut after every flash operation |
 | `firmware/espion-vision/` | `no_std` blob detector (threshold, 8-connected components, intensity-weighted centroids on RAW8/RAW10) and cross-frame blob ID tracking; host-tested |

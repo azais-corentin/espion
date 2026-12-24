@@ -5,7 +5,7 @@
 //!
 //! The port opens once the self-test is over and the image is confirmed ([`start`]). The camera
 //! and core 1 stay off until the first host asks, so a board nobody watches is in bring-up
-//! mode's quiet state. The LEDs stay off until a host turns them on ([`leds_wanted`], `crate::leds`).
+//! mode's quiet state. The LEDs stay off until a host turns them on ([`lamps`], `crate::leds`).
 //!
 //! The network, the stream's tasks and every interrupt run on core 0's executor; core 1, bare,
 //! reads the camera's strips: it detects blobs on them, copies them into frame buffers in PSRAM
@@ -42,6 +42,7 @@ use core::cell::RefCell;
 use core::future::poll_fn;
 use core::sync::atomic::AtomicU32;
 
+use cam_logic::lamp::Host;
 use critical_section::Mutex;
 use embassy_executor::Spawner;
 use embassy_net::udp::{PacketMetadata, UdpSocket};
@@ -177,8 +178,8 @@ struct Shared {
     exposure: Exposure,
     /// A host turned the LEDs on.
     leds: bool,
-    /// One turned them off since the last [`leds_wanted`].
-    leds_cleared: bool,
+    /// How often one turned them off, or fell silent, since boot.
+    leds_off: u32,
     /// The run going on, for the encode task (`None`: no mode running).
     live: Option<jpeg::LiveRun>,
 }
@@ -194,6 +195,14 @@ impl Shared {
     /// Frames go out: the stream is on and a host asked within [`STREAM_TIMEOUT_MS`].
     fn active(&self, now: Instant) -> bool {
         self.stream.enabled && self.host_active(now)
+    }
+
+    /// Turns the LEDs on, or off.
+    const fn set_leds(&mut self, on: bool) {
+        self.leds = on;
+        if !on {
+            self.leds_off = self.leds_off.wrapping_add(1);
+        }
     }
 
     /// A host asked within [`STREAM_TIMEOUT_MS`]: `FrameBlobs` go out, whether frames do or
@@ -269,7 +278,7 @@ static SHARED: Mutex<RefCell<Shared>> = Mutex::new(RefCell::new(Shared {
         gain_sixteenths: DEFAULT_CAMERA.gain_sixteenths,
     },
     leds: false,
-    leds_cleared: false,
+    leds_off: 0,
     live: None,
 }));
 
@@ -281,12 +290,11 @@ fn shared<R>(f: impl FnOnce(&mut Shared) -> R) -> R {
     critical_section::with(|cs| f(&mut SHARED.borrow_ref_mut(cs)))
 }
 
-/// Whether a host wants the LEDs on (one that stops asking no longer does), and whether one turned
-/// them off since the last call.
-pub fn leds_wanted(now: Instant) -> (bool, bool) {
-    shared(|s| {
-        s.leds &= s.host_active(now);
-        (s.leds, core::mem::take(&mut s.leds_cleared))
+/// What the hosts ask of the LEDs. One that stops asking no longer wants them on.
+pub fn lamps(now: Instant) -> Host {
+    shared(|s| Host {
+        on: s.leds && s.host_active(now),
+        offs: s.leds_off,
     })
 }
 
@@ -458,7 +466,7 @@ pub async fn stop() {
     if set_phase(Phase::Stopped) != Phase::Running {
         return;
     }
-    shared(|s| s.leds = false);
+    shared(|s| s.set_leds(false));
     CMDS.send(Cmd::Off).await;
     if with_timeout(STOP_TIMEOUT, OFF.wait()).await.is_err() {
         log::error!("stream: the camera did not stop");
@@ -527,6 +535,10 @@ fn accept(datagram: &[u8], from: IpEndpoint) -> Option<Request> {
     };
     let now = Instant::now();
     shared(|s| {
+        if !s.host_active(now) {
+            // The host before has left them on.
+            s.set_leds(false);
+        }
         s.peer = Some(from);
         s.last_request = now;
     });
@@ -562,10 +574,7 @@ impl Control {
             Op::SetStream(s) => Step::Done(self.set_stream(*s)),
             Op::SetDetect(d) => Step::Done(self.set_detect(*d)),
             Op::SetLeds(l) => Step::Done(if crate::leds::report().is_some() {
-                shared(|s| {
-                    s.leds = l.enabled;
-                    s.leds_cleared |= !l.enabled;
-                });
+                shared(|s| s.set_leds(l.enabled));
                 Ok(())
             } else {
                 Err(CamError::NoLeds)
@@ -722,7 +731,7 @@ impl Control {
             chip_temp_mc: crate::temp::milli_celsius(),
             leds: crate::leds::report().map(|r| LedState {
                 settings: LedSettings {
-                    enabled: shared(|s| s.leds),
+                    enabled: lamps(Instant::now()).on,
                 },
                 status: r.status,
                 pulse_ns: r.pulse_ns,

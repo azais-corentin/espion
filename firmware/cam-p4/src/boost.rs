@@ -23,7 +23,7 @@ use core::fmt;
 use core::ptr;
 use core::sync::atomic::{AtomicU16, AtomicU32, Ordering};
 
-use embassy_time::{Duration, Instant};
+use embassy_time::Instant;
 use esp_hal::Blocking;
 use esp_hal::gpio::Level;
 use esp_hal::peripherals::GPIO53;
@@ -48,7 +48,9 @@ const LOW_MIN: u16 = 2;
 /// level, so the bank does not charge at the current limit.
 pub const START_TICKS: u16 = 120;
 /// Time per duty tick while ramping up.
-pub const RAMP_STEP: Duration = Duration::from_millis(4);
+#[cfg(feature = "boost-test")]
+pub const RAMP_STEP: embassy_time::Duration =
+    embassy_time::Duration::from_micros(cam_logic::lamp::RAMP_STEP_US);
 
 /// RMT channel RAM (esp-metadata-generated 0.5.3, `rmt.ram_start` of the esp32p4):
 /// [`CHANNEL_RAM_SIZE`] 32-bit pulse codes per channel.
