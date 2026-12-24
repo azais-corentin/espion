@@ -1,17 +1,25 @@
 //! The cameras' panels, laid out to fill the space under the 3D view: each one a header (its
 //! badge, name, status, MAC and size, the less important dropped first when narrow) over its
-//! image: the sensor's outline, the blobs of its frame in the newest set with their board IDs
+//! image: its live picture if it sends one, with what that takes of the network, the sensor's
+//! outline, the blobs of its frame in the newest set (of the picture's own frame when the board's
+//! frames cannot be grouped, having no locked clock) with their board IDs
 //! (those masked as ambient light as grey crosses), the tracked markers reprojected through
 //! its calibration with a line to the blob each was triangulated from, and during a wand
 //! session the cells of the image the wand has covered. Hovering a blob names it. A double
 //! click (or its expand button) shows one camera alone; Escape goes back. A legend runs
 //! underneath.
 
+use std::{collections::HashMap, sync::Arc};
+
 use eframe::egui::{
     self, Align2, Pos2, Rect, Role, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, pos2, vec2,
 };
 use espion_calib::Mac;
-use espion_proto::cam::SUBPIXEL;
+use espion_proto::cam::{Blob, SUBPIXEL};
+use espion_server::{
+    jpeg,
+    video::{self, Picture, VideoHealth},
+};
 
 use crate::{
     a11y::label,
@@ -47,6 +55,92 @@ const LEGEND_ITEMS: [&str; 3] = [
     "Tracked marker seen from here, line to its blob",
 ];
 
+/// The width of the live pictures' switches in the legend, points.
+const VIDEO_SWITCHES: f32 = 190.0;
+
+/// The cameras' newest pictures as textures.
+#[derive(Default)]
+pub struct Pictures {
+    shown: HashMap<Mac, Shown>,
+    /// A decoded picture, reused.
+    pixels: Vec<u8>,
+}
+
+struct Shown {
+    picture: Arc<Picture>,
+    texture: egui::TextureHandle,
+    /// How much brighter than sent it is shown.
+    gain: f32,
+}
+
+/// The brightness ([`video::level`]) a picture of the room is shown at, as far as [`GAIN_MAX`]
+/// goes.
+const SHOWN_LEVEL: f32 = 200.0;
+/// The most a dark picture is brightened: beyond, only its noise shows.
+const GAIN_MAX: f32 = 8.0;
+/// How far each picture moves the gain towards its own, so that it does not flicker.
+const GAIN_STEP: f32 = 0.1;
+
+impl Pictures {
+    /// The texture of `mac`'s picture `p`, decoded once, brightened if `brighten`; `None` for one
+    /// that does not decode.
+    fn texture(
+        &mut self,
+        ui: &Ui,
+        mac: Mac,
+        p: &Arc<Picture>,
+        brighten: bool,
+    ) -> Option<egui::TextureId> {
+        if let Some(s) = self.shown.get(&mac)
+            && Arc::ptr_eq(&s.picture, p)
+        {
+            return Some(s.texture.id());
+        }
+        if let Err(e) = jpeg::decode(&p.jpeg, p.width, p.height, &mut self.pixels) {
+            tracing::warn!("camera {mac}, picture {}: {e}", p.frame);
+            return None;
+        }
+        let gain = if brighten {
+            let level = f32::from(video::level(&self.pixels)).max(1.0);
+            let own = (SHOWN_LEVEL / level).clamp(1.0, GAIN_MAX);
+            let last = self.shown.get(&mac).map_or(own, |s| s.gain);
+            last + (own - last) * GAIN_STEP
+        } else {
+            1.0
+        };
+        if gain > 1.0 {
+            // A float to integer cast saturates.
+            let table: [u8; 256] = std::array::from_fn(|l| (l as f32 * gain) as u8);
+            for l in &mut self.pixels {
+                *l = table[usize::from(*l)];
+            }
+        }
+        let size = [usize::from(p.width), usize::from(p.height)];
+        let image = egui::ColorImage::from_gray(size, &self.pixels);
+        let options = egui::TextureOptions::LINEAR;
+        if let Some(s) = self.shown.get_mut(&mac) {
+            s.texture.set(image, options);
+            s.picture = p.clone();
+            s.gain = gain;
+            return Some(s.texture.id());
+        }
+        let texture = ui
+            .ctx()
+            .load_texture(format!("camera {mac}"), image, options);
+        let id = texture.id();
+        let picture = p.clone();
+        self.shown.insert(
+            mac,
+            Shown {
+                picture,
+                texture,
+                gain,
+            },
+        );
+        Some(id)
+    }
+}
+
 /// The widest image aspect (width over height) among the cameras.
 fn aspect(view: &View, macs: &[Mac]) -> f32 {
     macs.iter()
@@ -72,6 +166,9 @@ fn legend_height(ui: &Ui, view: &View, width: f32) -> f32 {
                 + 34.0
         })
         .collect();
+    if matches!(view.mode, Mode::Live { .. }) {
+        items.push(VIDEO_SWITCHES);
+    }
     if view.calib.session {
         items.push(170.0);
     }
@@ -404,6 +501,10 @@ fn tile(
     let inside = image.shrink(MARGIN);
     let scale = (inside.width() / f32::from(w.max(1))).min(inside.height() / f32::from(h.max(1)));
     let pic = Rect::from_center_size(inside.center(), vec2(f32::from(w), f32::from(h)) * scale);
+    let picture = b
+        .and_then(|b| b.picture.as_ref())
+        .filter(|p| s.layers.video && (p.width, p.height) == (w, h));
+    let texture = picture.and_then(|p| s.pictures.texture(ui, mac, p, s.layers.room_light));
     let p = ui.painter_at(image);
     p.rect_filled(
         image,
@@ -415,6 +516,10 @@ fn tile(
         },
         INK,
     );
+    if let Some(t) = texture {
+        let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+        p.image(t, pic, uv, egui::Color32::WHITE);
+    }
     p.rect_stroke(pic, 0.0, Stroke::new(1.0, LINE), StrokeKind::Outside);
     let response = ui.interact(image, ui.scope_id().with(("camera", mac)), Sense::click());
     let coverage = view
@@ -461,110 +566,133 @@ fn tile(
             }
         }
     };
-    match frame {
-        None => {
+    // Grouped with the other cameras' frames, or this camera's alone.
+    let alone = frame.is_none().then(|| {
+        picture
+            .and_then(|p| p.spots.as_ref())
+            .or_else(|| b.and_then(|b| b.spots.as_ref()))
+            .filter(|s| (s.width, s.height) == (w, h))
+    });
+    let alone = alone.flatten();
+    let (found, masks): (&[Blob], &[bool]) = match (frame, alone) {
+        (Some((_, bf)), _) => (&bf.blobs, &bf.ambient),
+        (None, Some(s)) => (&s.blobs, &[]),
+        (None, None) => (&[], &[]),
+    };
+    if frame.is_none() && alone.is_none() && texture.is_none() {
+        p.text(
+            image.center(),
+            Align2::CENTER_CENTER,
+            if b.is_none() {
+                "Waiting for its first frame"
+            } else {
+                "Not in the newest frame set"
+            },
+            theme::body(CAPTION),
+            TEXT_FAINT,
+        );
+    }
+    let sub = f64::from(SUBPIXEL);
+    for (j, blob) in found.iter().enumerate() {
+        let (x, y) = (f64::from(blob.x) / sub, f64::from(blob.y) / sub);
+        let c = at(x, y);
+        if masks.get(j).copied().unwrap_or(false) {
+            let arm = 3.5;
+            let cross = Stroke::new(1.0, AMBIENT);
+            p.line_segment([c - Vec2::splat(arm), c + Vec2::splat(arm)], cross);
+            p.line_segment([c + vec2(-arm, arm), c + vec2(arm, -arm)], cross);
+            let text = format!(
+                "{name} blob {} (ID {}): ambient light, ignored; x {x:.1}, y {y:.1} px",
+                j + 1,
+                blob.id
+            );
+            consider(c, text.clone());
+            label(ui, c, ("blob", mac, j), text);
+            ambient += 1;
+            continue;
+        }
+        let r = ((2.0 * f64::from(blob.width) / sub) as f32 * scale).max(3.0);
+        p.circle_stroke(c, r, Stroke::new(1.2, colour));
+        let text_at = c + vec2(r + 2.0, -2.0);
+        if image.shrink(2.0).contains(text_at) && free(&mut placed, text_at) {
             p.text(
-                image.center(),
-                Align2::CENTER_CENTER,
-                if b.is_none() {
-                    "Waiting for its first frame"
-                } else {
-                    "Not in the newest frame set"
-                },
-                theme::body(CAPTION),
-                TEXT_FAINT,
+                text_at,
+                Align2::LEFT_BOTTOM,
+                blob.id.to_string(),
+                theme::body(10.5),
+                theme::alpha(colour, 0.85),
             );
         }
-        Some((f, bf)) => {
-            let sub = f64::from(SUBPIXEL);
-            for (j, blob) in bf.blobs.iter().enumerate() {
+        let text = format!(
+            "{name} blob {} (ID {}): x {x:.1}, y {y:.1} px, {:.1} px wide",
+            j + 1,
+            blob.id,
+            f64::from(blob.width) / sub
+        );
+        consider(c, text.clone());
+        label(ui, c, ("blob", mac, j), text);
+        blobs += 1;
+    }
+    if let (Some((f, bf)), Some(cam), Some(i)) = (frame, camera, i) {
+        for m in &f.markers {
+            let Some(q) = cam.project(&m.pos) else {
+                continue;
+            };
+            if !(-0.5..f64::from(w) - 0.5).contains(&q.x)
+                || !(-0.5..f64::from(h) - 0.5).contains(&q.y)
+            {
+                continue;
+            }
+            let c = at(q.x, q.y);
+            let arm = 4.5;
+            let cross = Stroke::new(1.5, AMBER);
+            p.line_segment([c - Vec2::X * arm, c + Vec2::X * arm], cross);
+            p.line_segment([c - Vec2::Y * arm, c + Vec2::Y * arm], cross);
+            // The blob this camera gave the marker's point, if it did.
+            let blob = m
+                .point
+                .and_then(|pi| f.points.get(pi))
+                .and_then(|pt| pt.views.iter().find(|v| v.board == i))
+                .and_then(|v| bf.blobs.get(v.blob));
+            let residual = blob.map(|blob| {
+                let sub = f64::from(SUBPIXEL);
                 let (x, y) = (f64::from(blob.x) / sub, f64::from(blob.y) / sub);
-                let c = at(x, y);
-                if bf.ambient.get(j).copied().unwrap_or(false) {
-                    let arm = 3.5;
-                    let cross = Stroke::new(1.0, AMBIENT);
-                    p.line_segment([c - Vec2::splat(arm), c + Vec2::splat(arm)], cross);
-                    p.line_segment([c + vec2(-arm, arm), c + vec2(arm, -arm)], cross);
-                    let text = format!(
-                        "{name} blob {} (ID {}): ambient light, ignored; x {x:.1}, y {y:.1} px",
-                        j + 1,
-                        blob.id
-                    );
-                    consider(c, text.clone());
-                    label(ui, c, ("blob", mac, j), text);
-                    ambient += 1;
-                    continue;
-                }
-                let r = ((2.0 * f64::from(blob.width) / sub) as f32 * scale).max(3.0);
-                p.circle_stroke(c, r, Stroke::new(1.2, colour));
-                let text_at = c + vec2(r + 2.0, -2.0);
-                if image.shrink(2.0).contains(text_at) && free(&mut placed, text_at) {
-                    p.text(
-                        text_at,
-                        Align2::LEFT_BOTTOM,
-                        blob.id.to_string(),
-                        theme::body(10.5),
-                        theme::alpha(colour, 0.85),
-                    );
-                }
-                let text = format!(
-                    "{name} blob {} (ID {}): x {x:.1}, y {y:.1} px, {:.1} px wide",
-                    j + 1,
-                    blob.id,
-                    f64::from(blob.width) / sub
-                );
-                consider(c, text.clone());
-                label(ui, c, ("blob", mac, j), text);
-                blobs += 1;
-            }
-            if let (Some(cam), Some(i)) = (camera, i) {
-                for m in &f.markers {
-                    let Some(q) = cam.project(&m.pos) else {
-                        continue;
-                    };
-                    if !(-0.5..f64::from(w) - 0.5).contains(&q.x)
-                        || !(-0.5..f64::from(h) - 0.5).contains(&q.y)
-                    {
-                        continue;
-                    }
-                    let c = at(q.x, q.y);
-                    let arm = 4.5;
-                    let cross = Stroke::new(1.5, AMBER);
-                    p.line_segment([c - Vec2::X * arm, c + Vec2::X * arm], cross);
-                    p.line_segment([c - Vec2::Y * arm, c + Vec2::Y * arm], cross);
-                    // The blob this camera gave the marker's point, if it did.
-                    let blob = m
-                        .point
-                        .and_then(|pi| f.points.get(pi))
-                        .and_then(|pt| pt.views.iter().find(|v| v.board == i))
-                        .and_then(|v| bf.blobs.get(v.blob));
-                    let residual = blob.map(|blob| {
-                        let sub = f64::from(SUBPIXEL);
-                        let (x, y) = (f64::from(blob.x) / sub, f64::from(blob.y) / sub);
-                        p.line_segment([c, at(x, y)], Stroke::new(1.0, AMBER));
-                        (x - q.x).hypot(y - q.y)
-                    });
-                    let text = format!(
-                        "{name}: marker #{} seen here at x {:.1}, y {:.1} px, {}",
-                        m.id,
-                        q.x,
-                        q.y,
-                        residual.map_or("no blob".to_owned(), |r| format!(
-                            "{} from its blob",
-                            fmt::px(r)
-                        ))
-                    );
-                    consider(c, text.clone());
-                    label(ui, c, ("reprojection", mac, m.id), text);
-                    reprojected += 1;
-                }
-            }
+                p.line_segment([c, at(x, y)], Stroke::new(1.0, AMBER));
+                (x - q.x).hypot(y - q.y)
+            });
+            let text = format!(
+                "{name}: marker #{} seen here at x {:.1}, y {:.1} px, {}",
+                m.id,
+                q.x,
+                q.y,
+                residual.map_or("no blob".to_owned(), |r| format!(
+                    "{} from its blob",
+                    fmt::px(r)
+                ))
+            );
+            consider(c, text.clone());
+            label(ui, c, ("reprojection", mac, m.id), text);
+            reprojected += 1;
         }
+    }
+    let traffic = b
+        .filter(|_| texture.is_some())
+        .map(|b| video_text(&b.video))
+        .unwrap_or_default();
+    if !traffic.is_empty() {
+        let g = p.layout_no_wrap(traffic.clone(), theme::body(10.5), TEXT);
+        let at = pic.left_bottom() + vec2(5.0, -5.0 - g.size().y);
+        p.rect_filled(
+            Rect::from_min_size(at, g.size()).expand2(vec2(4.0, 2.0)),
+            3.0,
+            theme::alpha(INK, 0.7),
+        );
+        p.galley(at, g, TEXT);
     }
     let plural =
         |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
     let summary = format!(
-        "{}, {w}×{h}, {}: {}, {} ambient, {} reprojected{}",
+        "{}, {w}×{h}, {}: {}, {} ambient, {} reprojected{}{}",
         ident.long_name(mac),
         status.label,
         plural(blobs, "blob", "blobs"),
@@ -574,7 +702,12 @@ fn tile(
             ", wand coverage {} of {} cells",
             c.cells.iter().filter(|&&n| n > 0).count(),
             c.cells.len()
-        ))
+        )),
+        if traffic.is_empty() {
+            String::new()
+        } else {
+            format!(", video {traffic}")
+        }
     );
     response.widget_info(|| WidgetInfo {
         label: Some(format!("{name} panel")),
@@ -588,6 +721,15 @@ fn tile(
     if toggled || double {
         s.focus = if focused { None } else { Some(mac) };
     }
+}
+
+/// What a camera's video does: `58 fps, 12.3 Mbit/s`, and the pictures cut short since the start.
+pub fn video_text(v: &VideoHealth) -> String {
+    let mut t = format!("{} fps, {:.1} Mbit/s", v.fps, f64::from(v.kbps) / 1000.0);
+    if v.cut > 0 {
+        t.push_str(&format!(", {} lost", fmt::count(v.cut)));
+    }
+    t
 }
 
 /// Whether a label at `at` stays clear of the labels in `placed` (then it is added there).
@@ -654,7 +796,7 @@ fn glyph(p: &egui::Painter, i: usize, c: Pos2) {
 }
 
 /// What the marks in the panels mean, wrapping onto more lines when narrow, with the
-/// coverage's switch during a wand session.
+/// live pictures' switches and the coverage's during a wand session.
 fn legend(ui: &mut Ui, view: &View, s: &mut UiState, strip: Rect) {
     let mut x = strip.left() + 4.0;
     let mut y = strip.top() + 4.0 + LEGEND_ROW / 2.0;
@@ -681,6 +823,33 @@ fn legend(ui: &mut Ui, view: &View, s: &mut UiState, strip: Rect) {
              amber cross, a tracked marker seen from the camera, with a line to its blob",
         )
     });
+    if matches!(view.mode, Mode::Live { .. }) {
+        if x > strip.left() + 4.0 && x + VIDEO_SWITCHES > strip.right() {
+            x = strip.left() + 4.0;
+            y += LEGEND_ROW;
+        }
+        let rest = Rect::from_min_size(
+            pos2(x, y - LEGEND_ROW / 2.0),
+            vec2(VIDEO_SWITCHES, LEGEND_ROW),
+        );
+        ui.scope_builder(egui::UiBuilder::new().max_rect(rest), |ui| {
+            ui.horizontal_centered(|ui| {
+                widgets::toggle(ui, &mut s.layers.video, "Video").on_hover_text(
+                    "Each camera's live picture. The cameras share this computer's network link \
+                     equally: a camera with a detailed picture sends it in lower quality.",
+                );
+                if s.layers.video {
+                    widgets::toggle(ui, &mut s.layers.room_light, "Room light").on_hover_text(
+                        "Expose the cameras for the room's light, and brighten a dark picture \
+                         here, so that the room can be seen. Off: \
+                         exposed for the markers under the cameras' own LEDs, which leaves the \
+                         room dark.",
+                    );
+                }
+            });
+        });
+        x += VIDEO_SWITCHES;
+    }
     if view.calib.session {
         if x + 170.0 > strip.right() {
             x = strip.left() + 4.0;

@@ -5,7 +5,8 @@ the camera boards, sets them up and keeps them sending over the camera stream of
 `espion-proto` ([docs/protocol.md](../../docs/protocol.md)), groups their blobs by frame `k`
 ([docs/timing.md](../../docs/timing.md)), triangulates the markers with the rig's calibration
 (`espion-calib`), tracks them in 3D, calibrates the rig with the T wand and keeps the
-calibration up. Every datagram can be recorded and replayed through the same code.
+calibration up. Every datagram can be recorded and replayed through the same code, except the
+boards' live pictures, which are only shown.
 
 ```mermaid
 flowchart LR
@@ -49,8 +50,9 @@ as the true rig `espion-sim record --rig-out` writes.
 
 | Module | What |
 |---|---|
-| `link` | Addresses, interfaces, discovery (ICMPv6 echo to `ff02::1`, then the camera port of every node that answered) |
-| `session` | The live session: one socket for every board, one request in flight per board, repeated every 200 ms, a poll every 250 ms; each board set up from its state (frames off, the calibrated window or 640 × 400 binned at 120 Hz, detection on), a refused change or another protocol version reported |
+| `link` | Addresses, interfaces, discovery (ICMPv6 echo to `ff02::1` every 300 ms for 0.9 s, then the camera port of every node that answered; a node on several networks once, by a wired one if there is one) |
+| `session` | The live session: one socket for every board, one request in flight per board, repeated every 200 ms, a poll every 250 ms; each board set up from its state (frames off, the calibrated window or 640 × 400 binned at 120 Hz, detection on), a refused change or another protocol version reported. With `set_video`, the pictures too (below) |
+| `video`, `jpeg` | The pictures put back together from their chunks, each with its own frame's blobs, the newest kept; bandwidth, pictures whole and cut; the JPEG decoder |
 | `pipeline` | Datagrams in, tracked frames out: boards known by MAC, their health, the rig's camera per board |
 | `clock` | Network time placed on the host's clock: the smallest (arrival − send) over 2 s, the send time being the capture plus the frame's end plus the board's `queued_us` |
 | `ambient` | Each camera's ambient IR spots, learnt from its dark frames; lit blobs on them are not matched |
@@ -68,6 +70,23 @@ and spreads its error over every view, so the worst residual does not name it); 
 views or more, a view the others' point misses by more than 4 × their RMS (and 0.3 px) goes.
 The second check is what removes blobs where two markers' images merge in one camera: they
 stay within 0.5 px but pull the point by millimetres.
+
+## Live pictures
+
+Off unless the program asks (`Session::set_video`; the viewer does, the command line does not). Every
+board then sends JPEG pictures, 60 a second at most, and the boards behind one network interface get
+**equal shares** of it: 90 % of its speed (100 Mbit/s where the system doesn't say) divided by the
+boards that answered in the last 3 s, less 2 Mbit/s each for blobs, states, the log and updates. The
+board itself keeps to its share (`max_kbps`), lowering its JPEG quality when the picture needs more,
+so a noisy picture takes nothing from the others. A share is a ceiling: a simple picture uses less.
+Measured on the boards: [cam-p4](../../firmware/cam-p4/README.md#camera-stream-on-three-boards-2026-12-24).
+
+`Session::set_room_light` exposes the boards for the picture (up to the mode's longest exposure and
+15.5× gain) instead of the markers, whose exposure leaves a room black. Large areas near the
+detection threshold can then cost a board some frames' blobs. `Session::finish` gives the exposure
+back; a program that is killed leaves it.
+
+## Deviations
 
 Deviations from the plan: the tracker is an alpha-beta filter (alpha 1: a seen marker is its
 triangulated point, no lag) with nearest-first assignment instead of a Kalman filter with the
@@ -145,5 +164,6 @@ the pipeline does not use the board IDs; the variant was removed.
 `cargo test -p espion-server`: unit tests of every module; `sim_tracking` (the runs above,
 replay equality, the recording format against `espion-sim`'s writer, the latency estimate);
 `sim_calibrate` (calibration end to end and the knocked camera); `live_session` (UDP on
-loopback against the simulation's boards). The simulation runs optimised in dev builds (root
+loopback against the simulation's boards); `video` (the pictures, their blobs and the shares with one
+board filming noise; its ignored test measures the shares on the real boards). The simulation runs optimised in dev builds (root
 `Cargo.toml` profiles).

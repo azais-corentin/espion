@@ -19,7 +19,6 @@ use poc_viewer::{
     blobs::px,
     decode::Decoder,
     fake::{self, FakeCamera, FakeConfig},
-    jpeg,
     net::{BlobFrame, Client, Command, Frame, Stats},
 };
 
@@ -518,7 +517,8 @@ fn the_fake_starts_in_jpeg_at_quality_90_with_automatic_quality() {
     assert_eq!(state.encoder.quality, 90);
     let f = next_frame(&client, state.generation);
     let mut pixels = Vec::new();
-    jpeg::decode(&f.data, f.width, f.height, &mut pixels).expect("a greyscale baseline JPEG");
+    espion_server::jpeg::decode(&f.data, f.width, f.height, &mut pixels)
+        .expect("a greyscale baseline JPEG");
     // The encoder's figures in the next polls.
     client
         .wait_until(WAIT, |s| {
@@ -552,7 +552,7 @@ fn jpeg_frames_are_the_fakes_picture_within_the_codec_error() {
             let f = next_frame(&client, state.generation);
             assert_bit_exact(&f, &state);
             let mut decoded = Vec::new();
-            jpeg::decode(&f.data, f.width, f.height, &mut decoded).unwrap();
+            espion_server::jpeg::decode(&f.data, f.width, f.height, &mut decoded).unwrap();
             let mut raw = Vec::new();
             fake::render(&state.camera, Encoding::Raw8, f.number, &mut raw);
             let p = psnr(&decoded, &raw);

@@ -9,6 +9,7 @@ use std::{
     fs,
     io::{self, ErrorKind},
     net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6},
+    path::{Path, PathBuf},
 };
 
 use espion_proto::cam::{CAM_PORT, DISCOVERY_GROUP};
@@ -122,6 +123,26 @@ pub fn link_local_interfaces() -> Vec<u32> {
     v.sort_unstable();
     v.dedup();
     v
+}
+
+/// Whether `addr` is reached through Wi-Fi.
+pub fn is_wireless(addr: SocketAddr) -> bool {
+    sys_net(addr).is_some_and(|d| d.join("wireless").exists())
+}
+
+/// The speed of the interface `addr` is reached through, Mbit/s, if it has one (a wired
+/// interface with its link up).
+pub fn link_mbps(addr: SocketAddr) -> Option<u32> {
+    let text = fs::read_to_string(sys_net(addr)?.join("speed")).ok()?;
+    text.trim().parse().ok().filter(|&s| s > 0)
+}
+
+/// The kernel's directory of the interface a scoped address names.
+fn sys_net(addr: SocketAddr) -> Option<PathBuf> {
+    let SocketAddr::V6(a) = addr else {
+        return None;
+    };
+    Some(Path::new("/sys/class/net").join(interface_name(a.scope_id())?))
 }
 
 /// This computer's own IPv6 addresses (they answer its echo requests to the discovery group

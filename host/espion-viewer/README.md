@@ -19,10 +19,15 @@ amber for markers and the main action, one cool colour and number per camera ("C
   secondary button pans, the wheel zooms, a double click (or the frame button) shows the
   whole room; the layers button switches IDs, trails, truth and the legend (which folds to
   its title, and starts folded in a small view).
-- **A panel per camera** under it, shaped like its sensor: its blobs with their IDs, ambient
-  spots as crosses, the tracked markers reprojected with a line to their blob, and during a
+- **A panel per camera** under it, shaped like its sensor: its live picture with its frame rate,
+  bandwidth and lost pictures, its blobs with their IDs, ambient spots as crosses, the tracked markers reprojected with a line to their blob, and during a
   wand session the coverage heat map. Hovering a blob or marker names it; the expand button
-  or a double click shows one camera alone. The split between 3D and cameras is draggable.
+  or a double click shows one camera alone. The split between 3D and cameras is draggable;
+  without a calibration the cameras start with most of the height. Under the panels, for live
+  boards: **Video** turns the pictures on or off, **Room light** exposes the cameras for the
+  room and brightens dark pictures on screen (off: the markers' exposure, which leaves the room
+  black). A board without a locked clock still shows its picture and blobs, but nothing of it
+  is triangulated. A replay has no pictures.
 - **Health panel** (right): one row per camera with its status (healthy, uncalibrated,
   knocked, drifting, off calibration, clock not locked, dark, silent…) and in its details
   the link, clock, frames, ambient spots, latency and calibration figures, with what to do

@@ -19,11 +19,9 @@ use std::{
 };
 
 use espion_proto::cam::Encoding;
+use espion_server::jpeg;
 
-use crate::{
-    jpeg,
-    net::{Client, Frame},
-};
+use crate::net::{Client, Frame};
 
 /// A frame ready to show: RAW8 or RAW10 as the display takes them.
 #[derive(Debug)]

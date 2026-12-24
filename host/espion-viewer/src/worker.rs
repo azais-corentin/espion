@@ -39,6 +39,8 @@ pub const TRAIL_NS: u64 = 1_000_000_000;
 const LATENCIES: usize = 2400;
 /// Longest wait of the replay's thread between two looks at the clock and the commands.
 const REPLAY_TICK: Duration = Duration::from_millis(10);
+/// Longest time a live session's view goes without an update between two frame sets.
+const PUBLISH: Duration = Duration::from_millis(8);
 /// Wait of a paused or finished replay for a command.
 const IDLE_TICK: Duration = Duration::from_millis(100);
 /// Real time a seek runs between two looks at the commands.
@@ -97,6 +99,12 @@ pub enum Command {
     /// (the board no longer bumped, the upkeep's verdict no longer "bumped").
     ClearBump(Mac),
     Sim(SimCommand),
+    /// Live: the cameras send their pictures too, exposed for the room's light if so
+    /// ([`Session::set_video`], [`Session::set_room_light`]).
+    Video {
+        on: bool,
+        room_light: bool,
+    },
     /// The truth's score starts over.
     ResetScore,
 }
@@ -143,6 +151,8 @@ pub enum Mode {
         recording: Option<PathBuf>,
         /// The boards are the embedded simulation's.
         simulated: bool,
+        /// `boards` counts every node that answered on the network, cameras or not.
+        discovered: bool,
     },
     Replay {
         file: PathBuf,
@@ -344,7 +354,9 @@ impl Core {
             | Command::Restart
             | Command::Seek(_)
             | Command::Speed(_)
-            | Command::Loop(_) => {}
+            | Command::Loop(_)
+            // The live session's own.
+            | Command::Video { .. } => {}
         }
         self.flush();
     }
@@ -598,10 +610,15 @@ fn live(
 ) -> io::Result<()> {
     let mut session = Session::new(boards, pipeline, record)?;
     let start = Instant::now();
+    let mut published = start;
     let mut out = Vec::new();
     loop {
         loop {
             match commands.try_recv() {
+                Ok(Command::Video { on, room_light }) => {
+                    session.set_video(on);
+                    session.set_room_light(room_light);
+                }
                 Ok(c) => core.command(c, session.pipeline_mut()),
                 Err(TryRecvError::Empty) => break,
                 // The window went: finish the recording.
@@ -609,6 +626,12 @@ fn live(
             }
         }
         session.step(&mut out)?;
+        // The pictures' datagrams come by the thousand a second, each ending a step: the view
+        // follows the frames, not the datagrams.
+        if out.is_empty() && published.elapsed() < PUBLISH {
+            continue;
+        }
+        published = Instant::now();
         let mut links = session.links();
         let t_ns = start.elapsed().as_nanos() as u64;
         core.publish(

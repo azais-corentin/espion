@@ -28,7 +28,6 @@ pub mod blobs;
 pub mod decode;
 pub mod echo;
 pub mod fake;
-pub mod jpeg;
 pub mod net;
 pub mod ptp;
 pub mod screen_target;

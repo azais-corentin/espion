@@ -310,22 +310,11 @@ pub fn search(place: &Place, pick: &Pick, known: &[Mac]) -> io::Result<Vec<Board
 fn add(found: &mut Vec<Board>, board: Board) {
     match found.iter_mut().find(|b| b.mac == board.mac) {
         None => found.push(board),
-        Some(b) if is_wireless(b.addr) && !is_wireless(board.addr) => *b = board,
+        Some(b) if link_addr::is_wireless(b.addr) && !link_addr::is_wireless(board.addr) => {
+            *b = board
+        }
         Some(_) => {}
     }
-}
-
-/// Whether `addr` is reached through Wi-Fi.
-fn is_wireless(addr: SocketAddr) -> bool {
-    let SocketAddr::V6(a) = addr else {
-        return false;
-    };
-    link_addr::interface_name(a.scope_id()).is_some_and(|n| {
-        Path::new("/sys/class/net")
-            .join(n)
-            .join("wireless")
-            .exists()
-    })
 }
 
 /// What this computer remembers, in `$XDG_STATE_HOME/espion`.

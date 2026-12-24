@@ -12,7 +12,7 @@ use std::{
     mem::MaybeUninit,
     net::{Ipv6Addr, SocketAddr, SocketAddrV6},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use espion_proto::cam::{CAM_PORT, DISCOVERY_GROUP};
@@ -94,15 +94,66 @@ impl Finder {
     }
 }
 
-/// The boards' candidate endpoints on the link-local networks: one echo request to the
-/// discovery group, then the nodes that answered within `wait`, sorted, each once (each a
-/// candidate; nodes that are not boards never answer on the camera port).
-pub fn discover(wait: Duration) -> io::Result<Vec<SocketAddr>> {
+/// How long [`discover`] listens.
+const DISCOVER: Duration = Duration::from_millis(900);
+/// Time between two of its echo requests.
+const PING_EVERY: Duration = Duration::from_millis(300);
+
+/// The boards' candidate endpoints on the link-local networks: a few echo requests to the
+/// discovery group (one is often not enough: a board's first reply can be lost while it looks up
+/// this computer's address), then every node that answered, sorted, each once (each a candidate;
+/// nodes that are not boards never answer on the camera port). A node reached through several
+/// interfaces is given on one, a wired one if there is one: a board streams to one address only.
+pub fn discover() -> io::Result<Vec<SocketAddr>> {
     let mut finder = Finder::new()?;
-    finder.ping();
-    thread::sleep(wait);
-    let mut found = finder.answers();
-    found.sort();
-    found.dedup();
-    Ok(found)
+    let mut found = Vec::new();
+    let end = Instant::now() + DISCOVER;
+    while Instant::now() < end {
+        finder.ping();
+        thread::sleep(PING_EVERY);
+        found.extend(finder.answers());
+    }
+    Ok(one_path_each(found, addr::is_wireless))
+}
+
+/// `found` sorted, one address per node: a wired path before a wireless one, then the lowest
+/// interface.
+fn one_path_each(
+    mut found: Vec<SocketAddr>,
+    is_wireless: impl Fn(SocketAddr) -> bool,
+) -> Vec<SocketAddr> {
+    found.sort_by_cached_key(|&a| (a.ip(), is_wireless(a), a));
+    found.dedup_by_key(|a| a.ip());
+    found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_node_on_two_networks_is_given_once_by_its_wired_path() {
+        let a = |s: &str| s.parse::<SocketAddr>().unwrap();
+        let (wifi, wired) = (2, 3);
+        let found = vec![
+            a("[fe80::2%2]:5009"),
+            a("[fe80::1%2]:5009"),
+            a("[fe80::1%3]:5009"),
+            a("[fe80::1%2]:5009"),
+        ];
+        let got = one_path_each(
+            found,
+            |a| matches!(a, SocketAddr::V6(v) if v.scope_id() == wifi),
+        );
+        assert_eq!(got.len(), 2);
+        let SocketAddr::V6(first) = got[0] else {
+            panic!()
+        };
+        assert_eq!(
+            (first.ip().to_string(), first.scope_id()),
+            ("fe80::1".into(), wired)
+        );
+        // Only on Wi-Fi: still there.
+        assert_eq!(got[1], a("[fe80::2%2]:5009"));
+    }
 }

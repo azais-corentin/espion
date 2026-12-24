@@ -7,9 +7,10 @@
 //! A board is known by its MAC, learnt from its `State` (the answer to a poll); its frames
 //! before that are counted and dropped. Its camera comes from the rig's calibration by MAC.
 //! Frames without a [`FrameSync`](espion_proto::cam::FrameSync) (a board without PTP) cannot be
-//! grouped and are dropped too.
+//! grouped and are not tracked; the board's newest blobs and its pictures ([`crate::video`]) are
+//! there to be shown all the same.
 
-use std::{collections::HashMap, net::SocketAddr};
+use std::{collections::HashMap, net::SocketAddr, sync::Arc};
 
 use espion_calib::{Mac, Rig};
 use espion_proto::cam::{Blob, FrameBlobs, ImuState, Message, PtpState, Reply, State};
@@ -20,6 +21,7 @@ use crate::{
     group::{BoardFrame, FrameSet, GroupStats, Grouper, Pushed},
     reconstruct::{self, Point, Reconstructor},
     track3d::{self, Marker, Tracker},
+    video::{Picture, Spots, Video, VideoHealth},
 };
 
 /// How the pipeline runs.
@@ -82,6 +84,11 @@ pub struct BoardHealth {
     pub ambient: Ambient,
     /// Lit blobs masked as ambient.
     pub masked: u64,
+    /// Its newest frame's blobs, grouped or not, while it sends.
+    pub spots: Option<Arc<Spots>>,
+    /// Its newest picture, while it sends any.
+    pub picture: Option<Arc<Picture>>,
+    pub video: VideoHealth,
     bumps0: Option<u32>,
     last_counter: Option<u32>,
     last_arrival_ns: u64,
@@ -138,6 +145,8 @@ pub struct Pipeline {
     config: Config,
     rig: Rig,
     boards: Vec<BoardHealth>,
+    /// The boards' pictures, in the same numbering.
+    videos: Vec<Video>,
     by_addr: HashMap<SocketAddr, usize>,
     grouper: Grouper,
     recon: Reconstructor,
@@ -156,6 +165,7 @@ impl Pipeline {
             config,
             rig,
             boards: Vec::new(),
+            videos: Vec::new(),
             by_addr: HashMap::new(),
             health: Health::default(),
             closed: Vec::new(),
@@ -242,6 +252,12 @@ impl Pipeline {
                 }
             }
             Ok(Message::Blobs(b)) => self.blobs(at_ns, from, &b),
+            Ok(Message::Chunk(c)) => {
+                if let Some(&i) = self.by_addr.get(&from) {
+                    self.videos[i].chunk(at_ns, &c, datagram.len());
+                    self.boards[i].picture = self.videos[i].picture().cloned();
+                }
+            }
             Ok(_) => {}
             Err(_) => self.health.malformed += 1,
         }
@@ -258,6 +274,7 @@ impl Pipeline {
                     calibrated: cam.is_some(),
                     ..BoardHealth::default()
                 });
+                self.videos.push(Video::default());
                 let i = self.boards.len() - 1;
                 self.recon.set_camera(i, cam);
                 i
@@ -297,6 +314,14 @@ impl Pipeline {
         if f.flags & FrameBlobs::OVERFLOW != 0 {
             b.overflow += 1;
         }
+        self.videos[i].blobs(Spots {
+            frame: f.frame,
+            width: f.width,
+            height: f.height,
+            blobs: f.blobs().collect(),
+            at_ns,
+        });
+        b.spots = self.videos[i].spots().cloned();
         let Some(sync) = f.sync else {
             b.unsynced += 1;
             return;
@@ -362,6 +387,16 @@ impl Pipeline {
 
     /// The frames that close by `now_ns`, reconstructed and tracked, into `out`.
     pub fn poll(&mut self, now_ns: u64, out: &mut Vec<TrackedFrame>) {
+        for (v, b) in self.videos.iter_mut().zip(&mut self.boards) {
+            v.tick(now_ns);
+            if v.picture().is_none() {
+                b.picture = None;
+            }
+            if v.spots().is_none() {
+                b.spots = None;
+            }
+            b.video = v.health();
+        }
         self.closed.clear();
         self.grouper.poll(now_ns, &mut self.closed);
         for set in self.closed.drain(..) {

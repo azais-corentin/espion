@@ -36,7 +36,7 @@ use std::{
     net::{Ipv6Addr, SocketAddr},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, mpsc},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -300,13 +300,14 @@ fn source(args: Args, calibrated: bool) -> Result<(Source, Mode)> {
             boards: sim.addrs().len(),
             recording,
             simulated: true,
+            discovered: false,
         };
         return Ok((Source::Sim { sim, record }, mode));
     }
     let mut boards = args.boards;
-    if boards.is_empty() {
-        boards = find::discover(Duration::from_millis(300))
-            .context("opening the ICMPv6 discovery sockets")?;
+    let discovered = boards.is_empty();
+    if discovered {
+        boards = find::discover().context("opening the ICMPv6 discovery sockets")?;
         if boards.is_empty() {
             bail!("no board answered on the link-local networks; give --boards");
         }
@@ -316,6 +317,7 @@ fn source(args: Args, calibrated: bool) -> Result<(Source, Mode)> {
         boards: boards.len(),
         recording,
         simulated: false,
+        discovered,
     };
     Ok((Source::Live { boards, record }, mode))
 }

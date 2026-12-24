@@ -4,10 +4,20 @@
 //! Per board, one request in flight at a time, repeated with the same number every 200 ms
 //! until answered (`docs/protocol.md`, "Transport"); a `Poll` every 250 ms keeps the board
 //! sending and refreshes its state. Each answer's state is checked against what tracking
-//! needs, and one change is made at a time until it holds: frames off (blobs only), the mode
-//! the rig's calibration has for the board (else 640 × 400 binned) at 120 Hz with the board's
-//! exposure and gain kept, detection on. A refused change stops the set-up of that board and
-//! is reported, as is a board speaking another protocol version.
+//! needs, and one change is made at a time until it holds: frames off (blobs only; or on, see
+//! below), the mode the rig's calibration has for the board (else 640 × 400 binned) at 120 Hz
+//! with the board's exposure and gain kept, detection on. A refused change stops the set-up of
+//! that board and is reported, as is a board speaking another protocol version.
+//!
+//! With [`Session::set_video`] the boards also send their pictures, as JPEG. They share this
+//! computer's link, and a board's automatic quality sees its own port only, so the session gives
+//! every board the same share of the link ([`share_kbps`]) as its bandwidth limit, which the
+//! board itself keeps: a board with a detailed or noisy picture lowers its quality instead of
+//! taking the others' bandwidth. The shares follow the number of boards answering.
+//!
+//! With [`Session::set_room_light`] too, the boards are exposed for the picture instead of the
+//! markers: a board's own automatic exposure stops at the LED pulse's length, which leaves a room
+//! black. [`Session::finish`] gives the boards their automatic exposure back.
 
 use std::{
     collections::VecDeque,
@@ -20,14 +30,17 @@ use std::{
 use espion_proto::{
     Error as ProtoError,
     cam::{
-        CamError, CameraSettings, DetectSettings, Format, MAX_DATAGRAM, Message, Op, Readout,
-        Reply, Request, State, StreamSettings,
+        AUTO_EXPOSURE_TARGET, CamError, CameraSettings, DetectSettings, Encoding, Exposure, Format,
+        MAX_DATAGRAM, Message, Op, Readout, Reply, Request, State, StreamSettings, auto_exposure,
     },
 };
 
 use crate::{
+    jpeg,
+    link::addr,
     pipeline::{Pipeline, TrackedFrame},
     record::{Direction, Record, Writer},
+    video,
 };
 
 /// The frame rate the boards run at, mHz (`T(k)`'s 120 Hz).
@@ -39,6 +52,36 @@ const POLL: Duration = Duration::from_millis(250);
 const REPEAT: Duration = Duration::from_millis(200);
 /// Longest wait in one [`Session::step`].
 const STEP_MAX: Duration = Duration::from_millis(10);
+/// A board that did not answer for this long is not sending: its share goes to the others.
+const GONE: Duration = Duration::from_secs(3);
+/// Longest wait for the boards to take their own exposure back at the end.
+const RESTORE: Duration = Duration::from_millis(500);
+/// Receive buffer of the socket: the boards' pictures arrive in bursts.
+const RECEIVE_BUFFER: usize = 4 << 20;
+
+/// The most pictures a second a board is asked for.
+const VIDEO_FPS: u16 = 60;
+/// The JPEG quality asked for: the board's automatic quality goes below it to fit its share.
+const VIDEO_QUALITY: u8 = 90;
+/// The link's speed where the system does not say, and a board's own port, kbit/s.
+const FAST_ETHERNET_KBPS: u32 = 100_000;
+/// The brightness ([`video::level`]) a picture of the room is exposed for. Halfway: a bright wall
+/// near white is noise around the detector's threshold, thousands of specks that cost the board its
+/// blobs and some of its frames.
+const ROOM_LEVEL: u8 = 130;
+/// Kept free per board for its blobs (at most about 1.5 Mbit/s at 120 Hz), its states, its log
+/// and an update, kbit/s.
+const RESERVE_KBPS: u32 = 2_000;
+
+/// The bandwidth each of `boards` boards may use for its pictures on a link of `link_kbps`
+/// they share, kbit/s on the wire: an equal part of 90 % of the link, less [`RESERVE_KBPS`];
+/// never more than its own 100 Mbit/s port gives alone.
+pub fn share_kbps(link_kbps: u32, boards: usize) -> u32 {
+    let boards = u32::try_from(boards.max(1)).unwrap_or(u32::MAX);
+    let part = (link_kbps / 10 * 9 / boards).min(FAST_ETHERNET_KBPS / 10 * 9);
+    // Never 0, which means no limit.
+    part.saturating_sub(RESERVE_KBPS).max(500)
+}
 
 struct Link {
     addr: SocketAddr,
@@ -46,6 +89,10 @@ struct Link {
     in_flight: Option<(Op, Instant)>,
     queue: VecDeque<Op>,
     last_poll: Option<Instant>,
+    /// When it last answered.
+    last_answer: Option<Instant>,
+    /// This session set its exposure for the room's light.
+    exposed: bool,
     status: LinkStatus,
 }
 
@@ -71,6 +118,10 @@ pub struct Session {
     start: Instant,
     buf: Vec<u8>,
     closed: Vec<TrackedFrame>,
+    video: bool,
+    room_light: bool,
+    /// A decoded picture, reused.
+    pixels: Vec<u8>,
 }
 
 impl Session {
@@ -87,6 +138,8 @@ impl Session {
             "[::]:0".parse().expect("an address")
         };
         let socket = UdpSocket::bind(bind)?;
+        // The kernel gives what `net.core.rmem_max` allows.
+        socket2::SockRef::from(&socket).set_recv_buffer_size(RECEIVE_BUFFER)?;
         let links = boards
             .iter()
             .map(|&addr| Link {
@@ -95,6 +148,8 @@ impl Session {
                 in_flight: None,
                 queue: VecDeque::from([Op::GetState]),
                 last_poll: None,
+                last_answer: None,
+                exposed: false,
                 status: LinkStatus::default(),
             })
             .collect();
@@ -106,6 +161,9 @@ impl Session {
             start: Instant::now(),
             buf: vec![0; 65_536],
             closed: Vec::new(),
+            video: false,
+            room_light: false,
+            pixels: Vec::new(),
         })
     }
 
@@ -115,6 +173,35 @@ impl Session {
 
     pub fn pipeline_mut(&mut self) -> &mut Pipeline {
         &mut self.pipeline
+    }
+
+    /// Whether the boards send their pictures too (off at first). Each board follows at its next
+    /// answer.
+    pub fn set_video(&mut self, on: bool) {
+        self.video = on;
+    }
+
+    /// Whether the boards are exposed for the room's light while they send pictures (off at
+    /// first): a longer exposure and more gain than the markers are found best with.
+    pub fn set_room_light(&mut self, on: bool) {
+        self.room_light = on;
+    }
+
+    /// The boards that answered lately and are reached through the same interface as the board
+    /// at `addr`, itself included.
+    fn sharing(&self, addr: SocketAddr) -> usize {
+        let scope = |a: SocketAddr| match a {
+            SocketAddr::V6(a) => a.scope_id(),
+            SocketAddr::V4(_) => 0,
+        };
+        self.links
+            .iter()
+            .filter(|l| {
+                l.addr == addr
+                    || scope(l.addr) == scope(addr)
+                        && l.last_answer.is_some_and(|t| t.elapsed() < GONE)
+            })
+            .count()
     }
 
     /// Host clock: ns since the session started.
@@ -177,7 +264,12 @@ impl Session {
 
     fn handle(&mut self, at: u64, from: SocketAddr, n: usize) -> io::Result<()> {
         let datagram = &self.buf[..n];
-        if let Some(w) = &mut self.record {
+        let msg = Message::decode(datagram);
+        // The pictures would make a recording a hundred times larger, and tracking has no use
+        // for them.
+        if let Some(w) = &mut self.record
+            && !matches!(msg, Ok(Message::Chunk(_)))
+        {
             w.write(&Record {
                 at_ns: at,
                 direction: Direction::In,
@@ -185,7 +277,6 @@ impl Session {
                 datagram: datagram.to_vec(),
             })?;
         }
-        let msg = Message::decode(datagram);
         if let Err(ProtoError::Version(v)) = msg
             && let Some(l) = self.links.iter_mut().find(|l| l.addr == from)
             && l.status.version != Some(v)
@@ -202,14 +293,27 @@ impl Session {
             && r.seq == self.links[i].seq
         {
             let l = &mut self.links[i];
-            l.in_flight = None;
+            let polled = matches!(l.in_flight.take(), Some((Op::Poll, _)));
             l.seq = l.seq.wrapping_add(1);
             l.status.answered = true;
+            l.last_answer = Some(Instant::now());
             match r.reply {
                 Reply::State(s) => {
-                    let next = set_up(&s, self.pipeline.rig().camera(espion_calib::Mac(s.mac)));
+                    let share = self.video.then(|| {
+                        let link = addr::link_mbps(from)
+                            .map_or(FAST_ETHERNET_KBPS, |m| m.saturating_mul(1000));
+                        share_kbps(link, self.sharing(from))
+                    });
+                    let mac = espion_calib::Mac(s.mac);
+                    let next = set_up(&s, self.pipeline.rig().camera(mac), share);
+                    self.links[i].status.ready = next.is_none();
+                    // The exposure once the mode holds. For the room's light on a poll's answer
+                    // only: the newest picture is then taken with the exposure `s` says.
+                    let next = match next {
+                        None if polled || !self.room_light => self.expose(i, &s),
+                        next => next,
+                    };
                     let l = &mut self.links[i];
-                    l.status.ready = next.is_none();
                     if let Some(op) = next
                         && l.status.refused.is_none()
                         && l.queue.is_empty()
@@ -226,6 +330,50 @@ impl Session {
         self.pipeline
             .receive(at, from, &self.buf[..n], &mut self.closed);
         Ok(())
+    }
+
+    /// The next change of the exposure of link `i`'s board, whose state is `s`.
+    fn expose(&mut self, i: usize, s: &State) -> Option<Op> {
+        let l = &mut self.links[i];
+        if !(self.video && self.room_light) {
+            let back = l.exposed && !s.camera.auto_exposure;
+            l.exposed = back;
+            return back.then_some(Op::SetCamera(CameraSettings {
+                auto_exposure: true,
+                ..s.camera
+            }));
+        }
+        let b = self.pipeline.board(espion_calib::Mac(s.mac))?;
+        let p = self.pipeline.boards()[b].picture.as_ref()?;
+        if p.generation != s.generation {
+            return None;
+        }
+        if let Err(e) = jpeg::decode(&p.jpeg, p.width, p.height, &mut self.pixels) {
+            tracing::warn!("{}: picture {}: {e}", l.addr, p.frame);
+            return None;
+        }
+        // The board's own rule, on the picture's brightness (its target standing for
+        // [`ROOM_LEVEL`]; only a saturated picture is 255) and with the mode's whole exposure.
+        let now = Exposure {
+            lines: s.camera.exposure_lines,
+            gain_sixteenths: s.camera.gain_sixteenths,
+        };
+        let level = match video::level(&self.pixels) {
+            u8::MAX => u8::MAX,
+            l => (u32::from(l) * u32::from(AUTO_EXPOSURE_TARGET) / u32::from(ROOM_LEVEL)).min(254)
+                as u8,
+        };
+        let to = auto_exposure(now, Some(level), s.mode.max_exposure_lines);
+        if to == now && !s.camera.auto_exposure {
+            return None;
+        }
+        l.exposed = true;
+        Some(Op::SetCamera(CameraSettings {
+            exposure_lines: to.lines,
+            gain_sixteenths: to.gain_sixteenths,
+            auto_exposure: false,
+            ..s.camera
+        }))
     }
 
     fn send_due(&mut self, i: usize, now: Instant) -> io::Result<()> {
@@ -266,8 +414,16 @@ impl Session {
         Ok(())
     }
 
-    /// Flushes the recording.
-    pub fn finish(self) -> io::Result<()> {
+    /// Gives the boards the exposure back that [`set_room_light`](Self::set_room_light) took, and
+    /// flushes the recording.
+    pub fn finish(mut self) -> io::Result<()> {
+        self.room_light = false;
+        let end = Instant::now() + RESTORE;
+        let mut out = Vec::new();
+        while self.links.iter().any(|l| l.exposed) && Instant::now() < end {
+            self.step(&mut out)?;
+            out.clear();
+        }
         if let Some(w) = self.record {
             w.finish()?;
         }
@@ -275,15 +431,26 @@ impl Session {
     }
 }
 
-/// The next change board state `s` needs for tracking, if any: frames off, then the mode
-/// (`camera`'s window if calibrated, else 640 × 400 binned; RAW8 at 120 Hz), then detection
-/// on.
-fn set_up(s: &State, camera: Option<&espion_calib::Camera>) -> Option<Op> {
-    if s.stream.enabled {
-        return Some(Op::SetStream(StreamSettings {
+/// The next change board state `s` needs for tracking, if any: frames off (or on, within
+/// `video` kbit/s, if given), then the mode (`camera`'s window if calibrated, else 640 × 400
+/// binned; RAW8 at 120 Hz), then detection on.
+fn set_up(s: &State, camera: Option<&espion_calib::Camera>, video: Option<u32>) -> Option<Op> {
+    let stream = match video {
+        Some(max_kbps) => StreamSettings {
+            enabled: true,
+            encoding: Encoding::Jpeg,
+            max_fps: VIDEO_FPS,
+            jpeg_quality: VIDEO_QUALITY,
+            auto_quality: true,
+            max_kbps,
+        },
+        None => StreamSettings {
             enabled: false,
             ..s.stream
-        }));
+        },
+    };
+    if s.stream != stream {
+        return Some(Op::SetStream(stream));
     }
     let (width, height) = camera.map_or((640, 400), |c| (c.intrinsics.width, c.intrinsics.height));
     // The OV9281's full window is 1280 × 800: a half-size window is binned.
@@ -316,4 +483,23 @@ fn set_up(s: &State, camera: Option<&espion_calib::Camera>) -> Option<Op> {
         }));
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn boards_share_the_link_equally_with_room_left() {
+        assert_eq!(share_kbps(100_000, 1), 88_000);
+        assert_eq!(share_kbps(100_000, 3), 28_000);
+        for n in 1..=40 {
+            let all = n as u32 * (share_kbps(100_000, n) + RESERVE_KBPS);
+            assert!(all <= 100_000, "{n} boards: {all} kbit/s");
+        }
+        // A fast link: each board's own port is the limit.
+        assert_eq!(share_kbps(1_000_000, 3), 88_000);
+        // Never 0, which would be no limit.
+        assert!(share_kbps(10_000, 100) > 0);
+    }
 }

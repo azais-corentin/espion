@@ -200,8 +200,7 @@ mod calibrate {
             })?;
         } else {
             if boards.is_empty() {
-                boards = find::discover(std::time::Duration::from_millis(300))
-                    .context("opening the ICMPv6 discovery sockets")?;
+                boards = find::discover().context("opening the ICMPv6 discovery sockets")?;
                 if boards.is_empty() {
                     bail!("no board answered on the link-local networks; give --boards");
                 }
@@ -294,8 +293,7 @@ fn run(
 ) -> Result<()> {
     let rig = Rig::load(rig).with_context(|| format!("reading {}", rig.display()))?;
     if boards.is_empty() {
-        boards = find::discover(std::time::Duration::from_millis(300))
-            .context("opening the ICMPv6 discovery sockets")?;
+        boards = find::discover().context("opening the ICMPv6 discovery sockets")?;
         if boards.is_empty() {
             bail!("no board answered on the link-local networks; give --boards");
         }

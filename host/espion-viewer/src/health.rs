@@ -11,7 +11,7 @@ use espion_proto::cam::PtpPort;
 use espion_server::{pipeline::BoardHealth, session::LinkStatus};
 
 use crate::{
-    fmt,
+    cameras2d, fmt,
     history::{History, Rates, WINDOW},
     ident::{self, CamStatus, Ident},
     theme::{self, AMBER, BODY, CAPTION, INK, LINE, TEXT, TEXT_DIM, TEXT_FAINT, Tone},
@@ -564,6 +564,19 @@ fn frames(ui: &mut Ui, name: &str, b: &BoardHealth, r: &Rates, span: f64) {
         None,
         "Frames taken with its LEDs off on purpose to learn ambient light: normal",
     );
+    if b.picture.is_some() {
+        kv(
+            ui,
+            "Video",
+            cameras2d::video_text(&b.video),
+            None,
+            &format!(
+                "Its live picture, over the last second; {} pictures since the start, {} lost",
+                fmt::count(b.video.whole),
+                fmt::count(b.video.cut)
+            ),
+        );
+    }
     if b.size_mismatch > 0 {
         kv(
             ui,

@@ -27,10 +27,8 @@ the product.
 - `src/echo.rs`: the detection settings sent and not yet shown by the board, so the board's
   answer to an older request does not undo a newer edit while a change the board makes itself
   (the threshold scaled by a mode change to the other format) reaches the editor.
-- `src/jpeg.rs`: JPEG frames: the header check (one baseline, 8-bit, greyscale file of the
-  frame's size, SOI to EOI) and decoding to RAW8 with `zune-jpeg`.
 - `src/decode.rs`: the decoding stage between the network thread and the window, on its own
-  thread: it decodes only what can be shown (below).
+  thread: it decodes only what can be shown (below), with `espion-server`'s `jpeg` module.
 - `src/fake.rs`: the fake camera: the board engine of `espion-sim` (`espion_sim::board`, see
   its [README](../espion-sim/README.md)), which speaks the whole protocol with JPEG and marker
   detection and is the reference behaviour of the firmware, seeing this crate's scenes (the

@@ -9,7 +9,7 @@ use std::{
 use espion_calib::Mac;
 use espion_server::pipeline::BoardHealth;
 
-use crate::worker::View;
+use crate::worker::{Mode, View};
 
 /// How far back the rates look.
 pub const WINDOW: Duration = Duration::from_secs(10);
@@ -111,7 +111,8 @@ pub struct History {
 
 impl History {
     /// Samples the view's counters if it is time; starts over when they went back (a replay
-    /// sought backwards). The window is in frame time, so a paused replay keeps its rates.
+    /// sought backwards). The window is in frame time, so a paused replay keeps its rates; live
+    /// boards whose frames are not grouped (no locked clock) are counted in real time.
     pub fn update(&mut self, view: &View, now: Instant) {
         let pipeline = PipelineRates::of(view);
         let t_ns = view.frame.as_ref().map(|f| f.t_ns);
@@ -120,12 +121,15 @@ impl History {
         }) {
             self.samples.clear();
         }
-        // Nothing to measure in frame time before the first frame.
-        if t_ns.is_none()
-            || self
-                .samples
-                .back()
-                .is_some_and(|s| now.duration_since(s.at) < EVERY || s.t_ns == t_ns)
+        // The first frame set: from real time to frame time.
+        if t_ns.is_some() && self.samples.back().is_some_and(|s| s.t_ns.is_none()) {
+            self.samples.clear();
+        }
+        // A replay has nothing to measure before its first frame.
+        if t_ns.is_none() && !matches!(view.mode, Mode::Live { .. })
+            || self.samples.back().is_some_and(|s| {
+                now.duration_since(s.at) < EVERY || t_ns.is_some() && s.t_ns == t_ns
+            })
         {
             return;
         }
@@ -137,10 +141,9 @@ impl History {
         });
         let window = WINDOW.as_nanos() as u64;
         while self.samples.len() > 2
-            && self.samples.get(1).is_some_and(|s| {
-                s.t_ns
-                    .zip(t_ns)
-                    .is_some_and(|(a, b)| b.saturating_sub(a) >= window)
+            && self.samples.get(1).is_some_and(|s| match s.t_ns.zip(t_ns) {
+                Some((a, b)) => b.saturating_sub(a) >= window,
+                None => now.duration_since(s.at) >= WINDOW,
             })
         {
             self.samples.pop_front();
@@ -155,6 +158,11 @@ impl History {
             view.frame.as_ref().map(|f| f.t_ns),
         ) {
             (Some(a), Some(b)) => b.saturating_sub(a) as f64 * 1e-9,
+            // Live, in real time.
+            (None, None) => self
+                .samples
+                .front()
+                .map_or(0.0, |a| a.at.elapsed().as_secs_f64()),
             _ => 0.0,
         }
     }

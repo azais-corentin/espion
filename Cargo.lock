@@ -1402,10 +1402,12 @@ dependencies = [
  "espion-calib",
  "espion-proto",
  "espion-sim",
+ "jpeg-encoder",
  "nalgebra",
  "socket2",
  "tracing",
  "tracing-subscriber",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -3274,7 +3276,6 @@ dependencies = [
  "serde_json",
  "socket2",
  "tokio",
- "zune-jpeg",
 ]
 
 [[package]]

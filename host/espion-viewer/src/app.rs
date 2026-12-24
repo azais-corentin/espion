@@ -34,6 +34,8 @@ const TOAST: Duration = Duration::from_secs(6);
 const BAR_H: f32 = 52.0;
 /// Smallest share of the middle's height for the 3D view and for the cameras, points.
 const MIN_REGION: f32 = 220.0;
+/// Share of the middle's height the 3D view takes unless moved.
+const SPLIT: f32 = 0.6;
 
 /// What the window keeps between paints.
 pub struct UiState {
@@ -52,6 +54,8 @@ pub struct UiState {
     pub confirm: Option<Confirm>,
     /// The activity log is open.
     pub activity_open: bool,
+    /// The cameras' pictures, as last decoded.
+    pub pictures: cameras2d::Pictures,
 }
 
 /// What the 3D view and the camera panels draw.
@@ -61,6 +65,10 @@ pub struct Layers {
     pub trails: bool,
     pub labels: bool,
     pub coverage: bool,
+    /// The live cameras' pictures behind their blobs.
+    pub video: bool,
+    /// The live cameras are exposed for the room's light, for their pictures.
+    pub room_light: bool,
     pub legend: bool,
     /// The legend is folded to its title (`None`: folded in a small view, open otherwise).
     pub legend_folded: Option<bool>,
@@ -106,7 +114,21 @@ impl App {
     ) -> Self {
         let view = worker::lock(&shared).clone();
         let rig_path = std::path::absolute(&rig_path).unwrap_or(rig_path);
-        Self {
+        // On for real cameras; the simulation's pictures cost this computer their drawing.
+        let video = matches!(
+            view.mode,
+            Mode::Live {
+                simulated: false,
+                ..
+            }
+        );
+        // Uncalibrated, the 3D view has nothing to show yet and the pictures have.
+        let split = if video && view.rig.cameras.is_empty() {
+            0.25
+        } else {
+            SPLIT
+        };
+        let app = Self {
             shared,
             view,
             orbit: None,
@@ -122,23 +144,37 @@ impl App {
                     trails: true,
                     labels: true,
                     coverage: true,
+                    video,
+                    room_light: video,
                     legend: true,
                     legend_folded: None,
                     panel: false,
                 },
                 left_open: true,
                 right_open: true,
-                split: 0.6,
+                split,
                 focus: None,
                 confirm: None,
                 activity_open: false,
+                pictures: cameras2d::Pictures::default(),
             },
             installed: false,
             toasts: Vec::new(),
             seen: 0,
             read: 0,
             right_w: 420.0,
-        }
+        };
+        app.send_video();
+        app
+    }
+
+    /// Tells the live session what the cameras send.
+    fn send_video(&self) {
+        let l = &self.state.layers;
+        self.send(Command::Video {
+            on: l.video,
+            room_light: l.room_light,
+        });
     }
 
     fn send(&self, c: Command) {
@@ -346,6 +382,7 @@ impl App {
                 boards,
                 recording,
                 simulated,
+                discovered,
             } => {
                 let answering = if self.view.links.is_empty() {
                     self.view.boards.len()
@@ -363,8 +400,11 @@ impl App {
                         .on_hover_text("Talking to the camera boards on the network");
                     let text = if answering == 0 {
                         format!("Asking {boards} addresses for cameras")
-                    } else if answering == *boards {
-                        format!("{boards} cameras answering")
+                    } else if *discovered || answering == *boards {
+                        format!(
+                            "{answering} camera{} answering",
+                            if answering == 1 { "" } else { "s" }
+                        )
                     } else {
                         format!("{answering} of {boards} answering")
                     };
@@ -845,7 +885,7 @@ impl App {
             self.state.split = ((h3d + r.drag_delta().y) / inner.height()).clamp(0.1, 0.9);
         }
         if r.double_clicked() {
-            self.state.split = 0.6;
+            self.state.split = SPLIT;
         }
         let hot = r.hovered() || r.dragged();
         ui.painter().rect_filled(
@@ -857,9 +897,14 @@ impl App {
             "Drag to share the height between the 3D view and the cameras; double-click to reset",
         );
 
+        let before = (self.state.layers.video, self.state.layers.room_light);
         ui.scope_builder(UiBuilder::new().max_rect(rcams), |ui| {
             cameras2d::show(ui, &self.view, ident, &mut self.state);
         });
+        let now = &self.state.layers;
+        if (now.video, now.room_light) != before {
+            self.send_video();
+        }
         self.toasts(ui, area, ident);
     }
 }

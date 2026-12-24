@@ -11,6 +11,8 @@
 //! - [`reconstruct`]: a frame set's blobs matched across cameras into 3D points.
 //! - [`triangulate`]: one marker from its blobs in two or more cameras.
 //! - [`track3d`]: the points tracked over frames into markers with stable IDs.
+//! - [`video`]: the boards' live pictures, each with its own frame's blobs.
+//! - [`jpeg`]: a picture's file checked and decoded.
 //! - [`session`]: the live session with the boards: requests, polls, recording.
 //! - [`replay`]: a recording through the pipeline.
 //! - [`calibrate`]: the wand session fed from the pipeline (progress, solve) and the online
@@ -21,6 +23,7 @@ pub mod ambient;
 pub mod calibrate;
 pub mod clock;
 pub mod group;
+pub mod jpeg;
 pub mod link;
 pub mod pipeline;
 pub mod reconstruct;
@@ -30,3 +33,4 @@ pub mod score;
 pub mod session;
 pub mod track3d;
 pub mod triangulate;
+pub mod video;

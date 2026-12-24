@@ -81,12 +81,12 @@ use espion_proto::cam::{
     Message, Op, Origin, PpsMode, PtpPort, PtpState, Readout, Reply, Request, STREAM_TIMEOUT_MS,
     State, StreamSettings, TestPattern, auto_exposure_cap, chunk_count,
 };
+use espion_server::jpeg;
 use espion_server::link::addr;
 use espion_sim::board::camera;
 use poc_viewer::{
     blobs::Markers,
     decode::Decoder,
-    jpeg,
     net::{BlobFrame, Client, Command, Frame, Stats},
     screen_target::{
         Target,
