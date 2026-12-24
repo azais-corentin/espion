@@ -1,5 +1,6 @@
 //! The EMAC's DMA rings and the `embassy-net-driver` driver, in place of esp-hal's (from
-//! `poc-p4-stream`, `src/net/eth.rs`, without its PTP stamps).
+//! `poc-p4-stream`, `src/net/eth.rs`). Frames that carry a PTP event message get their hardware
+//! timestamp (`net::stamp`).
 //!
 //! esp-hal 1.2.2 still brings the EMAC up (`Ethernet::new` in blocking mode: clocks, the RMII
 //! pads, the DMA soft reset and bus mode, the MAC configuration and address, the PHY over
@@ -30,6 +31,13 @@
 //!   checksums on TX ([`Eth::capabilities`]). RX checksums stay with the EMAC: frames its
 //!   checksum engine flags in RDES4 are dropped here, as esp-hal does.
 //!
+//! - **No frame is flushed** for want of a free descriptor (`DMAOPERATION_MODE` bit 24): it waits
+//!   in the RX FIFO, and what no longer fits is lost there. By default the DMA flushes it, and with
+//!   timestamps on that locked the receiver for good, within seconds of a burst the CPU could not
+//!   keep up with: the FIFO full, its reader stuck in "reading frame status (or timestamp)"
+//!   (`EMACDEBUG` 0x340), only a reset of the EMAC clearing it. With the bit set, 64 000 lost
+//!   frames in 20 s did not. `net::rx_guard` watches for it all the same.
+//!
 //! Every frame the driver drops, and every TX frame the DMA reports with an error, is counted
 //! ([`counters`]) for the `eth.counters` check and the status line.
 //!
@@ -53,6 +61,10 @@ use esp_hal::interrupt::{self, Priority};
 use esp_hal::peripherals::Interrupt;
 
 use super::ip101::Ip101;
+#[cfg(not(feature = "boost-test"))]
+use super::stamp::{self, Key};
+#[cfg(not(feature = "boost-test"))]
+use esp32p4_emac_ptp::Timestamp;
 
 /// TX descriptors, each with a [`BUF_LEN`]-byte buffer.
 pub const TX_DESCRIPTORS: usize = 16;
@@ -72,6 +84,11 @@ const RX_MIN: usize = 14;
 
 // TX descriptor word 0 (enhanced 32-byte descriptors, TRM ch. 55, p.3229-3231).
 const TDES0_OWN: u32 = 1 << 31;
+/// Transmit timestamp enable: the DMA writes the frame's PTP time into `TDES6/7`.
+const TDES0_TTSE: u32 = 1 << 25;
+/// Transmit timestamp status: `TDES6/7` hold the frame's PTP time (written back).
+#[cfg(not(feature = "boost-test"))]
+const TDES0_TTSS: u32 = 1 << 17;
 const TDES0_IC: u32 = 1 << 30;
 const TDES0_LS: u32 = 1 << 29;
 const TDES0_FS: u32 = 1 << 28;
@@ -90,6 +107,9 @@ const RDES0_FL_MASK: u32 = 0x3fff;
 const RDES0_ES: u32 = 1 << 15;
 /// Length error: the length/type field does not match the frame.
 const RDES0_LE: u32 = 1 << 12;
+/// Timestamp available in `RDES6/7` (32-byte descriptors).
+#[cfg(not(feature = "boost-test"))]
+const RDES0_TS: u32 = 1 << 7;
 /// Overflow error: the RX FIFO overflowed while this frame was written to the buffer.
 const RDES0_OE: u32 = 1 << 11;
 const RDES0_FS: u32 = 1 << 9;
@@ -285,10 +305,52 @@ pub(super) fn tx_room(n: usize) -> bool {
     (0..n).all(|k| Desc::tx((head + k) % TX_DESCRIPTORS).read(0) & TDES0_OWN == 0)
 }
 
+/// The PTP event frame each TX descriptor carries, until its stamp is harvested. Set after the
+/// descriptor is queued: until it is reused (which harvests it first) the descriptor keeps the
+/// frame's status and stamp.
+#[cfg(not(feature = "boost-test"))]
+static TX_PENDING: Mutex<Cell<[Option<Key>; TX_DESCRIPTORS]>> =
+    Mutex::new(Cell::new([None; TX_DESCRIPTORS]));
+/// Entries of [`TX_PENDING`] that are `Some`.
+#[cfg(not(feature = "boost-test"))]
+static TX_PENDING_COUNT: AtomicU32 = AtomicU32::new(0);
+
+/// Files the stamps of the PTP event frames the DMA finished with ([`stamp::tx_done`]). Runs
+/// in the EMAC handler on a completion interrupt (every event frame asks for one), when a
+/// descriptor is taken again, and from the PTP task; free when none is pending.
+#[cfg(not(feature = "boost-test"))]
+pub fn harvest_tx() {
+    if TX_PENDING_COUNT.load(Ordering::Relaxed) == 0 {
+        return;
+    }
+    critical_section::with(|cs| {
+        let cell = TX_PENDING.borrow(cs);
+        let mut pending = cell.get();
+        for (i, p) in pending.iter_mut().enumerate() {
+            let Some(key) = *p else { continue };
+            let d = Desc::tx(i);
+            let s = d.read(0);
+            if s & TDES0_OWN != 0 {
+                continue;
+            }
+            let at = (s & TDES0_TTSS != 0).then(|| {
+                Timestamp::from_descriptor(crate::pps::CONFIG.rollover, d.read(6), d.read(7))
+            });
+            *p = None;
+            TX_PENDING_COUNT.fetch_sub(1, Ordering::Relaxed);
+            stamp::tx_done(key, at);
+        }
+        cell.set(pending);
+    });
+}
+
 /// Takes the descriptor at the head for one frame: returns its index and whether the frame
 /// asks for the completion interrupt. The caller checked [`tx_room`] in the same poll, and
 /// hands the frame over before its next await.
 pub(super) fn tx_take() -> (usize, bool) {
+    // A stamp still pending on the descriptor about to be reused is filed first.
+    #[cfg(not(feature = "boost-test"))]
+    harvest_tx();
     critical_section::with(|cs| {
         let mut s = TX.borrow(cs).get();
         let i = s.head;
@@ -313,15 +375,17 @@ pub(super) fn tx_take() -> (usize, bool) {
 }
 
 /// Hands a one-descriptor frame of `len` bytes at DMA address `buf` to the DMA through
-/// descriptor `i`, and wakes the TX DMA. The buffer is already written back.
-pub(super) fn tx_queue(i: usize, buf: usize, len: usize, ic: bool) {
+/// descriptor `i`, and wakes the TX DMA. The buffer is already written back. `stamp`: the DMA
+/// writes the frame's PTP time into `TDES6/7` (TTSE).
+pub(super) fn tx_queue(i: usize, buf: usize, len: usize, ic: bool, stamp: bool) {
     let d = Desc::tx(i);
     d.write(2, buf as u32);
     d.write(1, len as u32);
     // The address and length reach memory before the DMA can see the descriptor as its own.
     fence(Ordering::SeqCst);
     let ic = if ic { TDES0_IC } else { 0 };
-    d.write(0, TDES0_OWN | TDES0_TCH | TDES0_FS | TDES0_LS | ic);
+    let ttse = if stamp { TDES0_TTSE } else { 0 };
+    d.write(0, TDES0_OWN | TDES0_TCH | TDES0_FS | TDES0_LS | ic | ttse);
     fence(Ordering::SeqCst);
     // SAFETY: a write to the TX poll-demand register (any value); the PAC has no writer for it.
     unsafe { core::ptr::write_volatile(dma().dmatxpolldemand().as_ptr(), 0) };
@@ -372,6 +436,47 @@ pub fn dma_missed() -> Missed {
     })
 }
 
+/// The receiver's state, for the log: the RX DMA's process state, then `EMACDEBUG`.
+pub struct RxState {
+    pub dma: u8,
+    pub debug: u32,
+}
+
+/// The receiver's state now.
+pub fn rx_state() -> RxState {
+    RxState {
+        dma: dma().dmastatus().read().recv_proc_state().bits(),
+        debug: mac().emacdebug().read().bits(),
+    }
+}
+
+/// Stops the receiver and the RX DMA, and starts them again where the ring stands: the DMA keeps
+/// its place in it. A frame on its way is lost. Returns the state in between.
+pub fn rx_restart() -> RxState {
+    mac().emacconfig().modify(|_, w| w.rx().clear_bit());
+    dma()
+        .dmaoperation_mode()
+        .modify(|_, w| w.start_stop_rx().clear_bit());
+    for _ in 0..100_000 {
+        if dma().dmastatus().read().recv_proc_state().bits() == 0 {
+            break;
+        }
+    }
+    let between = rx_state();
+    dma()
+        .dmaoperation_mode()
+        .modify(|_, w| w.start_stop_rx().set_bit());
+    mac().emacconfig().modify(|_, w| w.rx().set_bit());
+    demand_rx_poll();
+    between
+}
+
+fn mac() -> &'static esp32p4::emac_mac::RegisterBlock {
+    // SAFETY: the EMAC's MAC register block; esp-hal's `Ethernet` writes its configuration in the
+    // same executor, never in the middle of one of these calls.
+    unsafe { &*esp32p4::EMAC_MAC::ptr() }
+}
+
 /// The EMAC handler: clears the DMA status and wakes the runner on a received frame or a
 /// completion interrupt. In RAM: it runs up to once per received frame.
 #[esp_hal::ram]
@@ -385,6 +490,7 @@ fn eth_isr() {
     }
     #[cfg(not(feature = "boost-test"))]
     if status & STATUS_TI != 0 {
+        harvest_tx();
         super::chunk::ROOM.wake();
     }
 }
@@ -429,6 +535,8 @@ impl Eth {
         }
         dma.dmaoperation_mode().modify(|_, w| {
             w.tx_str_fwd().clear_bit();
+            // See the module docs, "No frame is flushed".
+            w.dis_flush_recv_frames().set_bit();
             // SAFETY: TTC 0 = start sending after 64 bytes in the TX FIFO.
             unsafe { w.tx_thresh_ctrl().bits(0) };
             w.flush_tx_fifo().set_bit()
@@ -628,7 +736,16 @@ impl RxToken for Rx<'_> {
         // `rx_recycle`; no other reference to it exists.
         let buf = unsafe { core::slice::from_raw_parts_mut(addr as *mut u8, self.len) };
         #[cfg(not(feature = "boost-test"))]
-        super::chunk::learn(buf);
+        {
+            super::chunk::learn(buf);
+            if let Some(key) = stamp::event_key(buf) {
+                let d = Desc::rx(*self.rx);
+                let at = (d.read(0) & RDES0_TS != 0).then(|| {
+                    Timestamp::from_descriptor(crate::pps::CONFIG.rollover, d.read(6), d.read(7))
+                });
+                stamp::rx_event(key, at);
+            }
+        }
         let r = f(buf);
         // Drop the lines the stack read (or wrote), so none is cached while the DMA owns the
         // buffer again.
@@ -655,7 +772,23 @@ impl TxToken for Tx {
         let buf = unsafe { core::slice::from_raw_parts_mut(addr as *mut u8, len) };
         let r = f(buf);
         esp32p4_cache::write_back(addr, len);
-        tx_queue(i, addr, len, ic);
+        #[cfg(feature = "boost-test")]
+        tx_queue(i, addr, len, ic, false);
+        #[cfg(not(feature = "boost-test"))]
+        {
+            let key = stamp::event_key(buf);
+            tx_queue(i, addr, len, ic || key.is_some(), key.is_some());
+            if key.is_some() {
+                critical_section::with(|cs| {
+                    let cell = TX_PENDING.borrow(cs);
+                    let mut pending = cell.get();
+                    pending[i] = key;
+                    cell.set(pending);
+                });
+                TX_PENDING_COUNT.fetch_add(1, Ordering::Relaxed);
+                stamp::tx_event();
+            }
+        }
         r
     }
 }

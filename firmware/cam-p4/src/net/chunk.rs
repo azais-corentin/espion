@@ -157,7 +157,7 @@ pub async fn send(
     crate::prefetch::reading(body, || pie.copy(dst, body));
     write_headers(pie, &mut buf[..HEADERS + payload], &ends);
     esp32p4_cache::write_back(addr, HEADERS + payload);
-    eth::tx_queue(i, addr, HEADERS + payload, ic);
+    eth::tx_queue(i, addr, HEADERS + payload, ic, false);
     Ok(())
 }
 

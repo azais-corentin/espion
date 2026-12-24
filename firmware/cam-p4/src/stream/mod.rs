@@ -23,8 +23,11 @@
 //! image) the camera stops and core 1 goes idle, until the restart. `esp-storage` parks core 1
 //! during each write; parked in the middle of its work it could hold the cache lock.
 //!
-//! Not there yet: PTP (`State::ptp` and `FrameBlobs::sync` are `None`, the sensor free-runs) and
-//! gravity (`State::imu`: the board's axes against the camera's are not fixed yet,
+//! **Frames in step** (`sync`): a window the sensor can be triggered in at 120 Hz, asked for at
+//! exactly that rate, is triggered on the rig's schedule ([`check`]), and its `FrameBlobs` say
+//! which frame of it they are. Any other runs free, without `sync`.
+//!
+//! Not there yet: gravity (`State::imu`: the board's axes against the camera's are not fixed yet,
 //! `docs/hardware/imu.md`).
 
 mod camera;
@@ -61,7 +64,8 @@ use crate::board::CameraOff;
 use crate::{chip, watchdog};
 use camera::{BUFFER_LEN, Controls};
 
-/// The camera settings at boot: the simulated boards' (`espion_sim::board::default_camera`).
+/// The camera settings at boot: the simulated boards' (`espion_sim::board::default_camera`), but an
+/// exposure that the window also allows when it is triggered.
 const DEFAULT_CAMERA: CameraSettings = CameraSettings {
     format: Format::Raw8,
     width: 1280,
@@ -70,7 +74,7 @@ const DEFAULT_CAMERA: CameraSettings = CameraSettings {
     origin: None,
     rate_mhz: 120_000,
     tolerance_mhz: 500,
-    exposure_lines: 200,
+    exposure_lines: 50,
     gain_sixteenths: 32,
     test_pattern: TestPattern::Off,
     auto_exposure: true,
@@ -692,7 +696,7 @@ impl Control {
             uptime_us: Instant::now().as_micros(),
             timing,
             detect,
-            ptp: None,
+            ptp: crate::sync::state(),
             mac: chip::mac(),
             imu: None,
         }

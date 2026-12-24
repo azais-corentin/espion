@@ -26,7 +26,7 @@ signal below is a 3.3 V signal (P4 DS Table 2-1 pp.14–16; Waveshare module sch
 | GPIO2 | 4 | `PWR_SRC` | TPS2121 ST: high = PoE (IN1), low = USB (IN2) | in | R29 ↑; internal pull-up **off** | MTCK pad, internal pull-up on after reset (P4 DS Table 2-1 note 5). Input only, never driven: the node is the TPS2121's open-drain ST and also feeds the R75 switchover hysteresis. Select the GPIO function (IO MUX function 0 is JTAG) |
 | GPIO3 | 5 | `IMU_SDA` | I²C controller A, SDA (accelerometer) | I/O, open drain | R74 ↑; internal off | MTDI pad: select the GPIO/matrix function. ≤ 400 kHz |
 | GPIO4 | 6 | `IMU_SCL` | I²C controller A, SCL | out, open drain | R73 ↑; internal off | MTMS pad: select the GPIO/matrix function |
-| GPIO7 | 9 | `XVS` | RMT TX: camera frame trigger | out | R40/R44 divider to GND: the camera sees V(GPIO7) × R44/(R40 + R44) | Load R40 + R44. RMT through the GPIO matrix |
+| GPIO7 | 9 | `XVS` | Camera frame trigger: set by a timer alarm through ETM | out | R40/R44 divider to GND: the camera sees V(GPIO7) × R44/(R40 + R44) | Load R40 + R44 |
 | GPIO8 | 10 | `SCCB_SDA` | I²C controller B, SDA (camera SCCB) | I/O, open drain | R41 ↑; internal off | ≤ 400 kHz. Held low while the camera is off (FW-17) |
 | GPIO9 | 11 | `SCCB_SCL` | I²C controller B, SCL | out, open drain | R42 ↑; internal off | Held low while the camera is off (FW-17) |
 | GPIO10 | 12 | `CAM_EN` | Camera module PWDN (FFC pin 11) | out | R43 ↓ | Low = module on, high = off (FW-17). R43 keeps the module on through reset |
@@ -313,9 +313,11 @@ there can latch fibre mode, so GPIO28 keeps its internal pulls off (FW-11). Deta
 
 ### Camera
 
-- **FW-15** `XVS` = GPIO7 on an RMT TX channel (frame-trigger edge schedule). The camera sees
+- **FW-15** `XVS` = GPIO7, a GPIO output that the capture timer's alarm sets through ETM, so the edge
+  is on the counter that captures the PPS (user decision 2026-12-24, instead of an RMT edge
+  schedule; [timing.md](../timing.md#3-frame-trigger-p4--ov9281-xvs)). Only the boot check's loop comes from the RMT. The camera sees
   V(GPIO7) × R44/(R40 + R44) through the divider; the camera module's I/O level is not known yet
-  ([camera.md](camera.md#xvs-level-options)). Keep `XVS` low, RMT idle level low, whenever
+  ([camera.md](camera.md#xvs-level-options)). Keep `XVS` low whenever
   `CAM_EN` is in its off state (the module's 3.3 V input is `+3V3` itself, up whenever the firmware runs): the OV9281 allows its I/O at most
   1 V above its I/O supply (OV9281 datasheet v1.1 Table 8-1), and nothing on the board gates
   `XVS` by `CAM_EN`. Start triggers only after an SCCB ACK.

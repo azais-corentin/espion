@@ -3,8 +3,8 @@
 The ESP32-P4 firmware of espion-cam. It boots into **bring-up mode**, the safe default mode
 the product keeps: every pin in its safe state, an automatic self-test of the board, every
 result logged over Ethernet and USB Serial/JTAG and shown on D1, then a status line every 5 s. Then it
-serves the [camera stream](#camera-stream): blobs and live pictures. Tracking mode (triggered
-frames, LEDs, PTP) will start from here later.
+serves the [camera stream](#camera-stream): blobs and live pictures, every board's frames taken at
+the same instant ([Synchronisation](#synchronisation)). The LEDs will start from here later.
 
 Bring-up mode never raises `LED_EN` or `BST_EN`: the LEDs and the boost stay off. It lets go of
 `BST_EN` once, for about 4 ms, to check that nothing else raises it (`led.bst_en_float`). There is no
@@ -107,9 +107,26 @@ cargo run -p espion-viewer --release      # from the repository root: every boar
 - An update, or going back to the previous image, stops the camera and core 1 until the restart. If an
   update is ever refused while a viewer is open: close it, `espion-bringup reboot`, update.
 - The LEDs and the boost stay off, so blobs come from ambient infrared and lamps only.
-- Not there yet: PTP (`FrameBlobs::sync` is `None`, so the host can't match the boards' frames), the
-  XVS trigger (the sensor free-runs) and gravity (`State::imu`).
+- Not there yet: gravity (`State::imu`).
 - Not in the `boost-test` and `led-test` builds, where the LED test owns the camera.
+
+## Synchronisation
+
+How it works and what it reaches: [docs/timing.md](../../docs/timing.md). Not in the `boost-test` and
+`led-test` builds.
+
+- `src/sync/port.rs`: PTP between the boards. They elect the one with the lowest MAC; a board that
+  starts takes the others' time before it may be elected. No host is needed.
+- `src/sync/filter.rs`: the controller that steers the PTP clock.
+- `src/sync/servo.rs`: the PTP clock's PPS, captured by TG1 timer 0, ties that timer to the PTP time.
+- `src/sync/trigger.rs`: that timer's alarm raises XVS through ETM at the start of every 1/120 s of
+  PTP time. A 120 Hz mode is triggered; in any other the sensor runs free, and its frames carry no `sync`.
+- A board is locked 5 s after its start when others run, within 20 s when all start at once.
+
+The status line shows it: `ptp=` (state; `/joining` until the board may be elected, `/unsettled` until it has
+the common time), `gm=` (the leading board), `offset=` and `delay=` to it, `freq=`, `steps=`, `dropped=`
+(samples that can't be right, not used), `servo=`, `edge_err=` (the PPS against its forecast), `xvs=`
+(frames triggered), `left_out=` (frames missed because software was late), `latency=` (XVS to the exposure).
 
 ## Ethernet checks
 
@@ -133,7 +150,8 @@ The board's link-local address comes from its MAC (`chip.mac` in the log).
   `chip.crash` (the previous run ended in a crash).
 - `SUMMARY`: every check's verdict and the totals, `BOARD OK` or `BOARD FAILED`.
 - `STATUS t=… pwr=USB|PoE ledk=…mV g=(x,y,z)mg link=… mdix=… pol=… rx= tx= err= echo= drop=
-  rate= pps= last=…ppb failed=…`: every 5 s.
+  rate= ptp=… servo=… failed=…`: every 5 s ([Synchronisation](#synchronisation) has the fields from `ptp=` on;
+  the `boost-test` build has `pps= last=…ppb` there).
 
 `covers` names the first-board checks of `docs/hardware/` the check answers, in whole or in
 part: `board N` is the list in `docs/hardware/README.md`; `MCU`, `eth`, `IMU`, `camera`, `LED`
@@ -171,7 +189,7 @@ come after, and the summary is then printed again.
 | `eth.link` | eth 1, board 21 | Link up, speed and duplex, BMSR/ANAR/ANLPAR |
 | `eth.counters` | eth 2, board 21 | RX descriptor errors, missed frames, TX errors: after link-up and after each echo burst |
 | `eth.mdix` | eth 1, board 21 | MDI or MDI-X and the polarity bit, page 16 register 18 (INFO) |
-| `pps.capture` | MCU 8 | The EMAC's PPS out on GPIO32, back in on GPIO33, captured by TG1 through ETM: six captures at 64 Hz, evenly spaced within ±10 ppm; then one pulse a second for the status line |
+| `pps.capture` | MCU 8 | The EMAC's PPS out on GPIO32, back in on GPIO33, captured by TG1 through ETM: six captures at 64 Hz, evenly spaced within ±10 ppm; then the capture goes to [Synchronisation](#synchronisation) |
 | `cam.probe` | board 15, camera 2 | `CAM_EN` on (low), SCCB recovery, OV9281 chip ID at either address; SKIP without a module |
 | `cam.capture` | board 14, camera 5 | 640×400 RAW8 binned, triggered by XVS from an RMT loop at 120 Hz, 0.1 s: frames against XVS edges, CSI host, bridge and DMA error counters |
 | `cam.capture_full` | board 14, camera 5 | 1280×800 RAW8 free-running at 120 fps, 0.1 s, CSI at 2 × 800 Mbit/s: the same counters |
@@ -290,7 +308,14 @@ look into it from close by.
   (`ramp`), a 30 s soak at 60 Mbit/s with 0 lost and 0 corrupt; at 70 Mbit/s the board can't
   keep up: each datagram is copied four times and checksummed in software. Each `STATUS`
   line stalled the executor for a few ms (esp-println over USB Serial/JTAG), hence 64 RX
-  descriptors then; 32 now that the log no longer does (below).
+  descriptors then; 32 now that the log no longer does (below). Since PTP runs (2026-12-24), a call
+  into statime takes up to 1.7 ms: 40 Mbit/s is clean on three boards, beside a running camera too; at
+  60 Mbit/s beside it, 19 to 40 % is lost.
+- **Receiver locked up** (2026-12-24): with timestamps on, 60 Mbit/s of echo beside the camera stream left two of
+  three boards receiving nothing more, while they went on sending. The RX DMA flushes a frame it has no
+  descriptor for, and that hung the FIFO's reader (`EMACDEBUG` 0x340); restarting the receiver did not
+  clear it. With the flush off (`DMAOPERATION_MODE` bit 24): 77 000 frames lost under the same load, no
+  lock-up. `net::rx_guard` restarts the board if it ever happens again.
 - **Re-link:** after RESET the host's pings came back after 7.9 s, after a USB power cycle
   (about 5 s off) after 14.5 s. A 25 s soak at 40 Mbit/s with BOOT held: 0 lost, 0 corrupt.
 - **PPS loop-back:** 0 ppb between TG1 and the PTP clock, both clocked from PLL_F80M.

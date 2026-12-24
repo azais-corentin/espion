@@ -433,7 +433,7 @@ detected frame.
 | detect_us | `u32` | Time the detector took for the frame, µs |
 | timing | `DetectTiming` | Where the frame's detection spent its time on the board (below) |
 | flags | `u8` | Bit 0 (`OVERFLOW`): blobs were lost (the detector's capacity or `FRAME_BLOBS_MAX`). Bit 1 (`AUTO_THRESHOLD`): the threshold was chosen automatically. Bit 2 (`DARK`): the LEDs were off for this frame (one dark frame every N, [timing.md](timing.md) section 4): its blobs are ambient light, not markers |
-| sync | `Option<FrameSync>` | The frame on the rig's timeline (below); `None` when the board triggers no frame schedule (no PTP, or the sensor free-running; `poc-p4-stream` until it schedules XVS) |
+| sync | `Option<FrameSync>` | The frame on the rig's timeline (below); `None` when the board triggers no frame schedule (no PTP, or a mode the sensor runs free in: `cam-p4` triggers the 120 Hz ones, `poc-p4-stream` none) |
 | blobs | `[u8]` | The blobs, 21 bytes each (`BLOB_BYTES`), in the detector's order (postcard: length, then the bytes) |
 
 `FrameSync`:

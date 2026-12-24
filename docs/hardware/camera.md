@@ -7,7 +7,7 @@ the P4.
 
 | Signal | U6 pin | GPIO | Use |
 |---|---|---|---|
-| XVS | U6.9 | GPIO7 | Frame trigger, RMT output |
+| XVS | U6.9 | GPIO7 | Frame trigger, set by a timer alarm through ETM |
 | SCCB_SDA | U6.10 | GPIO8 | SCCB data |
 | SCCB_SCL | U6.11 | GPIO9 | SCCB clock |
 | CAM_EN | U6.12 | GPIO10 | Module pin 11 (PWDN) |
@@ -274,7 +274,7 @@ and D1 no longer have, and its length is matched to theirs with the via heights 
 
 ## XVS level options
 
-XVS is the frame trigger. The P4 drives it from GPIO7 (RMT) at 3.3 V. It passes the divider R40 (series)
+XVS is the frame trigger. The P4 drives it from GPIO7 at 3.3 V. It passes the divider R40 (series)
 and R44 (to GND) to XVS_CAM, then J3 pin 1, a short pigtail and the module's back pad "XVS" (the
 sensor's FSIN, high impedance by default, OV9281 Table 1-2). TP8 ("XVS") is on XVS_CAM.
 
@@ -322,7 +322,7 @@ Options, by module I/O level (R40 and R44 are the only parts that change):
 
 CAM_EN high turns the module off ([CAM_EN and R43](#cam_en-and-r43)), and the fitted divider's high
 level on an unpowered I/O ring exceeds the abs max ("DOVDD + 1 V" is then 1 V). So the firmware keeps
-XVS (GPIO7) low, RMT idle level low, whenever CAM_EN is high (the module's 3.3 V input is +3V3 itself,
+XVS (GPIO7) low whenever CAM_EN is high (the module's 3.3 V input is +3V3 itself,
 up whenever the firmware runs), and starts triggers only after an SCCB ACK
 ([firmware-rules](firmware-rules.md#rules)).
 

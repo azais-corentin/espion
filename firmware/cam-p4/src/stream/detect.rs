@@ -38,7 +38,7 @@ use espion_core1::{
 };
 use espion_proto::cam::{
     self, AUTO_EXPOSURE_PERIOD_MS, BLOB_BYTES, DetectTiming, FRAME_BLOBS_MAX, Format, FrameBlobs,
-    MAX_DATAGRAM,
+    FrameSync, MAX_DATAGRAM,
 };
 use espion_vision::{
     Blob, DefaultDetector, auto,
@@ -165,6 +165,8 @@ pub(super) struct Meta {
     pub number: u32,
     pub generation: u32,
     pub timestamp_us: u64,
+    /// Its place on the rig's timeline, if a trigger started it.
+    pub sync: Option<FrameSync>,
     /// Frames lost since the frame before (not published by core 1).
     pub lost: u32,
     pub width: u16,
@@ -492,8 +494,7 @@ impl Work {
             detect_us,
             timing: timing(r, m, self.mhz),
             flags,
-            // The sensor free-runs: no XVS on the PTP timeline yet (`docs/timing.md`, section 3).
-            sync: None,
+            sync: m.sync,
             blobs: &self.pack[..bytes],
         };
         let queued = self.out.push_with(|o| {

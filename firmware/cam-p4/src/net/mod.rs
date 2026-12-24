@@ -24,6 +24,8 @@ mod echo;
 mod eth;
 mod ip101;
 pub mod mgmt;
+#[cfg(not(feature = "boost-test"))]
+pub mod stamp;
 
 use core::fmt;
 use core::mem::MaybeUninit;
@@ -50,8 +52,8 @@ use ip101::{LINK_POLL, Report, report as phy_report};
 /// Prefix length of the link-local address.
 const PREFIX_LEN: u8 = 64;
 /// Socket slots of the stack: the echo service's, the management service's, and the camera
-/// stream's or the boost test's commands.
-const SOCKETS: usize = 3;
+/// stream's or the boost test's commands; PTP's two.
+const SOCKETS: usize = 5;
 /// How long after the EMAC's start the link may take (`eth.link`).
 const LINK_TIMEOUT: Duration = Duration::from_secs(10);
 /// GPIO50 reads taken before the EMAC starts: a running 50 MHz REF_CLK reads both levels.
@@ -154,6 +156,7 @@ pub async fn start(
     EMAC_RUNNING.store(true, Ordering::Relaxed);
     spawner.spawn(net_task(runner).unwrap());
     spawner.spawn(link_task().unwrap());
+    spawner.spawn(rx_guard().unwrap());
     match echo_psram {
         Some(m) => echo::start(spawner, stack, m),
         None => log::error!("eth.echo: no PSRAM for its buffers, no echo service"),
@@ -271,6 +274,63 @@ async fn link_task() -> ! {
             report::summary();
         }
     }
+}
+
+/// How often [`rx_guard`] looks.
+const GUARD_EVERY: Duration = Duration::from_millis(100);
+/// Looks in a row that make a locked receiver.
+const GUARD_LOOKS: u32 = 2;
+/// Receiver restarts in a row without a frame after which the board restarts.
+const GUARD_TRIES: u32 = 3;
+
+/// Brings a board whose receiver locked up back ([`eth`], "No frame is flushed"): it would answer
+/// nobody, not even an update, while it goes on sending. It shows as frames lost to the RX FIFO and
+/// none received. Restarting the receiver did not clear the one lock-up known; the board's
+/// restart did.
+#[embassy_executor::task]
+async fn rx_guard() -> ! {
+    let mut seen = Errors::now();
+    let (mut looks, mut tries) = (0, 0);
+    loop {
+        Timer::after(GUARD_EVERY).await;
+        let now = Errors::now();
+        let received = now.c.rx_frames != seen.c.rx_frames;
+        let lost = now.m.fifo_overflow != seen.m.fifo_overflow;
+        seen = now;
+        if received {
+            (looks, tries) = (0, 0);
+        } else if lost {
+            looks += 1;
+        }
+        if looks < GUARD_LOOKS {
+            continue;
+        }
+        looks = 0;
+        tries += 1;
+        rx_locked(tries);
+        if tries >= GUARD_TRIES {
+            // For the log to leave.
+            Timer::after(GUARD_EVERY).await;
+            esp_hal::system::software_reset();
+        }
+    }
+}
+
+/// Restarts the receiver, for the `tries`-th time in a row.
+#[inline(never)]
+fn rx_locked(tries: u32) {
+    let was = eth::rx_state();
+    let between = eth::rx_restart();
+    event!(
+        "eth.rx",
+        "receiver locked up (DMA state {}, debug {:08x}), restarted (state {}, debug {:08x}), try {} of {}",
+        was.dma,
+        was.debug,
+        between.dma,
+        between.debug,
+        tries,
+        GUARD_TRIES
+    );
 }
 
 /// `eth.link`, `after` the EMAC's start.

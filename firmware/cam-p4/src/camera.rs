@@ -128,6 +128,10 @@ const STROBE_TICK_NS: u64 = 25;
 /// after it ended.
 const SAME_PULSE_US: u64 = 1000;
 
+/// The ETM channel of STROBE's rising edge.
+pub const ETM_STROBE_RISE: u8 = 1;
+const ETM_STROBE_FALL: u8 = 2;
+
 /// Times STROBE's pulses in hardware (FW-16): through ETM, the rising edge reloads TG1 timer 1
 /// with 0 and the falling edge captures it, so its latch holds the last pulse's width, however
 /// late the interrupt. GPIO ETM event channels 1 and 2, ETM channels 1 and 2.
@@ -149,12 +153,25 @@ pub unsafe fn time_strobe(etm: Etm) {
             GpioEvent::new(2, STROBE_GPIO, Edge::Falling),
         )
     };
-    etm.channel(1)
+    etm.channel(ETM_STROBE_RISE)
         .connect(rise.event(), timer.task(TimerTask::Reload));
-    etm.channel(2).connect(fall.event(), timer.capture_task());
-    etm.channel(1).enable();
-    etm.channel(2).enable();
+    etm.channel(ETM_STROBE_FALL)
+        .connect(fall.event(), timer.capture_task());
+    etm.channel(ETM_STROBE_RISE).enable();
+    etm.channel(ETM_STROBE_FALL).enable();
     critical_section::with(|cs| STROBE_TIMER.borrow_ref_mut(cs).replace(timer));
+}
+
+/// Gives up the timing of STROBE's width, after the boot checks: the timer, and the event of
+/// STROBE's rising edge, whose ETM channel ([`ETM_STROBE_RISE`]) is off for its new use. STROBE's
+/// pad stays an input.
+#[cfg(not(feature = "boost-test"))]
+pub fn take_strobe_timer(etm: Etm) -> Option<(CaptureTimer, esp32p4_etm::ids::EventId)> {
+    let timer = critical_section::with(|cs| STROBE_TIMER.borrow_ref_mut(cs).take())?;
+    etm.channel(ETM_STROBE_RISE).disable();
+    etm.channel(ETM_STROBE_FALL).disable();
+    // GPIO ETM event channel 1, as `time_strobe` bound it.
+    Some((timer, esp32p4_etm::ids::gpio_event(1, Edge::Rising)))
 }
 
 /// Called by the GPIO interrupt handler ([`crate::power`] owns it) on every GPIO interrupt:

@@ -1,6 +1,7 @@
 //! The sensor and the strip receiver of the camera stream (from `poc-p4-stream`, `src/camera.rs`).
 //!
-//! The sensor free-runs (`XVS` stays low). Each frame arrives as strips in a ring in internal RAM
+//! A triggered mode takes one frame per `XVS` edge (`sync::trigger`, started and stopped here with the
+//! sensor); else the sensor runs free and `XVS` stays low. Each frame arrives as strips in a ring in internal RAM
 //! ([`RING_BYTES`]); core 1 (`espion-core1`'s stream job) detects on each strip and copies it into
 //! a frame buffer in PSRAM. Each mode cuts the ring into the strips [`strip_plan`] chooses; a mode
 //! without a plan is refused. The receiver and core 1's reader are made afresh at each start.
@@ -16,6 +17,7 @@ use ov9281::{DeviceError, Exposure, Gain, Mode, TestPattern, limits};
 use static_cell::ConstStaticCell;
 
 use crate::camera::Cam;
+use crate::sync::trigger;
 
 /// Bytes per frame buffer: the largest frame, 1280x800 RAW10 (a multiple of the 128-byte
 /// cache line).
@@ -209,6 +211,9 @@ impl<'d> Camera<'d> {
             return Err(StartError::Sensor(e));
         }
         self.running = Some(*mode);
+        if mode.trigger().is_some() {
+            trigger::run(true).await;
+        }
         if self.first_frame(mode).await {
             Ok(self.run)
         } else {
@@ -311,6 +316,9 @@ impl<'d> Camera<'d> {
     /// 2 ms, at least [`STOP_MIN`]). A failed stream-off write is returned after the receiver
     /// is stopped anyway.
     pub async fn stop(&mut self) -> Result<(), SensorError> {
+        if self.running.is_some_and(|m| m.trigger().is_some()) {
+            trigger::run(false).await;
+        }
         let r = self.sensor.stop().await;
         let frame = self.running.map_or(0, |m| u64::from(m.frame_ns()) / 1000);
         Timer::after(STOP_MIN.max(Duration::from_micros(frame + 2000))).await;

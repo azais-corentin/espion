@@ -6,9 +6,13 @@
 use espion_proto::cam::{
     CamError, CameraSettings, Encoding, Format, ModeInfo, Origin, Readout, TestPattern,
 };
-use ov9281::{Gain, Mode, Rate, Tolerance, limits};
+use ov9281::{Gain, Mode, Rate, Strobe, Tolerance, limits};
 
 use super::camera::{Controls, strip_plan};
+use crate::sync::trigger;
+
+/// The rate of the rig's frame schedule (docs/timing.md, section 3).
+const TRIGGER_MHZ: u32 = 120_000;
 
 /// The driver's format.
 const fn format(f: Format) -> ov9281::Format {
@@ -88,21 +92,37 @@ fn receiver_accepts(f: Format, width: u16, height: u16) -> bool {
 
 /// The sensor mode of the settings' mode part, then the receiver's check.
 fn build_mode(c: &CameraSettings) -> Result<Mode, CamError> {
-    let b = Mode::builder()
-        .format(format(c.format))
-        .size(c.width, c.height)
-        .readout(readout(c.readout));
-    let b = match c.origin {
-        Some(o) => b.origin(o.x, o.y),
-        None => b,
+    let window = || {
+        let b = Mode::builder()
+            .format(format(c.format))
+            .size(c.width, c.height)
+            .readout(readout(c.readout));
+        match c.origin {
+            Some(o) => b.origin(o.x, o.y),
+            None => b,
+        }
     };
-    let mode = b
-        .frame_rate(
-            Rate::millihertz(c.rate_mhz),
-            Tolerance::millihertz(c.tolerance_mhz),
-        )
-        .build()
-        .map_err(from_mode_error)?;
+    // On the rig's frame schedule if it is that rate and the window can be triggered that fast;
+    // else the sensor runs free, and its frames have no place on the rig's timeline.
+    let triggered = (c.rate_mhz == TRIGGER_MHZ && trigger::available())
+        .then(|| {
+            window()
+                .strobe(Strobe::Exposure)
+                .triggered(Rate::millihertz(TRIGGER_MHZ))
+                .build()
+                .ok()
+        })
+        .flatten();
+    let mode = match triggered {
+        Some(m) => m,
+        None => window()
+            .frame_rate(
+                Rate::millihertz(c.rate_mhz),
+                Tolerance::millihertz(c.tolerance_mhz),
+            )
+            .build()
+            .map_err(from_mode_error)?,
+    };
     if !receiver_accepts(c.format, c.width, c.height) || strip_plan(&mode).is_none() {
         return Err(CamError::Receiver);
     }

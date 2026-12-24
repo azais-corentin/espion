@@ -1,8 +1,8 @@
 //! espion-cam firmware. It boots into **bring-up mode**, the safe default mode: every pin in
 //! its safe state, an automatic self-test of the board, every result logged over USB
 //! Serial/JTAG and shown on D1, then a status line every [`STATUS_PERIOD`]. After the self-test
-//! it serves the camera stream (`stream`), the LEDs still off. Tracking mode will be entered from
-//! here later. An image that arrived over Ethernet runs on trial until the host confirms it
+//! it serves the camera stream (`stream`), its frames started on the rig's common time (`sync`),
+//! the LEDs still off. Tracking mode will be entered from here later. An image that arrived over Ethernet runs on trial until the host confirms it
 //! ([`update`], [`watchdog`]).
 //!
 //! Log lines: `CHECK <id> PASS|FAIL|SKIP|INFO …`, `EVENT …`, `SUMMARY …` and `STATUS …`
@@ -60,6 +60,8 @@ mod stack;
 mod status_led;
 #[cfg(not(feature = "boost-test"))]
 mod stream;
+#[cfg(not(feature = "boost-test"))]
+mod sync;
 mod update;
 mod watchdog;
 
@@ -196,10 +198,10 @@ async fn main(spawner: Spawner) -> ! {
             .await;
         }
     };
-    join4(
+    let ((), (), pps, ()) = join4(
         sense,
         imu::start(spawner, p.I2C0, p.GPIO3, p.GPIO4, p.GPIO51),
-        pps::start(spawner, etm, emac.as_ref(), p.GPIO32, p.GPIO33),
+        pps::start(etm, emac.as_ref(), p.GPIO32, p.GPIO33),
         camera,
     )
     .await;
@@ -216,8 +218,17 @@ async fn main(spawner: Spawner) -> ! {
     if let (Some(emac), Some(ch)) = (emac.as_ref(), rmt_bst) {
         boost::start(spawner, emac.stack(), ch);
     }
+    #[cfg(feature = "boost-test")]
+    if let Some(pps) = pps {
+        pps::count(spawner, pps);
+    }
     #[cfg(not(feature = "boost-test"))]
     if let (Some(emac), Some(psram)) = (emac.as_ref(), later_psram) {
+        // The stream's buffers stay aligned: they come first.
+        let (psram, ptp) = psram.split_at_mut(psram.len() - sync::PSRAM_LEN);
+        if let Some(pps) = pps {
+            sync::start(spawner, emac.stack(), pps, etm, ptp);
+        }
         let res = stream::Resources {
             pins: safe.camera,
             psram,
@@ -240,10 +251,18 @@ async fn main(spawner: Spawner) -> ! {
             if power::on_poe() { "PoE" } else { "USB" },
             BoostStatus,
             net::status(),
-            pps::status(),
+            clock_status(),
             report::any_failed(),
         );
     }
+}
+
+/// The clock's fields of the status line.
+fn clock_status() -> impl core::fmt::Display {
+    #[cfg(feature = "boost-test")]
+    return pps::status();
+    #[cfg(not(feature = "boost-test"))]
+    return sync::status();
 }
 
 /// The boost's field of the status line: `boost=off` unless the `boost-test` build runs it.

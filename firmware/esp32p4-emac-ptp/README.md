@@ -50,6 +50,8 @@ windows:
   burst of RX FIFO overflows in 2 of 3 runs; with `Snapshot::Filter { snap_type: 1, .. }`
   (PTPv2 Sync, Follow_Up, Delay_Req, Delay_Resp, Pdelay) it overflowed none in 3 runs
   (poc-p4-stream README, "PTP").
+  `cam-p4` locked up with the filter too. What hangs is the DMA's flush of a frame without a free
+  descriptor: set `dis_flush_recv_frames` in `DMAOPERATION_MODE` (`cam-p4`'s `src/net/eth.rs`).
 
 ## Who owns what
 

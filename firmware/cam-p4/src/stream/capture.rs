@@ -427,6 +427,13 @@ impl Capture<'_> {
     fn take_result(&mut self, now: Instant) -> Option<Option<(FrameBuf, Delivery)>> {
         let (work, pool, mhz) = (&mut self.work, self.pool, self.mhz);
         let (width, height) = (self.mode.width(), self.mode.height());
+        let exposure_ns = self.mode.trigger().map(|_| {
+            u32::from(
+                self.controls
+                    .exposure_lines
+                    .min(self.mode.max_exposure_lines()),
+            ) * self.mode.line_ns()
+        });
         let run = self.run.as_mut()?;
         self.cam.core1().pop_with(|r| {
             if r.run != run.id {
@@ -454,6 +461,9 @@ impl Capture<'_> {
                     number: d.number,
                     generation: d.generation,
                     timestamp_us: d.timestamp_us,
+                    sync: exposure_ns.and_then(|e| {
+                        crate::sync::trigger::frame(Instant::from_micros(d.timestamp_us), e)
+                    }),
                     lost,
                     width,
                     height,
