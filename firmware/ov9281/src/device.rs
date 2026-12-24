@@ -202,11 +202,13 @@ impl<I2C: I2c> Ov9281<I2C> {
         Ok(())
     }
 
-    /// Sets the exposure, effective one frame later. Three register writes, not atomic
-    /// against the frame boundary. With [`Strobe::Exposure`], two more set the strobe width
-    /// (strobe_frame_span) to the same number of lines, with [`Strobe::Within`] to its pulse's
-    /// ([`Strobe::Pulse`] keeps its own); `[INFERENCE]` the span may take effect
-    /// a frame before the exposure does (its latching is not documented).
+    /// Sets the exposure: three register writes, not atomic against the frame boundary. With
+    /// [`Strobe::Exposure`], two more set the strobe width (strobe_frame_span) to the same number of
+    /// lines, with [`Strobe::Within`] to its pulse's ([`Strobe::Pulse`] keeps its own).
+    ///
+    /// Triggered, the next frame has both, and the one going on may have a part of them if they are
+    /// written in the first 1.4 ms after its trigger (measured, README "STROBE"). Free-running, the
+    /// exposure is effective one frame later, and when the span is has not been looked at.
     pub async fn set_exposure(
         &mut self,
         exposure: Exposure,
@@ -231,7 +233,7 @@ impl<I2C: I2c> Ov9281<I2C> {
         Ok(())
     }
 
-    /// Sets the analog gain, effective one frame later.
+    /// Sets the analog gain, effective one frame later when free-running.
     pub async fn set_gain(&mut self, gain: Gain) -> Result<(), DeviceError<I2C::Error>> {
         if !(limits::GAIN_MIN..=limits::GAIN_MAX).contains(&gain.as_sixteenths()) {
             return Err(DeviceError::Gain);

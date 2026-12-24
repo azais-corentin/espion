@@ -176,8 +176,12 @@ So for a light source on STROBE, use `Strobe::Pulse` with shift 0 and expose at 
 `Strobe::Within { spare, max }`, whose pulse follows the exposure, `spare` lines shorter and at most
 `max` lines long.
 
-`set_exposure` writes the span after the exposure. When the span takes effect against the
-one-frame exposure delay is not documented. The board's 0.5 ms LED limit is the firmware's to
+`set_exposure` writes the span after the exposure. Triggered, both count from the next trigger on
+(measured 2026-12-24 at 120 Hz: the span in 107 changes of 107, timed by STROBE's falling edge; the
+exposure in 207 of 207, by the picture's brightness, writes spread over the whole frame period). In
+the frame going on, a write that ends in the first 0.8 ms after the trigger, before the exposure starts,
+mostly counts already, and one that ends up to 1.4 ms after it may shorten or lengthen its pulse: write
+both later than that and they always belong together. Free-running, the span's delay has not been looked at. The board's 0.5 ms LED limit is the firmware's to
 keep: the default exposure of a mode is about 1 ms.
 
 ### Registers
