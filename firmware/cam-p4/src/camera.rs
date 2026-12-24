@@ -130,7 +130,7 @@ const SAME_PULSE_US: u64 = 1000;
 
 /// The ETM channel of STROBE's rising edge.
 pub const ETM_STROBE_RISE: u8 = 1;
-const ETM_STROBE_FALL: u8 = 2;
+pub const ETM_STROBE_FALL: u8 = 2;
 
 /// Times STROBE's pulses in hardware (FW-16): through ETM, the rising edge reloads TG1 timer 1
 /// with 0 and the falling edge captures it, so its latch holds the last pulse's width, however
@@ -162,16 +162,25 @@ pub unsafe fn time_strobe(etm: Etm) {
     critical_section::with(|cs| STROBE_TIMER.borrow_ref_mut(cs).replace(timer));
 }
 
-/// Gives up the timing of STROBE's width, after the boot checks: the timer, and the event of
-/// STROBE's rising edge, whose ETM channel ([`ETM_STROBE_RISE`]) is off for its new use. STROBE's
-/// pad stays an input.
+/// Whether STROBE is high now.
 #[cfg(not(feature = "boost-test"))]
-pub fn take_strobe_timer(etm: Etm) -> Option<(CaptureTimer, esp32p4_etm::ids::EventId)> {
+pub fn strobe_high() -> bool {
+    // SAFETY: a read of the pads' levels.
+    let gpio = unsafe { esp32p4::GPIO::steal() };
+    gpio.in_().read().bits() & (1 << STROBE_GPIO) != 0
+}
+
+/// Gives up the timing of STROBE's width, after the boot checks: the timer, and the events of
+/// STROBE's rising and falling edge, whose ETM channels ([`ETM_STROBE_RISE`], [`ETM_STROBE_FALL`])
+/// are off for their new use. STROBE's pad stays an input.
+#[cfg(not(feature = "boost-test"))]
+pub fn take_strobe_timer(etm: Etm) -> Option<(CaptureTimer, [esp32p4_etm::ids::EventId; 2])> {
     let timer = critical_section::with(|cs| STROBE_TIMER.borrow_ref_mut(cs).take())?;
     etm.channel(ETM_STROBE_RISE).disable();
     etm.channel(ETM_STROBE_FALL).disable();
-    // GPIO ETM event channel 1, as `time_strobe` bound it.
-    Some((timer, esp32p4_etm::ids::gpio_event(1, Edge::Rising)))
+    // GPIO ETM event channels 1 and 2, as `time_strobe` bound them.
+    let event = esp32p4_etm::ids::gpio_event;
+    Some((timer, [event(1, Edge::Rising), event(2, Edge::Falling)]))
 }
 
 /// Called by the GPIO interrupt handler ([`crate::power`] owns it) on every GPIO interrupt:

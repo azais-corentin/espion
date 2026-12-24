@@ -3,16 +3,17 @@
 use espion_proto::{
     Error, HEADER_LEN, MAGIC, VERSION,
     cam::{
-        AUTO_EXPOSURE_HIGH, AUTO_EXPOSURE_LOW, AUTO_MIN_AREA, AUTO_QUALITY_MIN,
+        AUTO_EXPOSURE_HIGH, AUTO_EXPOSURE_LOW, AUTO_MAX_AREA, AUTO_MIN_AREA, AUTO_QUALITY_MIN,
         AUTO_QUALITY_ROOM_PCT, BLOB_BYTES, Blob, CHUNK_MAX, CamError, CameraSettings, Counters,
         DISCOVERY_GROUP, DetectSettings, DetectState, DetectTiming, EncodeSpan, EncoderState,
         Encoding, Exposure, FRAME_BLOBS_MAX, Format, FrameBlobs, FrameChunk, FrameSync,
         FrameTiming, GAIN_MAX, GAIN_MIN, ImuState, JPEG_ALIGN, JPEG_FRAME_MAX, JPEG_QUALITY_MAX,
-        JPEG_QUALITY_MIN, JpegRefusal, MAX_DATAGRAM, Message, ModeInfo, Op, Origin, Pacer, PpsMode,
+        JPEG_QUALITY_MIN, JpegRefusal, LED_PULSE_MIN_NS, LED_SPARE_LINES, LedFault, LedSettings,
+        LedState, LedStatus, LedWait, MAX_DATAGRAM, Message, ModeInfo, Op, Origin, Pacer, PpsMode,
         PpsState, PtpClock, PtpPort, PtpRollover, PtpSource, PtpStamps, PtpState, PtpTransport,
         Readout, Reply, Request, Response, Span, State, StreamSettings, TestPattern, WIRE_OVERHEAD,
-        auto_exposure, auto_exposure_cap, auto_quality, chunk_count, ijg_scale, link_local,
-        pack_blobs,
+        auto_exposure, auto_exposure_cap, auto_quality, chunk_count, ijg_scale, led_exposure_min,
+        link_local, pack_blobs,
     },
     kind,
 };
@@ -135,6 +136,14 @@ fn state(max: bool) -> State {
             bumps: u32::MAX,
         }),
         chip_temp_mc: max.then_some(i32::MIN),
+        leds: max.then_some(LedState {
+            settings: LedSettings { enabled: true },
+            status: LedStatus::Waiting(LedWait::ShortExposure),
+            pulse_ns: u32::MAX,
+            supply_permille: u16::MAX,
+            headroom_mv: u16::MAX,
+            pulses: u32::MAX,
+        }),
     }
 }
 
@@ -281,9 +290,41 @@ fn requests_round_trip() {
                 min_area: u16::MAX,
                 max_area: u16::MAX,
             }),
+            Op::SetLeds(LedSettings { enabled: false }),
+            Op::SetLeds(LedSettings { enabled: true }),
         ] {
             round_trip(Message::Request(Request { seq, op }));
         }
+    }
+}
+
+#[test]
+fn every_led_status_round_trips() {
+    for status in [
+        LedStatus::Off,
+        LedStatus::Waiting(LedWait::Usb),
+        LedStatus::Waiting(LedWait::PowerLost),
+        LedStatus::Waiting(LedWait::NotTriggered),
+        LedStatus::Waiting(LedWait::ShortExposure),
+        LedStatus::Starting,
+        LedStatus::On,
+        LedStatus::Stopped(LedFault::Hot),
+        LedStatus::Stopped(LedFault::NoSupply),
+        LedStatus::Stopped(LedFault::NoCurrent),
+        LedStatus::Stopped(LedFault::NoReading),
+        LedStatus::Stopped(LedFault::LongPulse),
+        LedStatus::Stopped(LedFault::LowSupply),
+        LedStatus::Stopped(LedFault::Shorted),
+    ] {
+        let mut s = state(true);
+        s.leds = Some(LedState {
+            status,
+            ..s.leds.unwrap()
+        });
+        round_trip(Message::Response(Response {
+            seq: 1,
+            reply: Reply::State(s),
+        }));
     }
 }
 
@@ -1194,8 +1235,13 @@ fn area_filter_and_format_change() {
         auto_area: true,
         ..manual
     };
-    assert_eq!(auto.area_bounds(), (AUTO_MIN_AREA, u16::MAX));
-    assert!(!auto.keeps(1) && auto.keeps(2) && auto.keeps(u16::MAX));
+    assert_eq!(auto.area_bounds(), (AUTO_MIN_AREA, AUTO_MAX_AREA));
+    assert!(
+        !auto.keeps(1)
+            && auto.keeps(2)
+            && auto.keeps(AUTO_MAX_AREA)
+            && !auto.keeps(AUTO_MAX_AREA + 1)
+    );
 
     let t = |threshold, from, to| {
         DetectSettings {
@@ -1376,4 +1422,24 @@ fn a_pause_buys_only_the_burst() {
     }
     assert!(p.wait_us(later, 10_000) > 0);
     assert_eq!(p.wait_us(later, 0), 0);
+}
+
+#[test]
+fn an_exposure_for_the_leds_holds_their_shortest_pulse() {
+    for line_ns in [5_000, 8_700, 9_150, 20_000, 150_000] {
+        let min = led_exposure_min(line_ns);
+        let pulse = |lines: u16| u32::from(lines - LED_SPARE_LINES) * line_ns;
+        assert!(pulse(min) >= LED_PULSE_MIN_NS);
+        assert!(pulse(min - 1) < LED_PULSE_MIN_NS);
+        let short = Exposure {
+            lines: min - 1,
+            gain_sixteenths: GAIN_MIN,
+        };
+        assert_eq!(short.lit(min).lines, min);
+        let long = Exposure {
+            lines: min + 1,
+            gain_sixteenths: 40,
+        };
+        assert_eq!(long.lit(min), long);
+    }
 }

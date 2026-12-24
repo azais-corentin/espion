@@ -4,9 +4,9 @@ The ESP32-P4 firmware of espion-cam. It boots into **bring-up mode**, the safe d
 the product keeps: every pin in its safe state, an automatic self-test of the board, every
 result logged over Ethernet and USB Serial/JTAG and shown on D1, then a status line every 5 s. Then it
 serves the [camera stream](#camera-stream): blobs and live pictures, every board's frames taken at
-the same instant ([Synchronisation](#synchronisation)). The LEDs will start from here later.
+the same instant ([Synchronisation](#synchronisation)), lit by the [IR LEDs](#ir-leds) when a host asks for them.
 
-Bring-up mode never raises `LED_EN` or `BST_EN`: the LEDs and the boost stay off. It lets go of
+Without a host the LEDs and the boost stay off. The self-test lets go of
 `BST_EN` once, for about 4 ms, to check that nothing else raises it (`led.bst_en_float`). There is no
 console input: the sequence runs on its own, and the checks that need a person (D1's colours,
 the gravity axes, a tap, BOOT held, RESET, a power cycle) are confirmed by watching the board
@@ -104,9 +104,11 @@ cargo run -p espion-viewer --release      # from the repository root: every boar
 - Core 1 detects the blobs on the camera's strips (`espion-core1`); the hardware encoder makes the JPEG
   pictures. Only modes the detector can take in strips are accepted, the others refused as `Receiver`.
 - The pictures keep to the bandwidth the host sets (`max_kbps`).
-- An update, or going back to the previous image, stops the camera and core 1 until the restart. If an
-  update is ever refused while a viewer is open: close it, `espion-bringup reboot`, update.
-- The LEDs and the boost stay off, so blobs come from ambient infrared and lamps only.
+- An update, or going back to the previous image, stops the camera and core 1 until the restart; a refused
+  request does not.
+- A camera that doesn't answer is tried again every second, and one that fails to start five times in a row is
+  turned off and on (FW-20).
+- The host turns the [IR LEDs](#ir-leds) on and off; they are off at the start.
 - Not there yet: gravity (`State::imu`).
 - Not in the `boost-test` and `led-test` builds, where the LED test owns the camera.
 
@@ -120,13 +122,34 @@ How it works and what it reaches: [docs/timing.md](../../docs/timing.md). Not in
 - `src/sync/filter.rs`: the controller that steers the PTP clock.
 - `src/sync/servo.rs`: the PTP clock's PPS, captured by TG1 timer 0, ties that timer to the PTP time.
 - `src/sync/trigger.rs`: that timer's alarm raises XVS through ETM at the start of every 1/120 s of
-  PTP time. A 120 Hz mode is triggered; in any other the sensor runs free, and its frames carry no `sync`.
+  PTP time. A 120 Hz mode is triggered if its readout takes 3.4 ms or more (a shorter window's second STROBE pulse comes too
+  soon to be told apart); in any other the sensor runs free, and its frames carry no `sync`.
 - A board is locked 5 s after its start when others run, within 20 s when all start at once.
 
 The status line shows it: `ptp=` (state; `/joining` until the board may be elected, `/unsettled` until it has
 the common time), `gm=` (the leading board), `offset=` and `delay=` to it, `freq=`, `steps=`, `dropped=`
 (samples that can't be right, not used), `servo=`, `edge_err=` (the PPS against its forecast), `xvs=`
 (frames triggered), `left_out=` (frames missed because software was late), `latency=` (XVS to the exposure).
+
+## IR LEDs
+
+`src/leds.rs`, not in the `boost-test` and `led-test` builds. `espion-server` and `espion-viewer` turn them
+on; they are infrared, so nothing is seen with the naked eye. Don't look into the ring from close by.
+
+- **With the frames:** each pulse starts with the exposure and ends 4 lines before it, 0.5 ms at most. The
+  automatic exposure stays at 0.15 ms of light or more, the shortest pulse whose current can be regulated.
+- **Gated by hardware:** the alarm that raises XVS raises `LED_EN`, STROBE's falling edge drops it. The
+  firmware arms every frame; one that hangs leaves the LEDs dark.
+- **One frame in 120 stays dark**, the same on every board: it shows what isn't a marker.
+- **Off by themselves:** 3 s after the last host's request, when PoE is lost (until the restart), on USB power,
+  before a flash write, and in a mode that isn't triggered.
+- **Stopped until the host turns them off and on:** when the chip reaches 52 °C or its temperature can't be read (`CHIP_MAX_MC`; user decision
+  2026-12-24), or at a fault (`EVENT leds` names it). The chip's sensor says nothing about the LEDs or Q1 themselves.
+
+`EVENT leds` logs every change. The status line shows `leds=` (state), `duty=` (the boost's), `in=` and
+`between=` (`LED_K` at the end of the last pulse and between pulses), `pulses=`, `unread=` (pulses whose
+reading came outside its window, thrown away), `left_out=` (pulses skipped for Q1's power), `pulse=` (set)
+and `widest=` (measured).
 
 ## Ethernet checks
 
@@ -145,11 +168,11 @@ The board's link-local address comes from its MAC (`chip.mac` in the log).
 
 - `CHECK <id> PASS|FAIL|SKIP|INFO <details> [covers <first-board checks>]`: one per check. INFO
   records a value without a verdict, or asks the person at the board to confirm something.
-- `EVENT <id> <details>`: `pwr.src` (power source change), `imu.active` (tap or bump),
+- `EVENT <id> <details>`: `pwr.src` (power source change), `leds` ([IR LEDs](#ir-leds)), `imu.active` (tap or bump),
   `eth.link` (link up or down), `eth.echo` (end of an echo burst, with its rate), `cam`,
   `chip.crash` (the previous run ended in a crash).
 - `SUMMARY`: every check's verdict and the totals, `BOARD OK` or `BOARD FAILED`.
-- `STATUS t=… pwr=USB|PoE chip=…C ledk=…mV g=(x,y,z)mg link=… mdix=… pol=… rx= tx= err= echo= drop=
+- `STATUS t=… pwr=USB|PoE chip=…C ledk=…mV g=(x,y,z)mg leds=… link=… mdix=… pol=… rx= tx= err= echo= drop=
   rate= ptp=… servo=… failed=…`: every 5 s ([Synchronisation](#synchronisation) has the fields from `ptp=` on;
   the `boost-test` build has `pps= last=…ppb` there).
 
@@ -218,7 +241,7 @@ cut) fails it and links later. The next restart clears it.
 ## Boost test
 
 `cargo build --release --features boost-test` adds a command service on UDP 5010
-(`src/boost.rs`) that drives `BST_EN` for the boost's first-board checks with the LEDs off. It
+(`src/boost/test.rs`) that drives `BST_EN` for the boost's first-board checks with the LEDs off. It
 suspends FW-6 on USB power alone, so it is never a product build. The boost stays off until a
 command arrives, and goes off after 3 s without one, on `off`, and for good after a `PWR_SRC`
 falling edge (the power-down routes the pad back to the GPIO, low, even while the RMT drives it).
@@ -477,13 +500,35 @@ pictures at 60 fps at most, 28 Mbit/s allowed each. Mbit/s received, headers inc
   specks that the detector stops part-way (`frames_cut`): 13 to 19 % of 78:74's frames, with daylight
   on a wall at 8.1 ms and 15.5×. None with the board's own exposure (0.5 ms at most).
 
+## LEDs in normal operation on three boards (2026-12-24)
+
+78:65, 78:74 and 78:e7 on PoE, cameras on a bench with things centimetres in front of the lenses
+(`cargo test -p espion-server --release --test leds -- --ignored --nocapture`):
+
+- **Every triggered frame lit**, on all three at once: 716 pulses each in 6 s. The loop settles at duty
+  481–493/800, `LED_K` 0.66–0.88 V at the end of the pulse, 100 to 491 µs long.
+- **Chip at the longest pulse** (0.49 ms at 120 fps, no video): 41 to 46.7 °C in 290 s on 78:65, 36 to 45 °C on
+  78:74, 41 to 46 °C on 78:e7, still rising. At 0.1 ms with video from all three: 42 to 44 °C.
+- **One hour at the longest pulse** (0.49 ms at 120 fps, no video, in the present room): the chips settle after
+  about 40 minutes at 49.6 to 50.3 °C, from 40 to 41 °C; 428 500 pulses on 78:74 and 78:e7, none wider than
+  491 µs.
+- **A false `LongPulse`** stopped 78:65 after 22 minutes: read late, the width was that of the sensor's second STROBE
+  pulse (4.46 ms), which `LED_EN` keeps dark. The width is now checked against the time read after it.
+- **Readings:** the interrupt that takes them is sometimes late. Of the 0.1 ms pulses, about 19 % went unread on
+  78:74 with video and 7 to 10 % on the others; 1 to 4 % at 0.49 ms. The loop doesn't need them all.
+- **Close, shiny things** drown the detector even at the shortest pulse (`frames_cut`): 10 to 30 % of
+  the frames there. A saturated surface of more than 2000 pixels used to take up to 8.9 ms to measure and cost the
+  frames after it; the area filter now drops it.
+- **Off as meant:** 3 s after the host was killed; before the first flash write of an update; at a limit set to
+  39.5 °C for the test. Losing PoE while lit is not tested in this build.
+
 ## Not covered yet
 
 - The LEDs: led.md check 1 in full (30 minutes, the temperatures of the LEDs' cases, C46, Y1 and Q1;
   the runs so far suggest, without proving it, that the LED current is above the derating curve in a
   30 °C room), the LED current. The boost's stability on a scope (led.md check 4). One `LED_K`
   reading in 72 000 was still high (1.23 V) with the sample taken 50 µs before the pulse's end.
-- PoE: pulling it with USB attached, power at load, 44 V and 57 V PSEs, modes A and B (board 1–5,
+- PoE: pulling it with USB attached and the LEDs lit, power at load, 44 V and 57 V PSEs, modes A and B (board 1–5,
   21).
 - 10 Mbit/s, half duplex and the crossover cable; a link-down event; `eth.emac`'s FAIL path
   without REF_CLK.
@@ -507,7 +552,8 @@ pictures at 60 fps at most, 28 Mbit/s allowed each. Mbit/s received, headers inc
 - `src/stream/`: the camera stream (its `mod.rs` says which task does what); `src/net/chunk.rs`: frame
   chunks straight into the EMAC's descriptors; `src/prefetch.rs`, `src/stack.rs`: the cache prefetch
   and how much of the stacks was ever used.
-- `src/boost.rs`: the `boost-test` build's command service on `BST_EN`.
+- `src/leds.rs`: the IR LEDs with the frames; `src/boost.rs`: the PWM on `BST_EN`; `src/boost/test.rs`: the
+  `boost-test` build's command service on it.
 - `src/led.rs`: the `led-test` build's LED pulses; `src/headroom.rs`: the headroom loop;
   `tools/led_test.py`: their host side.
 - `dram_dma.x`: the internal-RAM range esp-hal's DMA buffer check accepts with the 128 KiB L2

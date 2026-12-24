@@ -18,6 +18,9 @@
 //! With [`Session::set_room_light`] too, the boards are exposed for the picture instead of the
 //! markers: a board's own automatic exposure stops at the LED pulse's length, which leaves a room
 //! black. [`Session::finish`] gives the boards their automatic exposure back.
+//!
+//! [`Session::set_leds`] lights the boards' IR LEDs with their frames. A board turns them off by
+//! itself when nobody asks any more; [`Session::finish`] does at once.
 
 use std::{
     collections::VecDeque,
@@ -31,8 +34,8 @@ use espion_proto::{
     Error as ProtoError,
     cam::{
         AUTO_EXPOSURE_TARGET, CamError, CameraSettings, DetectSettings, Encoding, Exposure, Format,
-        MAX_DATAGRAM, Message, Op, Readout, Reply, Request, State, StreamSettings, auto_exposure,
-        auto_exposure_cap,
+        LedSettings, MAX_DATAGRAM, Message, Op, Readout, Reply, Request, State, StreamSettings,
+        auto_exposure, auto_exposure_cap, led_exposure_min,
     },
 };
 
@@ -55,7 +58,7 @@ const REPEAT: Duration = Duration::from_millis(200);
 const STEP_MAX: Duration = Duration::from_millis(10);
 /// A board that did not answer for this long is not sending: its share goes to the others.
 const GONE: Duration = Duration::from_secs(3);
-/// Longest wait for the boards to take their own exposure back at the end.
+/// Longest wait for the boards to turn their LEDs off and take their own exposure back at the end.
 const RESTORE: Duration = Duration::from_millis(500);
 /// Receive buffer of the socket: the boards' pictures arrive in bursts.
 const RECEIVE_BUFFER: usize = 4 << 20;
@@ -94,6 +97,8 @@ struct Link {
     last_answer: Option<Instant>,
     /// Its exposure may be set for the room's light, by this session or one before it.
     exposed: bool,
+    /// Its LEDs were on, or asked for, when it last answered.
+    lit: bool,
     status: LinkStatus,
 }
 
@@ -121,6 +126,7 @@ pub struct Session {
     closed: Vec<TrackedFrame>,
     video: bool,
     room_light: bool,
+    leds: bool,
     /// A decoded picture, reused.
     pixels: Vec<u8>,
 }
@@ -151,6 +157,7 @@ impl Session {
                 last_poll: None,
                 last_answer: None,
                 exposed: true,
+                lit: false,
                 status: LinkStatus::default(),
             })
             .collect();
@@ -164,6 +171,7 @@ impl Session {
             closed: Vec::new(),
             video: false,
             room_light: false,
+            leds: false,
             pixels: Vec::new(),
         })
     }
@@ -186,6 +194,12 @@ impl Session {
     /// first): a longer exposure and more gain than the markers are found best with.
     pub fn set_room_light(&mut self, on: bool) {
         self.room_light = on;
+    }
+
+    /// Whether the boards light their frames with their IR LEDs (off at first). Each board follows
+    /// at its next answer.
+    pub fn set_leds(&mut self, on: bool) {
+        self.leds = on;
     }
 
     /// The boards that answered lately and are reached through the same interface as the board
@@ -308,6 +322,8 @@ impl Session {
                     let mac = espion_calib::Mac(s.mac);
                     let next = set_up(&s, self.pipeline.rig().camera(mac), share);
                     self.links[i].status.ready = next.is_none();
+                    self.links[i].lit = s.leds.is_some_and(|l| l.settings.enabled);
+                    let next = next.or_else(|| set_leds(&s, self.leds));
                     // The exposure once the mode holds. For the room's light on a poll's answer
                     // only: the newest picture is then taken with the exposure `s` says.
                     let next = match next {
@@ -364,7 +380,10 @@ impl Session {
             l => (u32::from(l) * u32::from(AUTO_EXPOSURE_TARGET) / u32::from(ROOM_LEVEL)).min(254)
                 as u8,
         };
-        let to = auto_exposure(now, Some(level), s.mode.max_exposure_lines);
+        let mut to = auto_exposure(now, Some(level), s.mode.max_exposure_lines);
+        if s.leds.is_some_and(|l| l.settings.enabled) {
+            to = to.lit(led_exposure_min(s.mode.line_ns).min(s.mode.max_exposure_lines));
+        }
         if to == now && !s.camera.auto_exposure {
             return None;
         }
@@ -415,13 +434,14 @@ impl Session {
         Ok(())
     }
 
-    /// Gives the boards the exposure back that [`set_room_light`](Self::set_room_light) took, and
-    /// flushes the recording.
+    /// Turns the boards' LEDs off, gives them the exposure back that
+    /// [`set_room_light`](Self::set_room_light) took, and flushes the recording.
     pub fn finish(mut self) -> io::Result<()> {
         self.room_light = false;
+        self.leds = false;
         let end = Instant::now() + RESTORE;
         let mut out = Vec::new();
-        while self.links.iter().any(|l| l.exposed) && Instant::now() < end {
+        while self.links.iter().any(|l| l.exposed || l.lit) && Instant::now() < end {
             self.step(&mut out)?;
             out.clear();
         }
@@ -490,6 +510,14 @@ fn set_up(s: &State, camera: Option<&espion_calib::Camera>, video: Option<u32>) 
         }));
     }
     None
+}
+
+/// The change that turns the LEDs of the board with state `s` on or off, if it has any and they are
+/// not so already. One that stopped them after a fault keeps them off: they stay asked for.
+fn set_leds(s: &State, on: bool) -> Option<Op> {
+    s.leds
+        .is_some_and(|l| l.settings.enabled != on)
+        .then_some(Op::SetLeds(LedSettings { enabled: on }))
 }
 
 #[cfg(test)]

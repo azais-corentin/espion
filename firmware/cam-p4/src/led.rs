@@ -760,6 +760,14 @@ async fn sample(
                 Ok(duty) => boost.hold(duty),
                 Err(why) => {
                     disarm();
+                    let why = match why {
+                        headroom::Fault::LowSupply => {
+                            "LED_K under the band at duty 1: the string needs more (FW-22)"
+                        }
+                        headroom::Fault::Shorted => {
+                            "LED_K over the band at the lowest duty: shorted LED (FW-22)"
+                        }
+                    };
                     return (r, Some(why));
                 }
             }

@@ -93,7 +93,7 @@ static BLOBS: Spsc<BlobsOut, BLOBS_QUEUE> = Spsc::new(
 /// Raised after a datagram was queued in [`BLOBS`].
 pub(super) static BLOBS_READY: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 
-/// Highest peak of the blobs sent in the automatic exposure's period.
+/// Highest peak of the blobs sent in the automatic exposure's period; 255 with a cut frame.
 static AE_PEAK: Mutex<Cell<Option<u8>>> = Mutex::new(Cell::new(None));
 
 /// The capture task's figures for the log: the plan's rows, strips and strip period (µs); the
@@ -167,6 +167,8 @@ pub(super) struct Meta {
     pub timestamp_us: u64,
     /// Its place on the rig's timeline, if a trigger started it.
     pub sync: Option<FrameSync>,
+    /// Every board left it dark (`FrameBlobs::DARK`).
+    pub dark: bool,
     /// Frames lost since the frame before (not published by core 1).
     pub lost: u32,
     pub width: u16,
@@ -384,6 +386,8 @@ impl Work {
                     }
                 });
                 second(|s| s.cut += 1);
+                // Too bright to count as nothing seen.
+                critical_section::with(|cs| AE_PEAK.borrow(cs).set(Some(u8::MAX)));
             }
             return;
         }
@@ -475,6 +479,9 @@ impl Work {
         if settings.auto_threshold {
             flags |= FrameBlobs::AUTO_THRESHOLD;
         }
+        if m.dark {
+            flags |= FrameBlobs::DARK;
+        }
         self.send(r, m, flags, detect_us, bytes);
     }
 
@@ -541,7 +548,10 @@ fn auto_exposure() {
         if !s.auto_exposure || s.ae_cap == 0 {
             return None;
         }
-        let next = cam::auto_exposure(s.exposure, peak, s.ae_cap);
+        let mut next = cam::auto_exposure(s.exposure, peak, s.ae_cap);
+        if s.leds {
+            next = next.lit(s.led_min.min(s.ae_cap));
+        }
         (next != s.exposure).then_some(next)
     });
     if let Some(e) = step {

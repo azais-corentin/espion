@@ -7,7 +7,7 @@
 
 use eframe::egui::Color32;
 use espion_calib::{Mac, drift::Status};
-use espion_proto::cam::PtpPort;
+use espion_proto::cam::{LedFault, LedStatus, LedWait, PtpPort};
 use espion_server::{calibrate::BoardDrift, pipeline::BoardHealth, session::LinkStatus};
 
 use crate::{
@@ -134,6 +134,36 @@ pub fn clock_text(port: PtpPort) -> &'static str {
     }
 }
 
+/// What the IR LEDs do, in words.
+pub fn led_text(s: LedStatus) -> (Tone, &'static str) {
+    match s {
+        LedStatus::Off => (Tone::Neutral, "off"),
+        LedStatus::Starting => (Tone::Neutral, "starting"),
+        LedStatus::On => (Tone::Ok, "on"),
+        LedStatus::Waiting(w) => match w {
+            LedWait::Usb => (Tone::Warn, "off: on USB power, they need PoE"),
+            LedWait::PowerLost => (
+                Tone::Warn,
+                "off: the PoE power dropped out, restart the camera",
+            ),
+            LedWait::NotTriggered => (Tone::Neutral, "waiting for the camera"),
+            LedWait::ShortExposure => (Tone::Warn, "off: the exposure is too short"),
+        },
+        LedStatus::Stopped(f) => (
+            Tone::Error,
+            match f {
+                LedFault::Hot => "stopped: the camera is too hot",
+                LedFault::NoSupply => "stopped: no supply voltage, or a broken LED",
+                LedFault::NoCurrent => "stopped: no current flows",
+                LedFault::NoReading => "stopped: their voltage can't be read",
+                LedFault::LongPulse => "stopped: a flash was too long",
+                LedFault::LowSupply => "stopped: they need more voltage than there is",
+                LedFault::Shorted => "stopped: an LED is shorted",
+            },
+        ),
+    }
+}
+
 /// The link's set-up in words, and whether it is usable.
 pub fn link_text(s: &LinkStatus) -> (Tone, String) {
     if let Some(v) = s.version {
@@ -230,6 +260,16 @@ pub fn status(
             "Clock not locked",
             format!("Clock {what}: its frames cannot be matched to the others'"),
         );
+    }
+    if let Some(l) = b.state.and_then(|s| s.leds) {
+        let (tone, text) = led_text(l.status);
+        if matches!(tone, Tone::Warn | Tone::Error) {
+            return CamStatus::new(
+                tone,
+                "LEDs off",
+                format!("Its infrared LEDs are {text}: it sees no markers"),
+            );
+        }
     }
     if !calibrated {
         return CamStatus::new(

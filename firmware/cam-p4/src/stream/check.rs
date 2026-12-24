@@ -9,6 +9,7 @@ use espion_proto::cam::{
 use ov9281::{Gain, Mode, Rate, Strobe, Tolerance, limits};
 
 use super::camera::{Controls, strip_plan};
+use crate::leds;
 use crate::sync::trigger;
 
 /// The rate of the rig's frame schedule (docs/timing.md, section 3).
@@ -90,6 +91,11 @@ fn receiver_accepts(f: Format, width: u16, height: u16) -> bool {
         && (f == Format::Raw8 || (words.is_multiple_of(4) && height.is_multiple_of(2)))
 }
 
+/// Shortest readout of a triggered frame, ns. STROBE pulses again a readout after the exposure's
+/// start, and `sync::trigger` tells the two pulses, and a frame's end from the next one's, by the
+/// time: a shorter window runs free.
+const TRIGGERED_READOUT_MIN_NS: u32 = 3_400_000;
+
 /// The sensor mode of the settings' mode part, then the receiver's check.
 fn build_mode(c: &CameraSettings) -> Result<Mode, CamError> {
     let window = || {
@@ -106,11 +112,20 @@ fn build_mode(c: &CameraSettings) -> Result<Mode, CamError> {
     // else the sensor runs free, and its frames have no place on the rig's timeline.
     let triggered = (c.rate_mhz == TRIGGER_MHZ && trigger::available())
         .then(|| {
-            window()
-                .strobe(Strobe::Exposure)
-                .triggered(Rate::millihertz(TRIGGER_MHZ))
-                .build()
-                .ok()
+            let on = |strobe| {
+                window()
+                    .strobe(strobe)
+                    .triggered(Rate::millihertz(TRIGGER_MHZ))
+                    .build()
+                    .ok()
+                    .filter(|m| u32::from(m.vts()) * m.line_ns() >= TRIGGERED_READOUT_MIN_NS)
+            };
+            // The LEDs' pulses, whether they are on or not (FW-9).
+            let line_ns = on(Strobe::Exposure)?.line_ns();
+            on(Strobe::Within {
+                spare: leds::SPARE_LINES,
+                max: (leds::PULSE_MAX_NS / line_ns) as u16,
+            })
         })
         .flatten();
     let mode = match triggered {

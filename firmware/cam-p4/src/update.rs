@@ -210,6 +210,28 @@ impl Updater {
         };
     }
 
+    /// The transfer [`begin`](Self::begin) would start, or why it is refused. Changes nothing.
+    pub fn may_begin(
+        &self,
+        from: IpEndpoint,
+        size: u32,
+        sha256: &[u8; 32],
+    ) -> Result<Transfer, Refusal> {
+        if !self.updatable {
+            return Err(Refusal::Layout);
+        }
+        if watchdog::trial_left().is_some() {
+            return Err(Refusal::Unconfirmed);
+        }
+        if let Some(a) = &self.active
+            && a.last.elapsed() < TRANSFER_TIMEOUT
+            && a.from != from
+        {
+            return Err(Refusal::Busy);
+        }
+        Transfer::new::<FlashStorageError>(1 - self.running, size, *sha256).map_err(refusal)
+    }
+
     /// Starts an update, or goes on with it when `from` sends the same image again.
     pub fn begin(
         &mut self,
@@ -217,26 +239,15 @@ impl Updater {
         size: u32,
         sha256: &[u8; 32],
     ) -> Result<u32, Refusal> {
-        if !self.updatable {
-            return Err(Refusal::Layout);
-        }
-        if watchdog::trial_left().is_some() {
-            return Err(Refusal::Unconfirmed);
-        }
+        let transfer = self.may_begin(from, size, sha256)?;
         if let Some(a) = &mut self.active
             && a.last.elapsed() < TRANSFER_TIMEOUT
+            && a.transfer.is(size, sha256)
         {
-            if a.from != from {
-                return Err(Refusal::Busy);
-            }
-            if a.transfer.is(size, sha256) {
-                a.last = Instant::now();
-                return Ok(a.transfer.next());
-            }
+            a.last = Instant::now();
+            return Ok(a.transfer.next());
         }
         self.active = None;
-        let transfer =
-            Transfer::new::<FlashStorageError>(1 - self.running, size, *sha256).map_err(refusal)?;
         power::force_off();
         #[cfg(feature = "led-test")]
         crate::led::stop("a firmware update started");
@@ -334,8 +345,8 @@ impl Updater {
         Ok(())
     }
 
-    /// Selects the previous image for the next start, on trial.
-    pub fn previous(&mut self) -> Result<(), Refusal> {
+    /// Whether [`previous`](Self::previous) would go ahead. Changes nothing.
+    pub fn may_go_back(&self) -> Result<(), Refusal> {
         if !self.updatable {
             return Err(Refusal::Layout);
         }
@@ -345,6 +356,12 @@ impl Updater {
         if self.other != OtherSlot::Confirmed {
             return Err(Refusal::NoPrevious);
         }
+        Ok(())
+    }
+
+    /// Selects the previous image for the next start, on trial.
+    pub fn previous(&mut self) -> Result<(), Refusal> {
+        self.may_go_back()?;
         power::force_off();
         otadata::select_previous(&mut self.nor, self.running, false).map_err(ota_refusal)
     }

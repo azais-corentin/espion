@@ -31,7 +31,17 @@ const HIGH_AT_MIN: u16 = 250;
 /// Readings below the band at [`DUTY_MAX`] before it is a fault.
 const LOW_AT_MAX: u16 = 8;
 
+/// Why the loop gives up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fault {
+    /// `LED_K` stays under the band at duty 1: the string needs more.
+    LowSupply,
+    /// `LED_K` stays over the band at the lowest duty: a shorted LED.
+    Shorted,
+}
+
 /// Whether `end_mv` is inside the band.
+#[cfg(any(test, feature = "led-test"))]
 pub fn in_band(end_mv: u32) -> bool {
     BAND_MV.contains(&end_mv)
 }
@@ -45,7 +55,7 @@ pub struct Headroom {
 
 impl Headroom {
     /// The duty for the next pulse after one at `duty` that ended with `end_mv` on `LED_K`.
-    pub fn next(&mut self, duty: u16, end_mv: u32) -> Result<u16, &'static str> {
+    pub fn next(&mut self, duty: u16, end_mv: u32) -> Result<u16, Fault> {
         let (low, high) = (end_mv < *BAND_MV.start(), end_mv > *BAND_MV.end());
         self.low_at_max = if low && duty >= DUTY_MAX {
             self.low_at_max + 1
@@ -58,10 +68,10 @@ impl Headroom {
             0
         };
         if self.low_at_max >= LOW_AT_MAX {
-            return Err("LED_K under the band at duty 1: the string needs more (FW-22)");
+            return Err(Fault::LowSupply);
         }
         if self.high_at_min >= HIGH_AT_MIN {
-            return Err("LED_K over the band at the lowest duty: shorted LED (FW-22)");
+            return Err(Fault::Shorted);
         }
         let next = if low {
             let ticks = (AIM_MV - end_mv) / MV_PER_TICK;

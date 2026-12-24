@@ -1,8 +1,8 @@
 //! espion-cam firmware. It boots into **bring-up mode**, the safe default mode: every pin in
 //! its safe state, an automatic self-test of the board, every result logged over USB
 //! Serial/JTAG and shown on D1, then a status line every [`STATUS_PERIOD`]. After the self-test
-//! it serves the camera stream (`stream`), its frames started on the rig's common time (`sync`),
-//! the LEDs still off. Tracking mode will be entered from here later. An image that arrived over Ethernet runs on trial until the host confirms it
+//! it serves the camera stream (`stream`), its frames started on the rig's common time (`sync`)
+//! and lit by the LEDs when the host wants them (`leds`). Tracking mode will be entered from here later. An image that arrived over Ethernet runs on trial until the host confirms it
 //! ([`update`], [`watchdog`]).
 //!
 //! Log lines: `CHECK <id> PASS|FAIL|SKIP|INFO …`, `EVENT …`, `SUMMARY …` and `STATUS …`
@@ -32,18 +32,19 @@ esp_bootloader_esp_idf::esp_app_desc!();
 
 mod adc;
 mod board;
-#[cfg(feature = "boost-test")]
 mod boost;
 mod camera;
 mod chip;
 mod cpu;
 mod fault;
-#[cfg(feature = "led-test")]
+#[cfg(any(feature = "led-test", not(feature = "boost-test")))]
 mod headroom;
 mod imu;
 mod keep;
 #[cfg(feature = "led-test")]
 mod led;
+#[cfg(not(feature = "boost-test"))]
+mod leds;
 mod logs;
 mod net;
 mod panic;
@@ -113,8 +114,8 @@ async fn main(spawner: Spawner) -> ! {
 
     let mut io = Io::new(p.IO_MUX);
     power::start(spawner, &mut io, p.GPIO2, safe.led_power);
-    // One RMT for D1 (channel 0), XVS (channel 1) and, in the `boost-test` build, `BST_EN`
-    // (channel 2); blocking: the loops need it.
+    // One RMT for D1 (channel 0), the boot check's XVS (channel 1) and `BST_EN` (channel 2);
+    // blocking: the loops need it.
     let rmt = match Rmt::new(p.RMT, Rate::from_mhz(status_led::RMT_MHZ)) {
         Ok(rmt) => Some(rmt),
         Err(e) => {
@@ -122,7 +123,6 @@ async fn main(spawner: Spawner) -> ! {
             None
         }
     };
-    #[cfg_attr(not(feature = "boost-test"), allow(unused_variables))]
     let (rmt_d1, rmt_xvs, rmt_bst) = match rmt {
         Some(rmt) => (Some(rmt.channel0), Some(rmt.channel1), Some(rmt.channel2)),
         None => (None, None, None),
@@ -230,7 +230,8 @@ async fn main(spawner: Spawner) -> ! {
         // The stream's buffers stay aligned: they come first.
         let (psram, ptp) = psram.split_at_mut(psram.len() - sync::PSRAM_LEN);
         if let Some(pps) = pps {
-            sync::start(spawner, emac.stack(), pps, etm, ptp);
+            let boost = rmt_bst.and_then(boost::Boost::new);
+            sync::start(spawner, emac.stack(), pps, etm, ptp, boost);
         }
         let res = stream::Resources {
             pins: safe.camera,
@@ -245,20 +246,30 @@ async fn main(spawner: Spawner) -> ! {
         Timer::after(STATUS_PERIOD).await;
         let k = match adc::LED_K.lock().await.as_mut() {
             Some(k) => k.read().await.led_k_mv,
-            None => 0,
+            // The LEDs have it, or there is no ADC.
+            None => leds_between_mv(),
         };
         let [gx, gy, gz] = imu::gravity();
         log::info!(
             "STATUS t={}s pwr={} chip={}C ledk={k}mV g=({gx},{gy},{gz})mg {} {} {} failed={}",
             Instant::now().as_secs(),
             if power::on_poe() { "PoE" } else { "USB" },
-            temp::milli_celsius() / 1000,
+            // -99: the sensor does not work.
+            temp::milli_celsius().map_or(-99, |t| t / 1000),
             BoostStatus,
             net::status(),
             clock_status(),
             report::any_failed(),
         );
     }
+}
+
+/// `LED_K` between the LEDs' pulses, mV.
+fn leds_between_mv() -> u32 {
+    #[cfg(feature = "boost-test")]
+    return 0;
+    #[cfg(not(feature = "boost-test"))]
+    return leds::report().map_or(0, |r| r.between_mv);
 }
 
 /// The clock's fields of the status line.
@@ -269,7 +280,7 @@ fn clock_status() -> impl core::fmt::Display {
     return sync::status();
 }
 
-/// The boost's field of the status line: `boost=off` unless the `boost-test` build runs it.
+/// The LEDs' fields of the status line, or the boost's in the `boost-test` build.
 struct BoostStatus;
 
 impl core::fmt::Display for BoostStatus {
@@ -277,6 +288,6 @@ impl core::fmt::Display for BoostStatus {
         #[cfg(feature = "boost-test")]
         return write!(f, "{}", boost::status());
         #[cfg(not(feature = "boost-test"))]
-        return f.write_str("boost=off");
+        return write!(f, "{}", leds::Status);
     }
 }

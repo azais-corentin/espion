@@ -7,7 +7,7 @@ use eframe::egui::{
     self, Align2, Id, RichText, Role, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, pos2, vec2,
 };
 use espion_calib::{Mac, drift::Status};
-use espion_proto::cam::PtpPort;
+use espion_proto::cam::{LedStatus, PtpPort};
 use espion_server::{pipeline::BoardHealth, session::LinkStatus};
 
 use crate::{
@@ -398,6 +398,27 @@ fn details(
                     None,
                     CHIP_TEMP_TIP,
                 );
+            }
+            if let Some(l) = b.state.and_then(|s| s.leds) {
+                group(ui, "LEDs");
+                let (tone, text) = ident::led_text(l.status);
+                kv(
+                    ui,
+                    "State",
+                    capital(text),
+                    Some(tone),
+                    "The infrared LEDs around the lens, which light the markers. After a fault \
+                     they stay off until the LEDs switch is turned off and on",
+                );
+                if l.status == LedStatus::On {
+                    kv(
+                        ui,
+                        "Flash",
+                        fmt::ms(i64::from(l.pulse_ns)),
+                        None,
+                        "How long they light each frame: it follows the exposure, at most 0.5 ms",
+                    );
+                }
             }
             group(ui, "Clock");
             match b.ptp() {

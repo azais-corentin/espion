@@ -332,6 +332,8 @@ impl Engine {
         if cut {
             det.frames_skipped = det.frames_skipped.wrapping_add(1);
             det.frames_cut = det.frames_cut.wrapping_add(1);
+            // Too bright to count as nothing seen.
+            self.exposure_peak = Some(u8::MAX);
             follow(det, format, background);
             self.detect_slot.lock().pool.push(blobs);
             return;
@@ -693,6 +695,7 @@ impl Engine {
                 Op::SetCamera(c) => self.set_camera(&c, now),
                 Op::SetStream(s) => self.set_stream(s, now),
                 Op::SetDetect(d) => self.set_detect(d),
+                Op::SetLeds(_) => Err(CamError::NoLeds),
             },
         };
         self.last = Some((src, req, reply));
@@ -799,6 +802,8 @@ impl Engine {
             mac: self.sensor.mac(),
             imu: self.sensor.imu(now),
             chip_temp_mc: Some(super::CHIP_TEMP_MC),
+            // The simulated scene lights its markers whatever is asked.
+            leds: None,
         }
     }
 }

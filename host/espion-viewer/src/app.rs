@@ -58,7 +58,7 @@ pub struct UiState {
     pub pictures: cameras2d::Pictures,
 }
 
-/// What the 3D view and the camera panels draw.
+/// What the 3D view and the camera panels draw, and what the live cameras do for it.
 #[derive(Debug, Clone, Copy)]
 pub struct Layers {
     pub truth: bool,
@@ -69,6 +69,8 @@ pub struct Layers {
     pub video: bool,
     /// The live cameras are exposed for the room's light, for their pictures.
     pub room_light: bool,
+    /// The live cameras light their frames with their IR LEDs.
+    pub leds: bool,
     pub legend: bool,
     /// The legend is folded to its title (`None`: folded in a small view, open otherwise).
     pub legend_folded: Option<bool>,
@@ -146,6 +148,7 @@ impl App {
                     coverage: true,
                     video,
                     room_light: video,
+                    leds: true,
                     legend: true,
                     legend_folded: None,
                     panel: false,
@@ -165,6 +168,7 @@ impl App {
             right_w: 420.0,
         };
         app.send_video();
+        app.send(Command::Leds(app.state.layers.leds));
         app
     }
 
@@ -897,13 +901,16 @@ impl App {
             "Drag to share the height between the 3D view and the cameras; double-click to reset",
         );
 
-        let before = (self.state.layers.video, self.state.layers.room_light);
+        let before = self.state.layers;
         ui.scope_builder(UiBuilder::new().max_rect(rcams), |ui| {
             cameras2d::show(ui, &self.view, ident, &mut self.state);
         });
-        let now = &self.state.layers;
-        if (now.video, now.room_light) != before {
+        let now = self.state.layers;
+        if (now.video, now.room_light) != (before.video, before.room_light) {
             self.send_video();
+        }
+        if now.leds != before.leds {
+            self.send(Command::Leds(now.leds));
         }
         self.toasts(ui, area, ident);
     }

@@ -86,6 +86,16 @@ Measured on the boards: [cam-p4](../../firmware/cam-p4/README.md#camera-stream-o
 detection threshold can then cost a board some frames' blobs. `Session::finish` gives the exposure
 back; a program that is killed leaves it.
 
+## IR LEDs
+
+On in `run`, `calibrate` and the viewer (`Session::set_leds`), for the boards that have them. The boards light
+their synchronised frames and take one in 120 dark for the ambient mask. `Session::finish` turns them off, and
+the boards do it themselves 3 s after the last request. A board that can't light them (USB power, too hot, a
+fault) says so in its state; the viewer shows it.
+
+`tests/leds.rs` checks real boards: `ESPION_SECS=10 cargo test -p espion-server --release --test leds --
+--ignored --nocapture`. It stops at 52 °C on any board's chip.
+
 ## Deviations
 
 Deviations from the plan: the tracker is an alpha-beta filter (alpha 1: a seen marker is its

@@ -6,7 +6,7 @@ protocol version and updates this page and its changelog in the same commit.
 > **Status.** The tracking messages (`0x01`..`0x11`) are a draft, not implemented. Settled:
 > header, versioning (exact match), boards identified by their Ethernet MAC, Q11.5 blob
 > coordinates; their other fields may still change. The [camera stream](#camera-stream)
-> (`0x20`..`0x23`) is implemented (version 12). [Board management](#board-management) is
+> (`0x20`..`0x23`) is implemented (version 13). [Board management](#board-management) is
 > implemented too; it has its own magic and version.
 
 ## Transport (tracking)
@@ -31,7 +31,7 @@ protocol version and updates this page and its changelog in the same commit.
 | Offset | Size | Field | Meaning |
 |---|---|---|---|
 | 0 | 2 | magic | `0x45 0x53` (`"ES"`). Anything else is not an espion packet |
-| 2 | 1 | version | Protocol version, currently `11` |
+| 2 | 1 | version | Protocol version, currently `13` |
 | 3 | 1 | kind | Message kind (table below) |
 | 4 | … | body | [postcard](https://postcard.jamesmunns.com/wire-format)-encoded struct for (`version`, `kind`) |
 
@@ -137,7 +137,7 @@ tracking draft above.
 | Field | Type | Meaning |
 |---|---|---|
 | seq | `u32` | Sequence number, echoed by the response |
-| op | `Op` | `GetState`, `SetCamera(CameraSettings)`, `SetStream(StreamSettings)`, `SetDetect(DetectSettings)` or `Poll` |
+| op | `Op` | `GetState`, `SetCamera(CameraSettings)`, `SetStream(StreamSettings)`, `SetDetect(DetectSettings)`, `Poll` or `SetLeds(LedSettings)` |
 
 - `GetState` reads the state; `Poll` is the host's periodic keep-alive and reads the state
   (with its counters) too. Any valid request refreshes the destination and the timeout.
@@ -152,6 +152,7 @@ tracking draft above.
   in use (`EncoderState::quality`) to the set quality.
 - `SetDetect` is all or nothing: the threshold against the running sensor format, then the
   area bounds (`DetectSettings::check`), checked whether the automatic choices are on or not.
+- `SetLeds` turns the IR LEDs on or off ("IR LEDs" below); `NoLeds` from a board that drives none.
 - To go from JPEG to a RAW10 mode the host first sets a raw encoding, then the mode (and
   from a RAW10 mode to JPEG: the RAW8 mode first, then the encoding).
 
@@ -188,8 +189,14 @@ tracking draft above.
 | enabled | `bool` | Detect, and send `FrameBlobs` while a host polls, whether frames are sent or not |
 | auto_threshold | `bool` | Automatic threshold (below, "Detection"); `threshold` is kept for when it is turned off |
 | threshold | `u16` | Threshold with `auto_threshold` off, in the sensor format's units: 1..=255 RAW8, 1..=1023 RAW10. A mode change to the other format scales it (× 4 to RAW10, ÷ 4 to RAW8, at least 1) |
-| auto_area | `bool` | Automatic area filter: keep the blobs of at least 2 pixels (`AUTO_MIN_AREA`); `min_area` and `max_area` are kept for when it is turned off |
+| auto_area | `bool` | Automatic area filter: keep the blobs of 2 to 2000 pixels (`AUTO_MIN_AREA`, `AUTO_MAX_AREA`: more is a lit surface close by, not a marker, and takes the board longer to measure than a frame lasts); `min_area` and `max_area` are kept for when it is turned off |
 | min_area, max_area | `u16`, `u16` | Area bounds with `auto_area` off, pixels, both inclusive: 1 ≤ `min_area` ≤ `max_area` |
+
+`LedSettings`:
+
+| Field | Type | Meaning |
+|---|---|---|
+| enabled | `bool` | Light the triggered frames. Off at boot, and off again when no host has asked for 3 s (`STREAM_TIMEOUT_MS`) |
 
 ### `0x21` CamResponse (board → host)
 
@@ -215,6 +222,7 @@ tracking draft above.
 | mac | `[u8; 6]` | The board's Ethernet MAC: its identity, and the source of its address |
 | imu | `Option<ImuState>` | The accelerometer (below); `None` when the board has none (the ESP32-P4-ETH) |
 | chip_temp_mc | `Option<i32>` | Temperature of the board's processor chip (its die, not the board or the air), m°C; `None` when the board does not measure it (the ESP32-P4-ETH) |
+| leds | `Option<LedState>` | The IR LEDs (below); `None` when the board drives none (the ESP32-P4-ETH, the simulated boards) |
 
 `ModeInfo`: `sensor_clock_mhz: u8` (80 or 96), `exceeds_datasheet_clock: bool` (96 MHz),
 `hts: u16`, `vts: u16`, `psv: bool`, `frame_rate_mhz: u32` (at the nominal 24 MHz XVCLK),
@@ -300,13 +308,34 @@ timer):
 | Field | Type | Meaning |
 |---|---|---|
 | gpio | `u8` | The GPIO pad that carries the PPS |
-| mode | `PpsMode` | `Fixed { ctrl: u8 }`: the fixed PPS, `PPSCTRL0` 0..=15 (0: a 1 Hz pulse at each whole second, `n`: 2ⁿ⁻¹ Hz); `Flexible { interval_ns: u32, width_ns: u32 }`: a pulse train of that period and high time, started at a target time |
+| mode | `PpsMode` | `Fixed { ctrl: u8 }`: the fixed PPS, `PPSCTRL0` 0..=15 (0: a 1 Hz pulse at each whole second, `n`: 2ⁿ⁻¹ Hz in digital rollover, 2ⁿ Hz in binary); `Flexible { interval_ns: u32, width_ns: u32 }`: a pulse train of that period and high time, started at a target time |
 | tick_ps | `u32` | Tick of the capture timer, ps (25 000 for `PLL_F80M` / 2) |
 | captures | `u32` | Edges captured since boot. Wraps |
 | spacing_min_ticks, spacing_max_ticks | `u32`, `u32` | Shortest and longest spacing of consecutive captures, timer ticks: over the captures made since the previous state was made, each against the capture before it (which may be older); 0 when there is no such pair (no capture since, or the first one since boot). With the host polling faster than the PPS, most states carry 0 |
 
 A full `ptp` takes at most 108 bytes (`None`: 1), a full `imu` 21 (`None`: 1), `chip_temp_mc` 6
-(`None`: 1), so the largest response is 373 bytes, well within one datagram (1452).
+(`None`: 1), a full `leds` 20 (`None`: 1), so the largest response is 393 bytes, well within one datagram
+(1452).
+
+`LedState`, the board's IR LEDs:
+
+| Field | Type | Meaning |
+|---|---|---|
+| settings | `LedSettings` | As applied |
+| status | `LedStatus` | `Off` (as asked); `Waiting(LedWait)`; `Starting` (their supply is coming up); `On`; `Stopped(LedFault)` |
+| pulse_ns | `u32` | Length of their pulse with the exposure in use, ns |
+| supply_permille | `u16` | Their supply's set point, thousandths of its highest voltage; 0 while it is off |
+| headroom_mv | `u16` | The voltage left for their current regulator at the end of the last pulse, mV |
+| pulses | `u32` | Pulses since boot. Wraps |
+
+`LedWait`, over by itself except `PowerLost`: `Usb` (the board runs on USB, which cannot feed them),
+`PowerLost` (the PoE power dropped out since the board started, or an update ran: until it restarts),
+`NotTriggered` (no frame is triggered: the mode is not at 120 Hz or its window is short, or the camera is starting),
+`ShortExposure` (too short to regulate their current: under `cam::led_exposure_min`, 0.15 ms and 4 lines).
+
+`LedFault`, until the LEDs are turned off and on again: `Hot` (the board's chip, or its temperature can't be read), `NoSupply`,
+`NoCurrent`, `NoReading`, `LongPulse`, `LowSupply` (they need more than the supply's highest voltage),
+`Shorted` (they need less than its lowest).
 
 `ImuState`, the board's accelerometer:
 
@@ -334,6 +363,7 @@ A full `ptp` takes at most 108 bytes (`None`: 1), a full `imu` 21 (`None`: 1), `
 | Quality | `min: u8`, `max: u8` | JPEG quality outside `min..=max` (1..=100) |
 | Threshold | `min: u16`, `max: u16` | Detection threshold outside `min..=max` for the sensor format (1..=255 RAW8, 1..=1023 RAW10) |
 | Area | — | Detection area bounds: `min_area` below 1 or above `max_area` |
+| NoLeds | — | The board drives no LEDs |
 
 ### `0x22` FrameChunk (board → host)
 
@@ -442,7 +472,7 @@ detected frame.
 | Field | Type | Meaning |
 |---|---|---|
 | k | `u64` | Frame number since the frame epoch: the frame triggered at network time `T(k) = T0 + ⌊k · 10⁹ / 120⌋` ns ([timing.md](timing.md) section 3), the same `k` on every board for the same instant |
-| capture_ns | `u64` | Network time of the middle of the exposure, `T(k) + L + exposure / 2`, as the board's clock has it |
+| capture_ns | `u64` | Network time of the middle of the frame's light: of the LED pulse for a frame they lit, else of the exposure. `T(k) + L + length / 2`, as the board's clock has it |
 | locked | `bool` | The board's PTP clock and its PPS servo were both locked when the frame was triggered. A host does not triangulate with frames that are not |
 
 A blob is, all little-endian: `id`, `x`, `y` (`u32`), `width` (`u16`), `flux` (`u32`), `area`
@@ -558,7 +588,8 @@ The fake camera, which detects whole frames, sends one strip of the frame's heig
 - **Automatic exposure** (`CameraSettings::auto_exposure` on): at the end of every 100 ms
   (`AUTO_EXPOSURE_PERIOD_MS`) the board takes one step of
   `cam::auto_exposure(now, peak, cap)`, shared with the fake camera. `peak` is the highest
-  blob peak sent in the period (`None` without a blob). `cap` is `auto_exposure_cap(line_ns,
+  blob peak sent in the period (255 with a cut frame, which has more bright specks than the detector
+  can take; `None` without a blob). `cap` is `auto_exposure_cap(line_ns,
   max_exposure_lines)`: 0.5 ms (`AUTO_EXPOSURE_CAP_NS`, the product's LED pulse) in whole
   lines, within the mode's longest exposure. It holds with no blob or a peak within
   200..=240 (`AUTO_EXPOSURE_LOW`, `AUTO_EXPOSURE_HIGH`). Otherwise it aims lines × gain at
@@ -569,6 +600,12 @@ The fake camera, which detects whole frames, sends one strip of the frame's heig
   within a sixteenth of the aim, finer than the band, so the step does not jump over the band
   even at exposures of a few lines, where one line is coarser than the band. Exposure and gain
   go to the sensor without restarting the stream.
+- **IR LEDs** (`Op::SetLeds`): lit with the triggered frames. A pulse starts with the exposure and ends
+  4 lines before it, at most 0.5 ms long (`AUTO_EXPOSURE_CAP_NS`), so the light follows the exposure.
+  With `k % 120 == 119` (`DARK_EVERY`) the frame is taken without them on every board and flagged
+  `DARK`: what it shows is not a marker. With the LEDs on, the automatic exposure stays long enough
+  to regulate their current. The board alone decides whether they may run (power, temperature,
+  faults) and says so in `State::leds`.
 
 ## Board management
 
@@ -641,3 +678,4 @@ the lines still don't come, the board no longer has them (it keeps the last 32 K
 | 10 | Camera stream: each board has its own link-local address, the modified EUI-64 of its MAC (`cam::link_local`), instead of the fixed `fe80::4553:9281`, and hosts find the boards with a request to `ff02::1` (`DISCOVERY_GROUP`). `State` gains `mac: [u8; 6]` and `imu: Option<ImuState>` (gravity in the camera's axes, µg, and the bump count) last. `FrameBlobs` gains `sync: Option<FrameSync>` (`k` since the frame epoch, network time of mid-exposure, locked) before the blobs, and the flag `DARK` (bit 2); a datagram carries at most 63 blobs instead of 64. Everything else of version 9 stays |
 | 11 | Camera stream: `StreamSettings` gains `max_kbps: u32` last (the most the frame chunks may take of the link; 0: no limit), which the board keeps by pacing its chunks. Everything else of version 10 stays |
 | 12 | Camera stream: `State` gains `chip_temp_mc: Option<i32>` last (the temperature of the board's processor chip, m°C). Everything else of version 11 stays |
+| 13 | Camera stream: `Op::SetLeds(LedSettings)` and `State::leds: Option<LedState>` (last), the board's IR LEDs; `CamError` gains `NoLeds` (last); `FrameSync::capture_ns` is the middle of the LED pulse for a frame they lit. The automatic area filter gains an upper bound (2000 pixels), and a cut frame counts as saturated for the automatic exposure. Everything else of version 12 stays |

@@ -7,7 +7,7 @@
 
 use std::{collections::VecDeque, sync::Arc};
 
-use espion_proto::cam::{Blob, Encoding, FrameChunk, WIRE_OVERHEAD, chunk_count};
+use espion_proto::cam::{Blob, DARK_EVERY, Encoding, FrameChunk, WIRE_OVERHEAD, chunk_count};
 
 /// Blob sets kept to be paired with the picture of their frame, which arrives after them: more
 /// than the frames a picture is behind.
@@ -29,6 +29,10 @@ pub struct Spots {
     pub width: u16,
     pub height: u16,
     pub blobs: Vec<Blob>,
+    /// The boards left it dark, to see the ambient light ([`FrameBlobs::DARK`]).
+    ///
+    /// [`FrameBlobs::DARK`]: espion_proto::cam::FrameBlobs::DARK
+    pub dark: bool,
     /// When it arrived (host clock).
     pub at_ns: u64,
 }
@@ -98,6 +102,8 @@ pub struct Video {
     /// The newest frame number a chunk had.
     newest: Option<u32>,
     recent: VecDeque<Arc<Spots>>,
+    /// The last frame known to be dark.
+    dark: Option<u32>,
     picture: Option<Arc<Picture>>,
     health: VideoHealth,
     /// Where the current rate period started: its time, the bytes and whole pictures then.
@@ -124,7 +130,19 @@ impl Video {
         if self.recent.len() == RECENT {
             self.recent.pop_front();
         }
+        if s.dark {
+            self.dark = Some(s.frame);
+        }
         self.recent.push_back(Arc::new(s));
+    }
+
+    /// Whether a frame whose blobs did not arrive is dark: every [`DARK_EVERY`]th is, while the
+    /// last ones were.
+    fn dark_by_turn(&self, frame: u32) -> bool {
+        self.dark.is_some_and(|d| {
+            let since = u64::from(frame.wrapping_sub(d));
+            since <= 3 * DARK_EVERY && since.is_multiple_of(DARK_EVERY)
+        })
     }
 
     /// A chunk, arrived at `at_ns` in a datagram of `datagram` bytes.
@@ -178,13 +196,21 @@ impl Video {
             && let Some(p) = self.partial.take()
         {
             self.health.whole += 1;
+            let spots = self.recent.iter().find(|s| s.frame == p.frame).cloned();
+            // A dark frame among the lit ones would only blink.
+            if spots
+                .as_ref()
+                .map_or_else(|| self.dark_by_turn(p.frame), |s| s.dark)
+            {
+                return;
+            }
             self.picture = Some(Arc::new(Picture {
                 frame: p.frame,
                 generation: p.generation,
                 width: p.width,
                 height: p.height,
                 jpeg: p.jpeg,
-                spots: self.recent.iter().find(|s| s.frame == p.frame).cloned(),
+                spots,
                 at_ns,
             }));
         }
@@ -264,6 +290,7 @@ mod tests {
             width: 640,
             height: 400,
             blobs: Vec::new(),
+            dark: false,
             at_ns,
         }
     }
@@ -282,6 +309,29 @@ mod tests {
         // Its chunks again: already done.
         send(&mut v, 11, 8, &file, &[]);
         assert_eq!((v.health().whole, v.health().cut), (1, 0));
+    }
+
+    #[test]
+    fn a_dark_frames_picture_is_not_shown() {
+        let file = vec![7u8; 3000];
+        let mut v = Video::default();
+        for frame in 1..=2 {
+            v.blobs(Spots {
+                dark: frame == 2,
+                ..spots(frame, 0)
+            });
+            send(&mut v, u64::from(frame), frame, &file, &[]);
+        }
+        assert_eq!(v.picture().unwrap().frame, 1);
+        assert_eq!((v.health().whole, v.health().cut), (2, 0));
+        // The next dark one, its blobs lost; then the one after it.
+        send(&mut v, 3, 122, &file, &[]);
+        assert_eq!(v.picture().unwrap().frame, 1);
+        send(&mut v, 4, 123, &file, &[]);
+        assert_eq!(v.picture().unwrap().frame, 123);
+        // None was dark for long: the LEDs are off.
+        send(&mut v, 5, 482, &file, &[]);
+        assert_eq!(v.picture().unwrap().frame, 482);
     }
 
     #[test]

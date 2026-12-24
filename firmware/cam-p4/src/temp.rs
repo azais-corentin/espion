@@ -10,6 +10,8 @@
 //! esp-hal keeps to itself (`soc/esp32p4/regi2c.rs`, followed here) and uses when an ADC is set
 //! up. So [`start`] comes once, after the ADCs, and nothing touches that bus later.
 
+use core::sync::atomic::{AtomicBool, Ordering};
+
 use embassy_time::{Duration, Timer};
 use esp_hal::efuse;
 
@@ -28,6 +30,9 @@ const TSENS_DAC: u32 = 6;
 /// After the sensor's start (ESP-IDF waits 300 µs).
 const SETTLE: Duration = Duration::from_millis(1);
 
+/// [`start`] found the sensor working.
+static WORKS: AtomicBool = AtomicBool::new(false);
+
 /// Starts the sensor and logs `chip.temp`.
 pub async fn start() {
     critical_section::with(|_| {
@@ -45,9 +50,11 @@ pub async fn start() {
     });
     Timer::after(SETTLE).await;
     let range = critical_section::with(|_| analog(TSENS_DAC, None)) & 0x0f;
-    let t = milli_celsius();
+    let t = convert(raw(), calibration());
+    let works = raw() != 0 && range == RANGE_DAC && (-20_000..=110_000).contains(&t);
+    WORKS.store(works, Ordering::Relaxed);
     check!(
-        Verdict::of(range == RANGE_DAC && (-20_000..=110_000).contains(&t)),
+        Verdict::of(works),
         "chip.temp",
         "-",
         "chip at {}.{} C (raw {}, calibration {} x 0.1 C, range {})",
@@ -59,9 +66,11 @@ pub async fn start() {
     );
 }
 
-/// The chip's temperature now, m°C, in steps of 0.44 °C.
-pub fn milli_celsius() -> i32 {
-    convert(raw(), calibration())
+/// The chip's temperature now, m°C, in steps of 0.44 °C. `None`: the sensor does not work (it
+/// failed its check, or gives nothing).
+pub fn milli_celsius() -> Option<i32> {
+    let raw = raw();
+    (WORKS.load(Ordering::Relaxed) && raw != 0).then(|| convert(raw, calibration()))
 }
 
 fn raw() -> u8 {

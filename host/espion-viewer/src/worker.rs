@@ -105,6 +105,8 @@ pub enum Command {
         on: bool,
         room_light: bool,
     },
+    /// Live: the cameras light their frames with their IR LEDs ([`Session::set_leds`]).
+    Leds(bool),
     /// The truth's score starts over.
     ResetScore,
 }
@@ -356,7 +358,8 @@ impl Core {
             | Command::Speed(_)
             | Command::Loop(_)
             // The live session's own.
-            | Command::Video { .. } => {}
+            | Command::Video { .. }
+            | Command::Leds(_) => {}
         }
         self.flush();
     }
@@ -618,6 +621,7 @@ fn live(
                     session.set_video(on);
                     session.set_room_light(room_light);
                 }
+                Ok(Command::Leds(on)) => session.set_leds(on),
                 Ok(c) => core.command(c, session.pipeline_mut()),
                 Err(TryRecvError::Empty) => break,
                 // The window went: finish the recording.

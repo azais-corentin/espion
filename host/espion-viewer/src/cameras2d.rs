@@ -56,7 +56,7 @@ const LEGEND_ITEMS: [&str; 3] = [
 ];
 
 /// The width of the live pictures' switches in the legend, points.
-const VIDEO_SWITCHES: f32 = 190.0;
+const VIDEO_SWITCHES: f32 = 262.0;
 
 /// The cameras' newest pictures as textures.
 #[derive(Default)]
@@ -834,6 +834,18 @@ fn legend(ui: &mut Ui, view: &View, s: &mut UiState, strip: Rect) {
         );
         ui.scope_builder(egui::UiBuilder::new().max_rect(rest), |ui| {
             ui.horizontal_centered(|ui| {
+                // The simulated cameras have none to turn off.
+                if view
+                    .boards
+                    .iter()
+                    .any(|b| b.state.is_some_and(|s| s.leds.is_some()))
+                {
+                    widgets::toggle(ui, &mut s.layers.leds, "LEDs").on_hover_text(
+                        "Light the markers with the cameras' own infrared LEDs, in flashes of at \
+                         most 0.5 ms with each frame. They are invisible: don't look into them \
+                         from close by.",
+                    );
+                }
                 widgets::toggle(ui, &mut s.layers.video, "Video").on_hover_text(
                     "Each camera's live picture. The cameras share this computer's network link \
                      equally: a camera with a detailed picture sends it in lower quality.",

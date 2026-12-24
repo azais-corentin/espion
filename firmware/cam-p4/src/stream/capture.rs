@@ -19,10 +19,14 @@ use ov9281::{Gain, Mode, limits};
 use super::camera::{self, Camera, Controls, StartError};
 use super::detect::{self, Meta};
 use super::frames::{FrameBuf, Pool};
+use crate::sync::trigger;
+
 use super::{CMDS, CaptureResources, Cmd, DONE, HOST, JOB, Job, OFF, Payload, jpeg, shared};
 
 /// How long to wait before the next start when one failed.
 const RETRY: Duration = Duration::from_secs(1);
+/// Starts that fail in a row before the module is turned off and on.
+const STARTS_MAX: u8 = 5;
 /// The service period.
 const TICK: Duration = Duration::from_millis(1);
 /// Ticks between two looks at core 1's stack.
@@ -77,33 +81,76 @@ async fn run(res: &mut CaptureResources) {
         return refuse(CamError::Receiver).await;
     };
     res.spawner.spawn(detect::task().unwrap());
-    // SAFETY: the boot's camera test is over and gave I2C1 up; nothing else uses it.
-    let i2c = unsafe { I2C1::steal() };
-    let Some(sensor) = crate::camera::power_on(i2c, &mut res.pins).await else {
-        log::error!("stream: no OV9281 on SCCB, no frames");
-        return refuse(CamError::SensorBus).await;
-    };
-    // FW-18: the module's MIPI PHY runs from LDO VO3.
-    if let Err(e) = enable_ldo(LdoChannel::Vo3, 2500) {
-        log::error!("stream: LDO VO3 2.5 V: {e:?}, no frames");
-        return refuse(CamError::Receiver).await;
-    }
-    Timer::after_millis(1).await;
     let Some(work) = res.work.take() else { return };
-    let mut c = Capture {
-        cam: Camera::new(sensor, core1, res.pool.buffers()),
+    let mut kept = Kept {
+        parts: camera::Parts::new(core1, res.pool.buffers()),
         mode: res.mode,
         controls: res.controls,
-        frames_seen: 0,
-        errors_seen: 0,
-        pool: res.pool,
         work,
-        run: None,
-        pushed: None,
-        ticks: 0,
-        mhz: esp_hal::clock::cpu_clock().as_mhz(),
     };
-    c.run().await;
+    let mut silent = false;
+    // Once per power cycle of the module (FW-20), until [`Cmd::Off`].
+    loop {
+        // SAFETY: the boot's camera test is over and gave I2C1 up; nothing else uses it, and the
+        // sensor of the turn before is dropped.
+        let i2c = unsafe { I2C1::steal() };
+        if let Some(sensor) = crate::camera::power_on(i2c, &mut res.pins).await {
+            silent = false;
+            // FW-18: the module's MIPI PHY runs from LDO VO3.
+            if let Err(e) = enable_ldo(LdoChannel::Vo3, 2500) {
+                log::error!("stream: LDO VO3 2.5 V: {e:?}, no frames");
+                return refuse(CamError::Receiver).await;
+            }
+            Timer::after_millis(1).await;
+            let mut c = Capture {
+                cam: Camera::new(sensor, kept.parts),
+                mode: kept.mode,
+                controls: kept.controls,
+                frames_seen: 0,
+                errors_seen: 0,
+                pool: res.pool,
+                work: kept.work,
+                run: None,
+                pushed: None,
+                ticks: 0,
+                mhz: esp_hal::clock::cpu_clock().as_mhz(),
+            };
+            if c.run().await == End::Off {
+                return;
+            }
+            log::warn!("stream: the camera does not start, turning it off and on");
+            kept = Kept {
+                parts: c.cam.into_parts(),
+                mode: c.mode,
+                controls: c.controls,
+                work: c.work,
+            };
+        } else if !silent {
+            silent = true;
+            log::error!("stream: no OV9281 on SCCB, no frames; trying again every second");
+        }
+        res.pins.power_off();
+        if let Either::First(()) = select(refuse(CamError::SensorBus), Timer::after(RETRY)).await {
+            return;
+        }
+    }
+}
+
+/// What outlives a power cycle of the camera.
+struct Kept {
+    parts: camera::Parts,
+    mode: Mode,
+    controls: Controls,
+    work: detect::Work,
+}
+
+/// Why [`Capture::run`] ended.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum End {
+    /// [`Cmd::Off`].
+    Off,
+    /// The camera did not start [`STARTS_MAX`] times in a row.
+    Failed,
 }
 
 /// The run going on.
@@ -160,28 +207,49 @@ struct Delivery {
 }
 
 impl Capture<'_> {
-    /// Captures until [`Cmd::Off`], then stops the camera and core 1's job.
+    /// Captures until [`Cmd::Off`], or until the camera no longer starts; then stops the camera
+    /// and core 1's job.
     #[allow(
         clippy::large_stack_frames,
         reason = "the capture task's loop: its future lives in the task's static storage, and its \
         poll frame (a camera start's) is on the main stack"
     )]
-    async fn run(&mut self) {
+    async fn run(&mut self) -> End {
+        let mut failed = 0;
         loop {
             // Without core 1 there are no frames (it copies the strips), only answers.
             if shared(|s| s.detect.fault) {
                 self.stop().await;
-                return refuse(CamError::Receiver).await;
+                refuse(CamError::Receiver).await;
+                return End::Off;
             }
-            let wait = if self.cam.running().is_none() && self.start().await.is_err() {
-                RETRY
-            } else {
+            let wait = if self.cam.running().is_some() {
+                failed = 0;
                 TICK
+            } else {
+                let triggers = trigger::triggered();
+                match self.start().await {
+                    Ok(()) => TICK,
+                    // Nothing triggered the camera, which is no fault of its.
+                    Err(StartError::NoFirstFrame)
+                        if self.mode.trigger().is_some() && trigger::triggered() == triggers =>
+                    {
+                        RETRY
+                    }
+                    Err(_) => {
+                        failed += 1;
+                        if failed >= STARTS_MAX {
+                            self.stop().await;
+                            return End::Failed;
+                        }
+                        RETRY
+                    }
+                }
             };
             match select(CMDS.receive(), Timer::after(wait)).await {
                 Either::First(Cmd::Off) => {
                     self.stop().await;
-                    return;
+                    return End::Off;
                 }
                 Either::First(cmd) => self.command(cmd).await,
                 Either::Second(()) => {
@@ -263,6 +331,7 @@ impl Capture<'_> {
                 s.detect_format = format;
             }
             s.ae_cap = cam::auto_exposure_cap(self.mode.line_ns(), self.mode.max_exposure_lines());
+            s.led_min = cam::led_exposure_min(self.mode.line_ns());
             s.detect.available = true;
             s.live = Some(jpeg::LiveRun {
                 id,
@@ -380,11 +449,15 @@ impl Capture<'_> {
                     gain: Gain::from_sixteenths(e.gain_sixteenths),
                     ..self.controls
                 };
-                if self.cam.running().is_some()
-                    && self.cam.set_controls(&self.mode, &c).await.is_ok()
-                {
+                if self.cam.running().is_none() {
+                    return;
+                }
+                if self.cam.set_controls(&self.mode, &c).await.is_ok() {
                     self.controls = c;
                     self.publish_exposure();
+                } else {
+                    // It may have taken a part.
+                    let _ = self.cam.set_controls(&self.mode, &self.controls).await;
                 }
             }
             // A step queued before the automatic exposure was turned off (or a request
@@ -450,6 +523,12 @@ impl Capture<'_> {
             run.last_frame = Some(r.frame);
             let copied = r.buffer != NO_BUFFER;
             let age_us = u64::from(espion_core1::age(r.queued_at) / mhz);
+            let place = exposure_ns.and_then(|e| {
+                crate::sync::trigger::frame(
+                    Instant::from_micros(now.as_micros().saturating_sub(age_us)),
+                    e,
+                )
+            });
             let d = Delivery {
                 number: run.base.wrapping_add(r.frame),
                 generation: shared(|s| s.generation),
@@ -461,9 +540,8 @@ impl Capture<'_> {
                     number: d.number,
                     generation: d.generation,
                     timestamp_us: d.timestamp_us,
-                    sync: exposure_ns.and_then(|e| {
-                        crate::sync::trigger::frame(Instant::from_micros(d.timestamp_us), e)
-                    }),
+                    sync: place.map(|p| p.0),
+                    dark: place.is_some_and(|p| p.1),
                     lost,
                     width,
                     height,

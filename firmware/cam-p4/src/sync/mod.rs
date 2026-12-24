@@ -19,6 +19,7 @@ use espion_proto::cam::{
 };
 use statime::observability::port::PortState;
 
+use crate::boost::Boost;
 use crate::net::stamp;
 use crate::pps::{self, Pps};
 use crate::{chip, logs};
@@ -26,13 +27,14 @@ use crate::{chip, logs};
 pub use port::PSRAM_LEN;
 
 /// Starts PTP on `stack` and the servo on the PPS capture the boot check leaves; `psram`:
-/// [`PSRAM_LEN`] bytes.
+/// [`PSRAM_LEN`] bytes. `boost`: the LEDs' supply.
 pub fn start(
     spawner: Spawner,
     stack: Stack<'static>,
     mut pps: Pps,
     etm: Etm,
     psram: &'static mut [u8],
+    boost: Option<Boost>,
 ) {
     // It logs what it receives at `info`, and as warnings the Delay_Resps that come after the next
     // Delay_Req, which goes out at random times: nothing is wrong with those.
@@ -46,7 +48,7 @@ pub fn start(
         return;
     };
     port::start(spawner, stack, clock, chip::mac(), psram);
-    spawner.spawn(trigger::task(hw).unwrap());
+    spawner.spawn(trigger::task(hw, boost).unwrap());
 }
 
 /// The PTP part of the camera stream's state; `None` before the port's first report.

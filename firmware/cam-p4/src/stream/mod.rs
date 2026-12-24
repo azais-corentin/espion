@@ -5,7 +5,7 @@
 //!
 //! The port opens once the self-test is over and the image is confirmed ([`start`]). The camera
 //! and core 1 stay off until the first host asks, so a board nobody watches is in bring-up
-//! mode's quiet state. The LEDs and the boost are not touched: they stay off.
+//! mode's quiet state. The LEDs stay off until a host turns them on ([`leds_wanted`], `crate::leds`).
 //!
 //! The network, the stream's tasks and every interrupt run on core 0's executor; core 1, bare,
 //! reads the camera's strips: it detects blobs on them, copies them into frame buffers in PSRAM
@@ -54,8 +54,9 @@ use esp_hal::peripherals::{CPU_CTRL, VDMA_CH1};
 use esp32p4_pie::Pie;
 use espion_proto::cam::{
     CAM_PORT, CamError, CameraSettings, Counters, DetectSettings, DetectState, EncodeSpan,
-    EncoderState, Encoding, Exposure, Format, FrameTiming, MAX_DATAGRAM, Message, Op, Readout,
-    Reply, Request, Response, STREAM_TIMEOUT_MS, State, StreamSettings, TestPattern,
+    EncoderState, Encoding, Exposure, Format, FrameTiming, LedSettings, LedState, MAX_DATAGRAM,
+    Message, Op, Readout, Reply, Request, Response, STREAM_TIMEOUT_MS, State, StreamSettings,
+    TestPattern,
 };
 use ov9281::Mode;
 use static_cell::{ConstStaticCell, StaticCell};
@@ -178,6 +179,12 @@ struct Shared {
     exposure: Exposure,
     /// The automatic exposure's cap in the running mode, lines (0: no mode running yet).
     ae_cap: u16,
+    /// A host turned the LEDs on.
+    leds: bool,
+    /// One turned them off since the last [`leds_wanted`].
+    leds_cleared: bool,
+    /// The shortest exposure whose pulse they can be regulated in, in the running mode, lines.
+    led_min: u16,
     /// The run going on, for the encode task (`None`: no mode running).
     live: Option<jpeg::LiveRun>,
 }
@@ -269,6 +276,9 @@ static SHARED: Mutex<RefCell<Shared>> = Mutex::new(RefCell::new(Shared {
         gain_sixteenths: DEFAULT_CAMERA.gain_sixteenths,
     },
     ae_cap: 0,
+    leds: false,
+    leds_cleared: false,
+    led_min: 0,
     live: None,
 }));
 
@@ -278,6 +288,15 @@ static SEND_BUSY_US: AtomicU32 = AtomicU32::new(0);
 
 fn shared<R>(f: impl FnOnce(&mut Shared) -> R) -> R {
     critical_section::with(|cs| f(&mut SHARED.borrow_ref_mut(cs)))
+}
+
+/// Whether a host wants the LEDs on (one that stops asking no longer does), and whether one turned
+/// them off since the last call.
+pub fn leds_wanted(now: Instant) -> (bool, bool) {
+    shared(|s| {
+        s.leds &= s.host_active(now);
+        (s.leds, core::mem::take(&mut s.leds_cleared))
+    })
 }
 
 /// Raised by every valid request: the capture task waits for the first.
@@ -446,6 +465,7 @@ pub async fn stop() {
     if set_phase(Phase::Stopped) != Phase::Running {
         return;
     }
+    shared(|s| s.leds = false);
     CMDS.send(Cmd::Off).await;
     if with_timeout(STOP_TIMEOUT, OFF.wait()).await.is_err() {
         log::error!("stream: the camera did not stop");
@@ -554,6 +574,15 @@ impl Control {
             Op::GetState | Op::Poll => Step::Done(Ok(())),
             Op::SetStream(s) => Step::Done(self.set_stream(*s)),
             Op::SetDetect(d) => Step::Done(self.set_detect(*d)),
+            Op::SetLeds(l) => Step::Done(if crate::leds::report().is_some() {
+                shared(|s| {
+                    s.leds = l.enabled;
+                    s.leds_cleared |= !l.enabled;
+                });
+                Ok(())
+            } else {
+                Err(CamError::NoLeds)
+            }),
             Op::SetCamera(c) => {
                 let mode = match check::validate(c, shared(|s| s.stream.encoding)) {
                     Ok(m) => m,
@@ -571,7 +600,11 @@ impl Control {
                         applied,
                         mode,
                     }
-                } else if controls != self.controls_in_use() {
+                } else if controls != self.controls_in_use()
+                    || (self.camera.auto_exposure && !applied.auto_exposure)
+                {
+                    // The second case: a step of the automatic exposure may be on its way to the
+                    // sensor, and these controls must come after it.
                     Step::Camera {
                         cmd: Cmd::Controls(controls),
                         applied,
@@ -666,6 +699,10 @@ impl Control {
 
     /// The state now; the detect time's mean and maximum cover the frames detected since the
     /// last state, and start again.
+    #[allow(
+        clippy::large_stack_frames,
+        reason = "once per request, on the main stack: the state is built here by value"
+    )]
     fn state(&self) -> State {
         let (stream, generation, counters, encoder, timing, detect, exposure) = shared(|s| {
             let (sum, n, max) = core::mem::take(&mut s.detect_us);
@@ -699,7 +736,18 @@ impl Control {
             ptp: crate::sync::state(),
             mac: chip::mac(),
             imu: None,
-            chip_temp_mc: Some(crate::temp::milli_celsius()),
+            chip_temp_mc: crate::temp::milli_celsius(),
+            leds: crate::leds::report().map(|r| LedState {
+                settings: LedSettings {
+                    enabled: shared(|s| s.leds),
+                },
+                status: r.status,
+                pulse_ns: r.pulse_ns,
+                supply_permille: (u32::from(r.duty) * 1000 / u32::from(crate::boost::PERIOD))
+                    as u16,
+                headroom_mv: u16::try_from(r.in_pulse_mv).unwrap_or(u16::MAX),
+                pulses: r.pulses,
+            }),
         }
     }
 }

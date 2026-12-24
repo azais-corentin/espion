@@ -1,7 +1,6 @@
 //! `LED_K_SENSE` (GPIO23, ADC1 channel 7): the LED sink's drain `LED_K` through the R70/R76
 //! divider, read at ATTEN3 with esp-hal's curve calibration (`docs/hardware/firmware-rules.md`
-//! FW-10). Bring-up mode reads it with the boost off; the headroom loop (FW-22) uses the same
-//! input later.
+//! FW-10), with the boost off here; the headroom loop (FW-22, `leds`) borrows it while the LEDs run.
 //!
 //! The ADC's own zero and top are checked on GPIO20 (ADC1 channel 4), which the board leaves
 //! unconnected: with only the pad's internal pull-down it sits at 0 V, with the pull-up at
@@ -133,9 +132,27 @@ impl LedKSense {
 
     /// One conversion, no rest before it: for a capture every few ms, where C48 has settled
     /// between conversions anyway.
-    #[cfg_attr(not(feature = "boost-test"), allow(dead_code))]
+    #[cfg(feature = "boost-test")]
     pub fn read_one(&mut self) -> Reading {
         Reading::at_pin(u32::from(self.adc.read_blocking(&mut self.pin)))
+    }
+
+    /// Starts one conversion, for [`Self::end`]. A result nobody took is dropped.
+    #[cfg(not(feature = "boost-test"))]
+    #[esp_hal::ram]
+    pub fn begin(&mut self) {
+        if self.adc.read_oneshot(&mut self.pin).is_ok() {
+            let _ = self.adc.read_oneshot(&mut self.pin);
+        }
+    }
+
+    /// The conversion [`Self::begin`] started, once it is over.
+    #[cfg(not(feature = "boost-test"))]
+    pub fn end(&mut self) -> Option<Reading> {
+        self.adc
+            .read_oneshot(&mut self.pin)
+            .ok()
+            .map(|mv| Reading::at_pin(u32::from(mv)))
     }
 
     /// The idle reading: with `BST_EN` low the boost is off, +32V idles near `+5V` minus D3's

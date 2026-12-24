@@ -161,7 +161,7 @@ at the end of the pulse stays in a band, whose edges are set in FW-22:
   (string at the pulse current − string at µA − 3 V + band) / largest step pulses, in which the LEDs
   are dim: the sink is starved, V(`LED_K`) is only I × (RDS(on) + R69), and Q1 dissipates less than
   in the band. The boost can't sink current, so only pulses lower +32V, by I_LED × t_pulse / C_bank
-  each. That is more than one duty tick even for the shortest pulse the loop accepts (0.1 ms,
+  each. That is more than one duty tick even for the shortest pulse the loop accepts (0.15 ms,
   FW-22), so stepping down one tick per pulse never leaves the duty far below the rail. On a bank
   left charged, the first pulses drain what is above the string's need, which is at most the band
   after a normal run. `firmware/cam-p4/src/headroom.rs` has the loop and a host simulation of it over
@@ -745,7 +745,8 @@ the backstop if the firmware itself fails ([Accepted risks](#accepted-risks)).
   2026-11-03).
 - **No temperature sensor.** TH1 was dropped to reuse its route for `LED_K_SENSE` (user decision
   2026-11-03); firmware bounds Q1's power from the drain voltage instead
-  ([Q1 protection](#q1-protection)).
+  ([Q1 protection](#q1-protection)). It also turns the LEDs off on the temperature of the P4's own sensor
+  (FW-25), which follows the board as a whole.
 - **C48 is small, not the 0.1 µF HDG §1.3.10 suggests at an ADC pin,** because 0.1 µF would not
   settle within the pulse ([LED_K sense](#led_k-sense)).
 - **`LED_K_SENSE` can drive current into an unpowered P4 pin** while C46/C47 hold charge after a

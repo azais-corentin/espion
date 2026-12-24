@@ -10,9 +10,9 @@ use std::{
 use anyhow::{Context, Result, anyhow};
 use eframe::egui::{self, Margin, Sense, Stroke, Ui, vec2};
 use espion_proto::cam::{
-    AUTO_MIN_AREA, CameraSettings, DetectSettings, Encoding, Format, JPEG_QUALITY_MAX,
-    JPEG_QUALITY_MIN, Op, Origin, PpsMode, PtpPort, PtpRollover, PtpSource, PtpTransport, Readout,
-    TestPattern,
+    AUTO_MAX_AREA, AUTO_MIN_AREA, CameraSettings, DetectSettings, Encoding, Format,
+    JPEG_QUALITY_MAX, JPEG_QUALITY_MIN, Op, Origin, PpsMode, PtpPort, PtpRollover, PtpSource,
+    PtpTransport, Readout, TestPattern,
 };
 use espion_server::link::addr;
 use espion_sim::board::{self, camera};
@@ -609,6 +609,7 @@ impl App {
                 Op::SetCamera(_) => "camera settings",
                 Op::SetStream(_) => "stream settings",
                 Op::SetDetect(_) => "detection settings",
+                Op::SetLeds(_) => "LEDs",
                 Op::GetState | Op::Poll => "request",
             };
             notice(
@@ -685,12 +686,12 @@ impl App {
             }
             changed |= switch(ui, "Automatic area filter", h, &mut d.auto_area)
                 .on_hover_text(format!(
-                    "Keeps the blobs of at least {AUTO_MIN_AREA} pixels: a lone hot pixel is \
+                    "Keeps the blobs of {AUTO_MIN_AREA} to {AUTO_MAX_AREA} pixels: a lone hot pixel is \
                      dropped. The bounds set below apply with this off."
                 ))
                 .changed();
             let (mut lo, mut hi) = if d.auto_area {
-                (AUTO_MIN_AREA, u16::MAX)
+                (AUTO_MIN_AREA, AUTO_MAX_AREA)
             } else {
                 (d.min_area, d.max_area)
             };

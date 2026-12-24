@@ -151,10 +151,16 @@ board's state.
 - The ring is on only while `STROBE ∧ LED_EN`:
   - **STROBE** (OV9281 output) is high during exposure, so light matches exposure exactly on every board with
     no firmware timing.
-  - **LED_EN** (P4) goes low for one **dark frame every N frames** (N from Config). Dark frames show ambient
-    IR (sun, lamps, reflections); the P4 builds a mask from them, and their packets carry a `dark` flag.
-- No continuous-on mode: bring-up and focusing use the strobed light. Default exposure **500 µs** = 6 % LED
-  duty at 120 Hz.
+  - **LED_EN** (P4) is raised by hardware (ETM) with the XVS edge and dropped by STROBE's falling edge.
+    Software arms it frame by frame, so a firmware that hangs leaves the LEDs dark.
+  - One frame in 120 (`k % 120 == 119`, the same on every board, so no board sees another's light) is a
+    **dark frame**: `LED_EN` stays low. It shows ambient IR (sun, lamps, reflections); its packet carries
+    the `dark` flag and the host builds a mask from it.
+- The light follows the exposure: STROBE starts with it and ends 4 lines before it, at most 0.5 ms after.
+  Two boards with different exposures light the marker around different instants: `capture_ns` is the
+  middle of each one's pulse.
+- No continuous-on mode: bring-up and focusing use the strobed light. The automatic exposure stays between
+  0.15 ms and **0.5 ms** of light (6 % LED duty at 120 Hz).
 - Firmware caps exposure at **0.5 ms** and drops `LED_EN` after any lit pulse longer than the
   exposure cap plus the 50 µs STROBE-versus-exposure tolerance
   ([hardware/firmware-rules.md](hardware/firmware-rules.md) FW-9). A hardware timeout in the gate

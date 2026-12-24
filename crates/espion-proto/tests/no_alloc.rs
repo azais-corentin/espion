@@ -9,9 +9,10 @@ use std::{
 use espion_proto::cam::{
     Blob, CHUNK_MAX, CamError, CameraSettings, Counters, DetectSettings, DetectState, DetectTiming,
     EncodeSpan, EncoderState, Encoding, Format, FrameBlobs, FrameChunk, FrameSync, FrameTiming,
-    ImuState, JpegRefusal, MAX_DATAGRAM, Message, ModeInfo, Op, Origin, PpsMode, PpsState,
-    PtpClock, PtpPort, PtpRollover, PtpSource, PtpStamps, PtpState, PtpTransport, Readout, Reply,
-    Request, Response, Span, State, StreamSettings, TestPattern, pack_blobs,
+    ImuState, JpegRefusal, LedSettings, LedState, LedStatus, MAX_DATAGRAM, Message, ModeInfo, Op,
+    Origin, PpsMode, PpsState, PtpClock, PtpPort, PtpRollover, PtpSource, PtpStamps, PtpState,
+    PtpTransport, Readout, Reply, Request, Response, Span, State, StreamSettings, TestPattern,
+    pack_blobs,
 };
 
 struct Counting;
@@ -158,6 +159,14 @@ fn encode_and_decode_allocate_nothing() {
             bumps: 3,
         }),
         chip_temp_mc: Some(48_420),
+        leds: Some(LedState {
+            settings: LedSettings { enabled: true },
+            status: LedStatus::On,
+            pulse_ns: 491_400,
+            supply_permille: 615,
+            headroom_mv: 740,
+            pulses: 12_345,
+        }),
     };
     let data = [0x5Au8; CHUNK_MAX];
     let frame_len = Encoding::Raw10.frame_bytes(1280, 800).unwrap() as u32;
@@ -196,6 +205,10 @@ fn encode_and_decode_allocate_nothing() {
         Message::Request(Request {
             seq: 6,
             op: Op::SetDetect(DetectSettings::DEFAULT),
+        }),
+        Message::Request(Request {
+            seq: 7,
+            op: Op::SetLeds(LedSettings { enabled: true }),
         }),
         Message::Blobs(FrameBlobs {
             frame: 79,

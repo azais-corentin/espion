@@ -323,6 +323,7 @@ impl Pipeline {
             width: f.width,
             height: f.height,
             blobs: f.blobs().collect(),
+            dark: f.flags & FrameBlobs::DARK != 0,
             at_ns,
         });
         b.spots = self.videos[i].spots().cloned();

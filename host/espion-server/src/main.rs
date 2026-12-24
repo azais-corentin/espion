@@ -207,6 +207,7 @@ mod calibrate {
             }
             tracing::info!("boards: {boards:?}");
             let mut session = Session::new(&boards, pipeline, None)?;
+            session.set_leds(true);
             let start = Instant::now();
             let mut frames = Vec::new();
             loop {
@@ -314,6 +315,7 @@ fn run(
         })
         .transpose()?;
     let mut session = Session::new(&boards, Pipeline::new(Config::default(), rig), record)?;
+    session.set_leds(true);
     let start = Instant::now();
     let mut out = Vec::new();
     let mut report = Report::default();

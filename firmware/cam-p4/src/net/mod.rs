@@ -311,6 +311,7 @@ async fn rx_guard() -> ! {
         if tries >= GUARD_TRIES {
             // For the log to leave.
             Timer::after(GUARD_EVERY).await;
+            crate::power::force_off();
             esp_hal::system::software_reset();
         }
     }

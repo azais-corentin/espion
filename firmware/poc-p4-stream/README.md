@@ -10,7 +10,7 @@ The `Stream` service (the default) streams the camera as greyscale JPEG from the
 encoder (`esp32p4-jpeg`), or raw, while core 1, started bare (`espion-core1`), takes each frame
 strip by strip: it copies the strips into a frame buffer for the stream and finds the IR
 markers on them, and the board sends their blobs, each with an ID it keeps from frame to frame
-(`FrameBlobs`, protocol version 11;
+(`FrameBlobs`, protocol version 13;
 [Detection on core 1](#detection-on-core-1)); the `Bench` service (the network test it was
 built on) stays selectable. Every service also runs PTP: the EMAC's IEEE 1588 clock steered
 by statime over UDP/IPv6 multicast with hardware timestamps, and its PPS captured through ETM
@@ -267,7 +267,7 @@ and without `accounting` alike.
 ## The camera stream
 
 `src/stream/`: the protocol of `espion_proto::cam` (`docs/protocol.md`, "Camera stream",
-version 11) on UDP 5009, behaving as the viewer's fake camera (`host/poc-viewer/src/fake.rs`,
+version 13) on UDP 5009, behaving as the viewer's fake camera (`host/poc-viewer/src/fake.rs`,
 the reference) does, with the real sensor, and the blob detector on core 1
 ([Detection](#detection-on-core-1)).
 

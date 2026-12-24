@@ -202,13 +202,13 @@ there can latch fibre mode, so GPIO28 keeps its internal pulls off (FW-11). Deta
   accepted as a backstop only (user decision 2026-11-02; window widened by the X7R C33, user
   decision 2026-11-09). The firmware keeps the sensor's strobe width within 0.5 ms; this rule, not the
   timeout, is the limit. [led.md](led.md#strobe-gating-and-timeout)
-  - **Expose longer than the pulse:** set STROBE's length by its own span (`Strobe::Pulse` in
-    `firmware/ov9281`) and the exposure at least 3 lines longer. With less, the sensor holds STROBE
+  - **Expose longer than the pulse:** set STROBE's length by its own span (`Strobe::Pulse` or
+    `Strobe::Within` in `firmware/ov9281`) and the exposure at least 3 lines longer. With less, the sensor holds STROBE
     12.4 µs past the exposure: the LEDs heat without lighting the picture, and pulses of one and two
     lines give no light in it (measured, `firmware/ov9281` README).
-  - **Pulse-width fault:** time every STROBE pulse from both edges (FW-16). If a lit pulse is
+  - **Pulse-width fault:** time every STROBE pulse (FW-16). If a lit pulse is
     longer than the pulse cap plus 50 µs, drive `LED_EN` low before the next frame and report;
-    raise it again only once the exposure is back within 0.5 ms. The 50 µs assumes STROBE's width
+    raise it again only once the host turns the LEDs off and on. The 50 µs assumes STROBE's width
     matches the set pulse within 50 µs, which [led.md](led.md#first-board-checks) check 5
     measures. At full boost output a run of pulses at the upper end of the timeout window would
     overheat Q1 beyond its 150 °C junction limit ([led.md](led.md#q1-protection)).
@@ -224,6 +224,14 @@ there can latch fibre mode, so GPIO28 keeps its internal pulls off (FW-11). Deta
     The ADC's ±15 mV error scales by the divider ratio at `LED_K`, which matters at the low end of
     the headroom band. The pin's time constant is (R70 ∥ R76) × C48, so a sample settles within
     the 0.1 ms sampling delay of FW-22.
+- **FW-24** `LED_EN` rises by hardware: the timer alarm that raises `XVS` raises it through ETM, and
+  STROBE's falling edge drops it. Software arms each frame and never raises it itself, so a firmware that
+  hangs leaves the LEDs dark, and a second STROBE pulse in a frame lights nothing. The PoE-loss power-down (FW-7)
+  turns the ETM channel off as well as the pad.
+- **FW-25** Chip temperature: at 52 °C on the P4's own sensor (user decision 2026-12-24), or when it can't be read, the
+  LEDs go off until
+  the host turns them off and on. The sensor is in U6, far from Q1 and the LEDs: it catches a board that is
+  too warm as a whole, not an LED or Q1 that overheats; FW-9 and FW-22 cover those.
 - **FW-22** Headroom loop: while the LEDs pulse, hold V(`LED_K`) at the end of each pulse in
   0.6–0.9 V by the `BST_EN` duty ([led.md](led.md#headroom-control); user decision 2026-11-03,
   design option 1b).
@@ -231,7 +239,7 @@ there can latch fibre mode, so GPIO28 keeps its internal pulls off (FW-11). Deta
     timed from the STROBE edge capture (FW-16) and the set exposure, and once more between
     pulses in the same frame, after the bank has recovered its droop and before the next pulse
     (the reference for the sink-off fault; recovery time in [led.md](led.md#recovery-and-start-up)).
-    Skip dark (LED-off) frames.
+    Skip dark (LED-off) frames. A reading taken outside its window is thrown away and the duty kept.
   - **Step** the duty after every lit pulse, as soon as it is sampled, so the boost has the rest of
     the frame. Below 0.6 V raise it by (0.75 V − V) over the nominal output step of one tick, at
     most 6 ticks: less than the band's width on any unit, so a step up can't jump over the band.
@@ -242,7 +250,7 @@ there can latch fibre mode, so GPIO28 keeps its internal pulls off (FW-11). Deta
     the pulse current, and the pulses raise it into the band. Until then the LEDs are dim and Q1
     is fully on; Q1 never sees more than the band. Keep the duty while the boost runs without
     pulses.
-  - **Pulses under 0.1 ms** can't be judged: hold the duty the loop last had V(`LED_K`) in the band
+  - **Pulses under 0.15 ms** can't be judged (0.1 ms to settle, and the last 0.05 ms): hold the duty the loop last had V(`LED_K`) in the band
     at, and don't light any before it has settled once (user decision 2026-12-23). A shorter pulse
     needs slightly less voltage (less droop), and Q1's mean power stays under P_limit at this duty
     even at full scale. A string that warms or cools meanwhile is not followed: let the loop
@@ -273,7 +281,8 @@ there can latch fibre mode, so GPIO28 keeps its internal pulls off (FW-11). Deta
     150 °C junction maximum, [led.md](led.md#q1-protection), which gives the droop and the
     current). It applies from the first pulse; in the band it must not trip on any unit in
     tolerance, reading error included. A loop stuck at full scale trips it on most units, well
-    before Q1 overheats. Above P_limit, shorten the exposure until it holds; if it can't, `LED_EN` low and report.
+    before Q1 overheats. Hold it as a mean: every frame earns P_limit × the frame period, at
+    most one pulse at full scale, and a pulse that costs more than was earned is left out.
 
 ### Ethernet and PTP
 
@@ -324,7 +333,10 @@ there can latch fibre mode, so GPIO28 keeps its internal pulls off (FW-11). Deta
 - **FW-16** `STROBE` = GPIO12: input, timed by hardware through ETM. Its rising edge
   (`GPIO_EVT_CHn_RISE_EDGE`) reloads a TIMG timer with 0 and its falling edge (`_FALL_EDGE`)
   captures it, so the timer's latch holds the last pulse's width (FW-9) to one tick, whatever the
-  interrupt latency. The GPIO interrupt counts the pulses at their end, which also works for a
+  interrupt latency. (At boot. In normal operation the `XVS` alarm reloads the timer instead, and the width is
+  the falling edge's time less the latency from `XVS` to `STROBE`, taken from the rising edge of an unlit
+  frame. The sensor pulses `STROBE` again a readout later: a count is of this frame only if it is less than the
+  time since the trigger, read after the latch.) The GPIO interrupt counts the pulses at their end, which also works for a
   pulse shorter than its latency; its time at the rising edge is enough for FW-22's sample. Never configure it as an output (U7 drives it).
 - **FW-17** SCCB on GPIO8 (SDA) / GPIO9 (SCL), ≤ 400 kHz, with the bus recovery of FW-20 at
   init. `CAM_EN` = GPIO10: **low powers the module, high turns it off** (pin 11 is an

@@ -161,19 +161,58 @@ pub struct Camera<'d> {
     running: Option<Mode>,
 }
 
-impl<'d> Camera<'d> {
-    /// `sensor` answers and is powered; core 1's copies fill `frames`. Once: the ring is taken
-    /// here.
-    pub fn new(sensor: Cam<'d>, core1: &'static mut Core1, frames: FrameBuffers) -> Self {
+/// A [`Camera`] without its sensor.
+pub struct Parts {
+    core1: &'static mut Core1,
+    ring: usize,
+    links: usize,
+    frames: FrameBuffers,
+    run: u32,
+}
+
+impl Parts {
+    /// Core 1's copies fill `frames`. Once: the ring is taken here.
+    pub fn new(core1: &'static mut Core1, frames: FrameBuffers) -> Self {
         Self {
-            sensor,
-            control: None,
             core1,
             ring: RING.take().0.as_mut_ptr() as usize,
             links: LINKS.take().as_mut_ptr() as usize,
             frames,
             run: 0,
+        }
+    }
+}
+
+impl<'d> Camera<'d> {
+    /// `sensor` answers and is powered.
+    pub fn new(sensor: Cam<'d>, parts: Parts) -> Self {
+        let Parts {
+            core1,
+            ring,
+            links,
+            frames,
+            run,
+        } = parts;
+        Self {
+            sensor,
+            control: None,
+            core1,
+            ring,
+            links,
+            frames,
+            run,
             running: None,
+        }
+    }
+
+    /// Gives the sensor up, once stopped.
+    pub fn into_parts(self) -> Parts {
+        Parts {
+            core1: self.core1,
+            ring: self.ring,
+            links: self.links,
+            frames: self.frames,
+            run: self.run,
         }
     }
 
@@ -292,6 +331,7 @@ impl<'d> Camera<'d> {
             .exposure_lines
             .clamp(limits::EXPOSURE_MIN, mode.max_exposure_lines());
         self.sensor.set_exposure(Exposure::lines(lines)).await?;
+        trigger::set_pulse(u32::from(mode.strobe().lines(lines)) * mode.line_ns());
         self.sensor.set_gain(c.gain).await?;
         self.sensor.set_test_pattern(c.pattern).await
     }

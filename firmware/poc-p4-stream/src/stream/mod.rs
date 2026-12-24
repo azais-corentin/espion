@@ -562,6 +562,7 @@ impl Control {
             Op::GetState | Op::Poll => Step::Done(Ok(())),
             Op::SetStream(s) => Step::Done(self.set_stream(*s)),
             Op::SetDetect(d) => Step::Done(self.set_detect(*d)),
+            Op::SetLeds(_) => Step::Done(Err(CamError::NoLeds)),
             Op::SetCamera(c) => {
                 let mode = match check::validate(c, shared(|s| s.stream.encoding)) {
                     Ok(m) => m,
@@ -682,6 +683,10 @@ impl Control {
 
     /// The state now; the detect time's mean and maximum cover the frames detected since the
     /// last state, and start again.
+    #[allow(
+        clippy::large_stack_frames,
+        reason = "a few times a second, on the main stack; the state is built here by value"
+    )]
     fn state(&self) -> State {
         let (stream, generation, counters, encoder, timing, detect, exposure) = shared(|s| {
             let (sum, n, max) = core::mem::take(&mut s.detect_us);
@@ -717,6 +722,7 @@ impl Control {
             // The ESP32-P4-ETH has no accelerometer.
             imu: None,
             chip_temp_mc: None,
+            leds: None,
         }
     }
 }

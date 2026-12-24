@@ -276,7 +276,9 @@ pub const fn auto_exposure_cap(line_ns: u32, max_lines: u16) -> u16 {
 ///
 /// - `now`: the exposure and gain in use.
 /// - `peak`: the highest [`Blob::peak`] of the blobs sent in the period (8-bit; a RAW10
-///   blob's top 8 bits); `None` when no blob was found.
+///   blob's top 8 bits); 255 when a frame's detection was stopped part-way
+///   ([`DetectState::frames_cut`]: more bright specks than it can take); `None` when no blob was
+///   found.
 /// - `cap_lines`: [`auto_exposure_cap`] of the mode.
 ///
 /// The exposure is first brought within `1..=cap_lines` and the gain within
@@ -324,6 +326,34 @@ pub const fn auto_exposure(now: Exposure, peak: Option<u8>, cap_lines: u16) -> E
     Exposure {
         lines: lines as u16,
         gain_sixteenths: gain as u8,
+    }
+}
+
+/// Shortest pulse of the IR LEDs, ns: the board cannot regulate their current in a shorter one.
+pub const LED_PULSE_MIN_NS: u32 = 150_000;
+
+/// Lines the IR LEDs' pulse ends before the exposure.
+pub const LED_SPARE_LINES: u16 = 4;
+
+/// Shortest exposure the IR LEDs work with, lines of `line_ns` ([`ModeInfo::line_ns`]); with a
+/// shorter one they wait ([`LedWait::ShortExposure`]).
+pub const fn led_exposure_min(line_ns: u32) -> u16 {
+    let line_ns = if line_ns == 0 { 1 } else { line_ns };
+    let lines = LED_PULSE_MIN_NS.div_ceil(line_ns) + LED_SPARE_LINES as u32;
+    clamp_u32(lines, 1, u16::MAX as u32) as u16
+}
+
+impl Exposure {
+    /// This step of [`auto_exposure`], kept long enough for the IR LEDs (`min_lines`:
+    /// [`led_exposure_min`]).
+    pub const fn lit(self, min_lines: u16) -> Self {
+        if self.lines >= min_lines {
+            return self;
+        }
+        Self {
+            lines: min_lines,
+            gain_sixteenths: GAIN_MIN,
+        }
     }
 }
 
@@ -560,6 +590,10 @@ impl StreamSettings {
 /// Smallest blob area (pixels) the automatic area filter keeps: a lone hot pixel is dropped.
 pub const AUTO_MIN_AREA: u16 = 2;
 
+/// Largest blob area (pixels) the automatic area filter keeps, about 50 pixels across: more is a
+/// lit surface close by, not a marker, and measuring it takes the board longer than a frame.
+pub const AUTO_MAX_AREA: u16 = 2000;
+
 /// The board's blob detection ([`Op::SetDetect`]): the blobs of every frame the detector takes,
 /// sent as [`FrameBlobs`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -574,7 +608,7 @@ pub struct DetectSettings {
     /// 1..=[`DetectSettings::threshold_max`]. A mode change to the other format scales it
     /// ([`DetectSettings::for_format`]).
     pub threshold: u16,
-    /// Automatic area filter: keep the blobs of at least [`AUTO_MIN_AREA`] pixels;
+    /// Automatic area filter: keep the blobs of [`AUTO_MIN_AREA`] to [`AUTO_MAX_AREA`] pixels;
     /// `min_area` and `max_area` are kept for when it is turned off.
     pub auto_area: bool,
     /// Smallest area kept with `auto_area` off, pixels, at least 1.
@@ -620,7 +654,7 @@ impl DetectSettings {
     /// The area bounds in use, pixels, both inclusive.
     pub const fn area_bounds(&self) -> (u16, u16) {
         if self.auto_area {
-            (AUTO_MIN_AREA, u16::MAX)
+            (AUTO_MIN_AREA, AUTO_MAX_AREA)
         } else {
             (self.min_area, self.max_area)
         }
@@ -650,6 +684,20 @@ impl DetectSettings {
     }
 }
 
+/// The board's IR LEDs ([`Op::SetLeds`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct LedSettings {
+    /// Light every triggered frame: a pulse that starts with the exposure and ends a little before
+    /// it, at most [`AUTO_EXPOSURE_CAP_NS`] long. One frame in [`DARK_EVERY`] stays dark
+    /// ([`FrameBlobs::DARK`]), the same one on every board. Off at boot, and off again when no
+    /// host asked for [`STREAM_TIMEOUT_MS`].
+    pub enabled: bool,
+}
+
+/// With the LEDs on, the frames whose [`FrameSync::k`] leaves `DARK_EVERY - 1` when divided by
+/// this are dark on every board.
+pub const DARK_EVERY: u64 = 120;
+
 /// The operation of a [`Request`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Op {
@@ -666,6 +714,8 @@ pub enum Op {
     /// Keep the stream alive and read the state (with its counters): the host's periodic
     /// request.
     Poll,
+    /// Turn the IR LEDs on or off ([`CamError::NoLeds`] from a board that drives none).
+    SetLeds(LedSettings),
 }
 
 /// Host to board (`0x20`).
@@ -907,7 +957,8 @@ pub struct PtpStamps {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum PpsMode {
     /// The fixed PPS of the PPS control field `PPSCTRL0` (0..=15): 0 is a 1 Hz pulse at each
-    /// whole second of the system time, `n` an output of 2ⁿ⁻¹ Hz (ESP-IDF `emac_hal`).
+    /// whole second of the system time, `n` an output of 2ⁿ⁻¹ Hz in digital rollover (ESP-IDF `emac_hal`), 2ⁿ Hz in binary
+    /// (measured).
     Fixed {
         /// The `PPSCTRL0` value.
         ctrl: u8,
@@ -981,6 +1032,72 @@ pub struct ImuState {
     pub bumps: u32,
 }
 
+/// Why the LEDs wait, though asked for ([`LedStatus::Waiting`]): they start by themselves once it
+/// is over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum LedWait {
+    /// The board runs on USB, which cannot feed them.
+    Usb,
+    /// The PoE power dropped out since the board started, or an update ran: until it restarts.
+    PowerLost,
+    /// No frame is triggered: the mode is not at 120 Hz, or the camera is starting.
+    NotTriggered,
+    /// The exposure is too short to regulate their current ([`led_exposure_min`]).
+    ShortExposure,
+}
+
+/// Why the board turned the LEDs off by itself ([`LedStatus::Stopped`]): until they are turned off
+/// and on again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum LedFault {
+    /// The board's chip is too hot, or its temperature cannot be read.
+    Hot,
+    /// Their supply does not come up, or their string is open.
+    NoSupply,
+    /// No current flows in the pulses.
+    NoCurrent,
+    /// Their voltage could not be read in the pulses.
+    NoReading,
+    /// A pulse was longer than allowed.
+    LongPulse,
+    /// They need more than the supply's highest voltage.
+    LowSupply,
+    /// They need less than the supply's lowest voltage: one is shorted.
+    Shorted,
+}
+
+/// What the LEDs do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum LedStatus {
+    /// Off, as asked.
+    Off,
+    /// Asked for, waiting for something.
+    Waiting(LedWait),
+    /// Their supply is coming up.
+    Starting,
+    /// Lit with the frames.
+    On,
+    /// Off after a fault.
+    Stopped(LedFault),
+}
+
+/// The board's IR LEDs ([`State::leds`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct LedState {
+    /// Settings as applied.
+    pub settings: LedSettings,
+    /// What they do now.
+    pub status: LedStatus,
+    /// Length of their pulse with the exposure in use, ns.
+    pub pulse_ns: u32,
+    /// Their supply's set point, thousandths of its highest voltage; 0 while it is off.
+    pub supply_permille: u16,
+    /// The voltage left for their current regulator at the end of the last pulse, mV.
+    pub headroom_mv: u16,
+    /// Pulses since boot. Wraps at `u32::MAX`.
+    pub pulses: u32,
+}
+
 /// The board's complete state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct State {
@@ -1011,6 +1128,8 @@ pub struct State {
     /// Temperature of the board's processor chip (its die, not the board or the air), m°C;
     /// `None` when the board does not measure it.
     pub chip_temp_mc: Option<i32>,
+    /// The IR LEDs; `None` when the board drives none.
+    pub leds: Option<LedState>,
 }
 
 /// Why the board refused a request. The first six mirror `ov9281::Error`, rates in
@@ -1098,6 +1217,8 @@ pub enum CamError {
     },
     /// Area bounds of the detection: `min_area` below 1 or above `max_area`.
     Area,
+    /// The board drives no LEDs.
+    NoLeds,
 }
 
 /// A rate in millihertz shown in hertz with three decimals.
@@ -1191,6 +1312,7 @@ impl fmt::Display for CamError {
             Self::Area => f.write_str(
                 "blob area bounds: the smallest must be at least 1 and at most the largest",
             ),
+            Self::NoLeds => f.write_str("this board drives no LEDs"),
         }
     }
 }
@@ -1433,8 +1555,9 @@ pub struct FrameSync {
     /// Frame number since the frame epoch: the frame triggered at network time
     /// `T(k) = T0 + ⌊k · 10⁹ / 120⌋` ns, the same `k` on every board for the same instant.
     pub k: u64,
-    /// Network time (PTP ns on the grandmaster's timescale) of the middle of the exposure:
-    /// `T(k) + L + exposure / 2`, as the board's clock has it.
+    /// Network time (PTP ns on the grandmaster's timescale) of the middle of the frame's light:
+    /// of the LED pulse for a frame they lit, else of the exposure. `T(k) + L + length / 2`, as
+    /// the board's clock has it.
     pub capture_ns: u64,
     /// The board's PTP clock and its PPS servo were both locked when the frame was
     /// triggered. A host does not triangulate with frames that are not.
