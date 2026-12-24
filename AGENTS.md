@@ -137,6 +137,9 @@ Instructions for coding agents working in this repo. Read `docs/architecture.md`
 
 ## Commits
 
+- Commit regularly: every self-contained step on its own, as soon as its checks pass (for firmware, on the
+  cameras too when the step changes what they do). Don't keep finished work uncommitted, and don't start the
+  next step on top of it. Pushing is the user's call.
 - Every commit follows [Conventional Commits](https://www.conventionalcommits.org/):
   `type(scope): description`, e.g. `fix(espion-cam): …`. The types are cocogitto's
   defaults; the allowed scopes are the `scopes` list in `cog.toml` (a commit may also have
