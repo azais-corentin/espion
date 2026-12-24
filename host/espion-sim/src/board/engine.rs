@@ -716,7 +716,7 @@ impl Engine {
     }
 
     fn set_camera(&mut self, c: &CameraSettings, now: Instant) -> Result<(), CamError> {
-        let mode = camera::validate(c, self.stream.encoding)?;
+        let mode = camera::validate(c, self.stream.encoding, self.sensor.triggers())?;
         let applied = camera::applied(c, &mode);
         if mode != self.mode {
             let layout = |c: &CameraSettings| (c.format, c.width, c.height, c.readout, c.origin);

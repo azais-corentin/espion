@@ -726,6 +726,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "cam-logic"
+version = "0.1.0"
+dependencies = [
+ "espion-proto",
+ "ov9281",
+]
+
+[[package]]
 name = "cc"
 version = "1.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1414,6 +1422,7 @@ dependencies = [
 name = "espion-sim"
 version = "0.1.0"
 dependencies = [
+ "cam-logic",
  "clap",
  "espion-calib",
  "espion-proto",

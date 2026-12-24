@@ -209,7 +209,8 @@ fn camera_settings(
         test_pattern: TestPattern::Off,
         auto_exposure: false,
     };
-    let mode = camera::build_mode(&c).map_err(|e| ConfigError(format!("sensor mode: {e}")))?;
+    let mode =
+        camera::build_mode(&c, true).map_err(|e| ConfigError(format!("sensor mode: {e}")))?;
     let lines = (f64::from(exposure_us) * 1000.0 / f64::from(mode.line_ns())).round() as u16;
     let c = CameraSettings {
         exposure_lines: lines.clamp(1, mode.max_exposure_lines()),

@@ -211,6 +211,10 @@ impl Sensor for SimSensor {
         }
     }
 
+    fn triggers(&self) -> bool {
+        true
+    }
+
     fn trigger(&self, after: Instant) -> Option<Trigger> {
         let sh = &*self.shared;
         let after_ns = sh.since(after).as_nanos() as u64;

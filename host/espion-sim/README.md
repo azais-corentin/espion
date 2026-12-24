@@ -10,10 +10,10 @@ rig that drives it. Host only; not part of the firmware.
 and poc-viewer share it. poc-viewer keeps only its scenes (the Lissajous markers, the
 simulated screen of the screen target).
 
-What moved, unchanged in behaviour:
+What moved:
 
-- `board::camera`: every check of a `SetCamera` with the `ov9281` driver, in the board's
-  order (`validate`: the mode, the CSI-2 receiver's geometry, the encoding, exposure and gain),
+- `board::camera`: every check of a `SetCamera`, the firmware's own (`firmware/cam-logic`, module
+  `camera`: the mode, the CSI-2 receiver's geometry and memory, the encoding, exposure and gain),
   the settings as applied and the mode as the wire carries it (`applied`, `mode_info`), and
   the figures poc-viewer's window shows (`build_mode`, `fastest_rates`, `slowest_rate`).
 - `Board::spawn(BoardConfig, Arc<dyn Sensor>)`: one socket and four threads (receiver, JPEG

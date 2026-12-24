@@ -67,10 +67,14 @@ fn raw8() -> FakeConfig {
 }
 
 /// Binned 640x400 with a fixed exposure.
-fn binned_640(format: Format, rate_hz: u32) -> CameraSettings {
+/// Binned: 640x400, in RAW10 the 512 wide the board has the memory for.
+fn binned(format: Format, rate_hz: u32) -> CameraSettings {
     CameraSettings {
         format,
-        width: 640,
+        width: match format {
+            Format::Raw8 => 640,
+            Format::Raw10 => 512,
+        },
         height: 400,
         readout: Readout::Binned,
         origin: None,
@@ -80,6 +84,15 @@ fn binned_640(format: Format, rate_hz: u32) -> CameraSettings {
         gain_sixteenths: 48,
         test_pattern: TestPattern::Off,
         auto_exposure: false,
+    }
+}
+
+/// RAW10 in the widest window the board has the memory for.
+fn raw10() -> CameraSettings {
+    CameraSettings {
+        format: Format::Raw10,
+        width: 1024,
+        ..fixed()
     }
 }
 
@@ -165,9 +178,9 @@ fn settings_are_applied_and_read_back() {
     let (_fake, client) = start(cfg());
     let want = CameraSettings {
         test_pattern: TestPattern::Bars,
-        ..binned_640(Format::Raw8, 250)
+        ..binned(Format::Raw8, 250)
     };
-    let mode = camera::validate(&want, Encoding::Raw8).unwrap();
+    let mode = camera::validate(&want, Encoding::Raw8, false).unwrap();
     let state = apply(&client, Command::SetCamera(want), |s| s.camera.width == 640);
     assert_eq!(state.camera, camera::applied(&want, &mode));
     assert_eq!(state.mode, camera::mode_info(&mode));
@@ -299,11 +312,7 @@ fn raw8_frames_arrive_bit_exact() {
 #[test]
 fn raw10_frames_arrive_bit_exact() {
     let (_fake, client) = start(raw8());
-    let raw10 = CameraSettings {
-        format: Format::Raw10,
-        ..fixed()
-    };
-    apply(&client, Command::SetCamera(raw10), |s| {
+    apply(&client, Command::SetCamera(raw10()), |s| {
         s.camera.format == Format::Raw10
     });
     let stream = StreamSettings {
@@ -315,7 +324,7 @@ fn raw10_frames_arrive_bit_exact() {
     });
     for _ in 0..5 {
         let f = next_frame(&client, state.generation);
-        assert_eq!(f.data.len(), 1280 * 800 * 5 / 4);
+        assert_eq!(f.data.len(), 1024 * 800 * 5 / 4);
         assert_bit_exact(&f, &state);
         client.recycle(f.data);
     }
@@ -330,7 +339,7 @@ fn raw10_frames_arrive_bit_exact() {
     });
     assert_ne!(state8.generation, state.generation);
     let f = next_frame(&client, state8.generation);
-    assert_eq!(f.data.len(), 1280 * 800);
+    assert_eq!(f.data.len(), 1024 * 800);
     assert_bit_exact(&f, &state8);
 }
 
@@ -339,7 +348,7 @@ fn a_slow_consumer_gets_the_newest_frame() {
     let (_fake, client) = start(cfg());
     let state = apply(
         &client,
-        Command::SetCamera(binned_640(Format::Raw8, 250)),
+        Command::SetCamera(binned(Format::Raw8, 250)),
         |s| s.camera.width == 640,
     );
     next_frame(&client, state.generation);
@@ -372,7 +381,7 @@ fn a_slow_consumer_gets_the_newest_frame() {
 fn frames_missing_a_chunk_are_dropped_and_the_stream_goes_on() {
     let (_fake, client) = start(FakeConfig {
         loss: 0.002,
-        camera: binned_640(Format::Raw8, 250),
+        camera: binned(Format::Raw8, 250),
         ..raw8()
     });
     let state = apply(&client, Command::GetState, |_| true);
@@ -419,7 +428,7 @@ fn the_link_limit_skips_frames_on_the_board() {
 #[test]
 fn the_board_talks_only_to_a_polling_host() {
     let fake = FakeCamera::spawn(FakeConfig {
-        camera: binned_640(Format::Raw8, 250),
+        camera: binned(Format::Raw8, 250),
         ..FakeConfig::default()
     })
     .unwrap();
@@ -485,7 +494,7 @@ fn a_frame_cut_by_a_mode_change_is_not_counted_as_lost() {
     let base = client.stats();
     let state = apply(
         &client,
-        Command::SetCamera(binned_640(Format::Raw8, 250)),
+        Command::SetCamera(binned(Format::Raw8, 250)),
         |s| s.camera.width == 640,
     );
     next_frame(&client, state.generation);
@@ -539,7 +548,7 @@ fn jpeg_frames_are_the_fakes_picture_within_the_codec_error() {
         (
             CameraSettings {
                 test_pattern: TestPattern::Bars,
-                ..binned_640(Format::Raw8, 250)
+                ..binned(Format::Raw8, 250)
             },
             40.0,
         ),
@@ -621,13 +630,7 @@ fn jpeg_is_refused_for_raw10_modes_and_sizes_not_a_multiple_of_8() {
     };
     // A mode JPEG cannot be made of, while the stream is JPEG.
     for (c, reason) in [
-        (
-            CameraSettings {
-                format: Format::Raw10,
-                ..fixed()
-            },
-            JpegRefusal::Format,
-        ),
+        (raw10(), JpegRefusal::Format),
         (
             CameraSettings {
                 height: 796,
@@ -638,14 +641,14 @@ fn jpeg_is_refused_for_raw10_modes_and_sizes_not_a_multiple_of_8() {
         (
             CameraSettings {
                 height: 396,
-                ..binned_640(Format::Raw8, 250)
+                ..binned(Format::Raw8, 250)
             },
             JpegRefusal::Size,
         ),
     ] {
         let (e, s) = refused(&client, Command::SetCamera(c));
         assert_eq!(e, jpeg_err(reason, &c));
-        assert_eq!(camera::validate(&c, Encoding::Jpeg), Err(e));
+        assert_eq!(camera::validate(&c, Encoding::Jpeg, false), Err(e));
         let after = s.state.unwrap();
         assert_eq!(
             (after.camera, after.stream, after.generation),
@@ -659,10 +662,7 @@ fn jpeg_is_refused_for_raw10_modes_and_sizes_not_a_multiple_of_8() {
         |s| s.stream.encoding == Encoding::Raw8,
     );
     for c in [
-        CameraSettings {
-            format: Format::Raw10,
-            ..fixed()
-        },
+        raw10(),
         CameraSettings {
             height: 796,
             ..fixed()
@@ -685,13 +685,13 @@ fn jpeg_is_refused_for_raw10_modes_and_sizes_not_a_multiple_of_8() {
 #[test]
 fn switching_between_jpeg_and_the_raw_encodings() {
     let (_fake, client) = start(FakeConfig {
-        camera: binned_640(Format::Raw8, 250),
+        camera: binned(Format::Raw8, 250),
         stream: stream_in(Encoding::Jpeg),
         ..cfg()
     });
     let mut generation = apply(&client, Command::GetState, |_| true).generation;
-    let raw10 = binned_640(Format::Raw10, 250);
-    let raw8 = binned_640(Format::Raw8, 250);
+    let raw10 = binned(Format::Raw10, 250);
+    let raw8 = binned(Format::Raw8, 250);
     let steps: [(Option<CameraSettings>, Encoding); 6] = [
         (None, Encoding::Raw8),
         (None, Encoding::Jpeg),
@@ -783,7 +783,7 @@ fn automatic_quality_follows_the_link() {
     let fastest = CameraSettings {
         rate_mhz: 302_189,
         tolerance_mhz: 0,
-        ..binned_640(Format::Raw8, 300)
+        ..binned(Format::Raw8, 300)
     };
     let sensor = 302.19;
     let (_fake, client) = start(FakeConfig {
@@ -906,7 +906,7 @@ fn the_decoder_decodes_only_the_frames_taken() {
             rate_mhz: 302_189,
             tolerance_mhz: 0,
             test_pattern: TestPattern::Bars,
-            ..binned_640(Format::Raw8, 300)
+            ..binned(Format::Raw8, 300)
         },
         stream: stream_in(Encoding::Jpeg),
         ..cfg()
@@ -1172,13 +1172,9 @@ fn centres_error(frames: &[BlobFrame], c: &CameraSettings) -> (f64, f64, f64) {
 
 #[test]
 fn blobs_are_at_the_true_centres_of_their_frame() {
-    let raw10 = CameraSettings {
-        format: Format::Raw10,
-        ..fixed()
-    };
     for (label, camera, stream) in [
         ("RAW8", lit(fixed()), slow(Encoding::Raw8)),
-        ("RAW10", lit(raw10), slow(Encoding::Raw10)),
+        ("RAW10", lit(raw10()), slow(Encoding::Raw10)),
         (
             "RAW8 sensor, JPEG stream",
             lit(fixed()),
@@ -1281,7 +1277,7 @@ fn blobs_keep_their_ids_until_the_generation_changes() {
         orders
     });
 
-    let binned = lit(binned_640(Format::Raw8, 120));
+    let binned = lit(binned(Format::Raw8, 120));
     let next = apply(&client, Command::SetCamera(binned), |s| {
         s.generation != state.generation && s.camera.width == 640
     });
@@ -1318,7 +1314,7 @@ fn the_fake_starts_with_detection_and_automatic_exposure() {
 #[test]
 fn blobs_flow_with_frames_off() {
     let (_fake, client) = start(FakeConfig {
-        camera: lit(binned_640(Format::Raw8, 250)),
+        camera: lit(binned(Format::Raw8, 250)),
         stream: StreamSettings {
             enabled: false,
             ..stream_in(Encoding::Raw8)
@@ -1354,7 +1350,7 @@ fn blobs_flow_with_frames_off() {
 #[test]
 fn blob_frames_carry_their_detection_s_timing() {
     let (_fake, client) = start(FakeConfig {
-        camera: lit(binned_640(Format::Raw8, 250)),
+        camera: lit(binned(Format::Raw8, 250)),
         stream: StreamSettings {
             enabled: false,
             ..stream_in(Encoding::Raw8)
@@ -1385,7 +1381,7 @@ fn blob_frames_carry_their_detection_s_timing() {
 #[test]
 fn detection_off_sends_no_blobs() {
     let (_fake, client) = start(FakeConfig {
-        camera: lit(binned_640(Format::Raw8, 250)),
+        camera: lit(binned(Format::Raw8, 250)),
         stream: slow(Encoding::Raw8),
         ..FakeConfig::default()
     });
@@ -1422,7 +1418,7 @@ fn detection_off_sends_no_blobs() {
 #[test]
 fn a_manual_threshold_and_area_filter_are_applied_and_echoed() {
     let (_fake, client) = start(FakeConfig {
-        camera: lit(binned_640(Format::Raw8, 250)),
+        camera: lit(binned(Format::Raw8, 250)),
         stream: frames_off(),
         ..FakeConfig::default()
     });
@@ -1524,7 +1520,7 @@ fn rule(c: &CameraSettings, f: &BlobFrame) -> u16 {
 fn the_automatic_threshold_follows_the_rule() {
     for format in [Format::Raw8, Format::Raw10] {
         let (_fake, client) = start(FakeConfig {
-            camera: lit(binned_640(format, 250)),
+            camera: lit(binned(format, 250)),
             stream: frames_off(),
             ..FakeConfig::default()
         });
@@ -1565,7 +1561,7 @@ fn cut_frames_move_the_automatic_threshold() {
     // In the middle of the fake's background noise (10-bit 36..=44).
     for (format, noisy) in [(Format::Raw8, 10), (Format::Raw10, 40)] {
         let (_fake, client) = start(FakeConfig {
-            camera: lit(binned_640(format, 250)),
+            camera: lit(binned(format, 250)),
             stream: frames_off(),
             ..FakeConfig::default()
         });
@@ -1613,7 +1609,7 @@ fn brightest(client: &Client, state: &State, n: usize) -> Vec<u8> {
 
 #[test]
 fn automatic_exposure_brings_the_brightest_peak_into_the_band() {
-    let base = binned_640(Format::Raw8, 250);
+    let base = binned(Format::Raw8, 250);
     let (_fake, client) = start(FakeConfig {
         camera: lit(base),
         stream: frames_off(),
@@ -1666,7 +1662,7 @@ fn automatic_exposure_brings_the_brightest_peak_into_the_band() {
 #[test]
 fn set_detect_refusals_carry_their_values() {
     let (_fake, client) = start(FakeConfig {
-        camera: lit(binned_640(Format::Raw8, 250)),
+        camera: lit(binned(Format::Raw8, 250)),
         stream: frames_off(),
         ..FakeConfig::default()
     });
@@ -1702,7 +1698,7 @@ fn set_detect_refusals_carry_their_values() {
     // format (128 x 4).
     let st = apply(
         &client,
-        Command::SetCamera(lit(binned_640(Format::Raw10, 250))),
+        Command::SetCamera(lit(binned(Format::Raw10, 250))),
         |s| s.camera.format == Format::Raw10,
     );
     assert_eq!(st.detect.settings.threshold, 512);

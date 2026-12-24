@@ -39,6 +39,7 @@ espion-calib = { path = "host/espion-calib" }
 espion-server = { path = "host/espion-server" }
 espion-sim   = { path = "host/espion-sim" }
 # OV9281 mode solver, host-buildable; outside the workspace (firmware crate, own lockfile).
+cam-logic          = { path = "firmware/cam-logic" }
 ov9281       = { path = "firmware/ov9281" }
 # Marker blob detector (no_std), for the fake camera; outside the workspace as ov9281.
 espion-vision = { path = "firmware/espion-vision" }

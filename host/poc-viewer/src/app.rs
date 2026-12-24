@@ -1080,7 +1080,8 @@ impl App {
         let h = hue(Stage::Readout);
         let req = self.request();
         let stream = self.stream_for(&req);
-        let local = camera::build_mode(&req).and_then(|m| {
+        let triggers = triggers(s);
+        let local = camera::build_mode(&req, triggers).and_then(|m| {
             stream
                 .encoding
                 .check(req.format, req.width, req.height)
@@ -1148,7 +1149,7 @@ impl App {
         }
         caption(ui, &limits);
         let applied = s.state.map(|st| st.camera);
-        let differs = applied.is_some_and(|a| camera::build_mode(&a).ok() != local.ok());
+        let differs = applied.is_some_and(|a| camera::build_mode(&a, triggers).ok() != local.ok());
         if differs {
             caption(ui, "Edited: differs from the board's mode.");
         }
@@ -1173,7 +1174,7 @@ impl App {
             .state
             .map(|st| st.mode.max_exposure_lines)
             .or_else(|| {
-                camera::build_mode(&self.request())
+                camera::build_mode(&self.request(), triggers(s))
                     .ok()
                     .map(|m| m.max_exposure_lines())
             })
@@ -2520,4 +2521,12 @@ impl eframe::App for App {
         // Keeps the status fresh when no frames come.
         ui.ctx().request_repaint_after(Duration::from_millis(250));
     }
+}
+
+/// Whether the board triggers its frames at the rig's rate, by the mode it chose; yes before its
+/// first state, as espion-cam.
+fn triggers(s: &Stats) -> bool {
+    s.state.is_none_or(|st| {
+        camera::build_mode(&st.camera, true).is_ok_and(|m| camera::mode_info(&m) == st.mode)
+    })
 }

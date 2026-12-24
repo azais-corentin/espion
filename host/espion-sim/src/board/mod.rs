@@ -68,28 +68,14 @@ pub use detector::board_detect_ns;
 pub use encoder::encode_jpeg;
 use espion_proto::cam::{
     AUTO_EXPOSURE_PERIOD_MS, AUTO_QUALITY_PERIOD_MS, Blob, CamError, CameraSettings,
-    DetectSettings, Encoding, Format, FrameSync, ImuState, PtpState, Readout, StreamSettings,
-    TestPattern,
+    DetectSettings, Encoding, FrameSync, ImuState, PtpState, StreamSettings, TestPattern,
 };
 pub use pattern::{Canvas, encode_line, render_pattern};
 pub use ptp::{FAKE_MAC, ptp_state};
 
-/// The camera settings a board starts with by default: the full window, RAW8, 120 Hz,
-/// automatic exposure.
+/// The camera settings a board starts with by default: the firmware's.
 pub const fn default_camera() -> CameraSettings {
-    CameraSettings {
-        format: Format::Raw8,
-        width: 1280,
-        height: 800,
-        readout: Readout::Crop,
-        origin: None,
-        rate_mhz: 120_000,
-        tolerance_mhz: 500,
-        exposure_lines: 200,
-        gain_sixteenths: 32,
-        test_pattern: TestPattern::Off,
-        auto_exposure: true,
-    }
+    camera::DEFAULT
 }
 
 /// The chip temperature simulated boards report, m°C.
@@ -150,6 +136,12 @@ pub trait Sensor: Send + Sync {
     /// detected nor cut. `false` (the default): the board detects the rendered frame.
     fn blobs(&self, c: &CameraSettings, capture: &Capture, out: &mut Vec<Blob>) -> bool {
         let _ = (c, capture, out);
+        false
+    }
+
+    /// Whether the board can trigger its frames ([`trigger`](Self::trigger)): at the rig's rate the
+    /// sensor's mode then waits for the triggers, which allows less exposure. Default: no.
+    fn triggers(&self) -> bool {
         false
     }
 
@@ -274,7 +266,8 @@ impl Board {
     /// Checks the settings, binds and starts the board on its own threads, seeing `sensor`.
     pub fn spawn(cfg: BoardConfig, sensor: Arc<dyn Sensor>) -> io::Result<Self> {
         let invalid = |e: CamError| io::Error::new(io::ErrorKind::InvalidInput, e.to_string());
-        let mode = camera::validate(&cfg.camera, cfg.stream.encoding).map_err(invalid)?;
+        let mode = camera::validate(&cfg.camera, cfg.stream.encoding, sensor.triggers())
+            .map_err(invalid)?;
         cfg.stream
             .check(cfg.camera.format, cfg.camera.width, cfg.camera.height)
             .map_err(invalid)?;

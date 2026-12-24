@@ -354,7 +354,7 @@ impl Board {
     /// frames. Returns the state.
     fn mode(&mut self, label: &str, want: CameraSettings, secs: f64) -> Option<State> {
         // The list's exposure, shortened to the mode's longest.
-        let want = match camera::build_mode(&want) {
+        let want = match camera::build_mode(&want, true) {
             Ok(m) => CameraSettings {
                 exposure_lines: want.exposure_lines.min(m.max_exposure_lines()),
                 ..want
@@ -366,7 +366,7 @@ impl Board {
             .stats()
             .state
             .map_or(Encoding::Raw8, |s| s.stream.encoding);
-        let expect = camera::validate(&want, encoding);
+        let expect = camera::validate(&want, encoding, true);
         let got = self.set_camera(want);
         let state = match (&expect, got) {
             (Ok(m), Ok(st)) => {
@@ -976,7 +976,7 @@ fn refusals(b: &mut Board) {
         ),
     ];
     for (label, c) in refusals {
-        let expect = camera::validate(&c, Encoding::Raw8);
+        let expect = camera::validate(&c, Encoding::Raw8, true);
         let got = b.set_camera(c);
         println!(
             "  {label}: {got:?} (driver here: {:?})",
@@ -1903,7 +1903,7 @@ fn jpeg_check(b: &mut Board) {
             gain_sixteenths: 64,
             ..m
         };
-        let m = match camera::build_mode(&m) {
+        let m = match camera::build_mode(&m, true) {
             Ok(mode) => CameraSettings {
                 exposure_lines: m.exposure_lines.min(mode.max_exposure_lines()),
                 ..m
@@ -1911,7 +1911,7 @@ fn jpeg_check(b: &mut Board) {
             Err(_) => m,
         };
         // A mode the driver refuses (the `jpeg` section checks the board refuses it too).
-        if let Err(e) = camera::validate(&m, Encoding::Jpeg) {
+        if let Err(e) = camera::validate(&m, Encoding::Jpeg, true) {
             println!("  {label}: refused, nothing to check: {e}");
             continue;
         }
@@ -2058,7 +2058,7 @@ fn auto_quality(b: &mut Board) {
     // A load that fills the link at quality 90 without automatic quality.
     let mut loaded = None;
     for (label, mut c) in heavy {
-        if let Ok(m) = camera::build_mode(&c) {
+        if let Ok(m) = camera::build_mode(&c, true) {
             c.exposure_lines = c.exposure_lines.max(m.max_exposure_lines());
         }
         b.set_camera(c).expect("heavy mode");
@@ -2197,7 +2197,7 @@ fn jpeg_refusals(b: &mut Board) {
     ];
     for (label, c, reason) in modes {
         let expect = jpeg_err(reason, &c);
-        let here = camera::validate(&c, Encoding::Jpeg);
+        let here = camera::validate(&c, Encoding::Jpeg, true);
         let got = b.set_camera(c);
         println!("  {label}: {got:?}");
         b.check(got == Err(expect) && here.err() == Some(expect), || {

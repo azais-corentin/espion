@@ -353,7 +353,7 @@ A full `ptp` takes at most 108 bytes (`None`: 1), a full `imu` 21 (`None`: 1), `
 | TooFast | `max_mhz: u32` | Above the window's fastest rate (96 MHz) |
 | TooSlow | `min_mhz: u32` | Below the slowest rate |
 | Tolerance | `nearest_mhz: u32` | No setting within the tolerance; the nearest rate |
-| Receiver | — | The CSI-2 receiver refused the geometry |
+| Receiver | — | The CSI-2 receiver refused the geometry, or the board has no memory for three strips of the frame (`cam-p4` takes RAW10 at 512, 768 and 1024 wide only) |
 | SensorBus | — | The sensor did not answer on I2C |
 | Exposure | `max_lines: u16` | Exposure outside 1..=max for the mode |
 | Gain | `min: u8`, `max: u8` | Gain outside min..=max sixteenths |

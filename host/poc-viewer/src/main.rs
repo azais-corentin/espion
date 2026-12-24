@@ -280,7 +280,7 @@ fn main() -> Result<()> {
             {
                 cfg.stream.encoding = Encoding::Raw8;
             }
-            if board::camera::validate(&c, cfg.stream.encoding).is_ok()
+            if board::camera::validate(&c, cfg.stream.encoding, false).is_ok()
                 && cfg.stream.check(c.format, c.width, c.height).is_ok()
             {
                 cfg.camera = c;

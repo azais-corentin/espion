@@ -15,6 +15,7 @@ espion-vision.workspace = true
 jpeg-encoder.workspace  = true
 nalgebra.workspace      = true
 ov9281.workspace        = true
+cam-logic.workspace     = true
 postcard                = { workspace = true, features = ["use-std"] }
 serde                   = { workspace = true, features = ["std"] }
 toml.workspace          = true
