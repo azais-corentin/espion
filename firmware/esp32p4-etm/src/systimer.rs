@@ -55,7 +55,8 @@ pub fn systimer_now() -> u64 {
 /// TRM v1.0 §17.5.2: in target mode "only one alarm interrupt is generated"; a target the
 /// counter has already passed (by less than 2^51) fires at once (Table 17.5-2; ESP-IDF
 /// `SYSTIMER_LL_ALARM_MISS_COMPENSATE`). The ETM event follows the alarm when
-/// `SYSTIMER_CONF_REG.ETM_EN` is set (§17.5.3). The comparator's interrupt stays disabled.
+/// `SYSTIMER_CONF_REG.ETM_EN` is set (§17.5.3). The comparator's interrupt is off until
+/// [`SystimerCompare::listen`].
 /// [INFERENCE: the ETM event fires once per target as the interrupt does; not seen on the
 /// board yet.]
 #[derive(Debug)]
@@ -144,6 +145,21 @@ impl SystimerCompare {
     pub fn arm(&self, at: u64) {
         self.set_target(at);
         self.enable();
+    }
+
+    /// Enables or disables the comparator's interrupt (`SYSTIMER_INT_ENA_REG.TARGETx_INT_ENA`): an
+    /// unlocked read-modify-write (see `new`). The caller binds the handler.
+    pub fn listen(&self, on: bool) {
+        systimer()
+            .int_ena()
+            .modify(|_, w| w.target(self.comparator as u8).bit(on));
+    }
+
+    /// Clears the comparator's interrupt (`SYSTIMER_INT_CLR_REG.TARGETx_INT_CLR`).
+    pub fn clear_interrupt(&self) {
+        systimer()
+            .int_clr()
+            .write(|w| w.target(self.comparator as u8).clear_bit_by_one());
     }
 
     /// `SYSTIMER_CONF_REG.TARGETx_WORK_EN`: an unlocked read-modify-write (see `new`).

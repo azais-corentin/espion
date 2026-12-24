@@ -21,7 +21,7 @@ touches a register is built for `target_arch = "riscv32"` only
 | `GpioTask` (8 channels) | Pad under a task channel, for set, clear or toggle | `GPIO_EXT_ETM_TASK_P(y/4)_CFG`, byte y % 4: `EN` (bit 0), `SEL` (bits 1..=3) |
 | `pad_input` | Pad input enable for a GPIO event; pulls, drive, function and filter kept | `IO_MUX_GPIOn_REG.FUN_IE` (bit 9) |
 | `CaptureTimer` | TIMG1 timer 0 or 1, XTAL (40 MHz) or PLL_F80M (80 MHz), divider 2..=65536, up from 0, no auto-reload, no interrupt; `now`, `latched`, `set_alarm`, `enable_alarm`, `alarm_event`, `capture_task`, `task` | `HP_SYS_CLKRST`: `SOC_CLK_CTRL2.TIMERGRP1_APB_CLK_EN` (bit 22), `HP_RST_EN1.RST_EN_TIMERGRP1` (bit 7, released only), `PERI_CLK_CTRL21.TIMERGRP1_T0_SRC_SEL` (bits 20..=21) / `_T0_CLK_EN` (bit 22) or `_T1_SRC_SEL` (bits 23..=24) / `_T1_CLK_EN` (bit 25), `REF_CLK_CTRL2.REF_80M_CLK_EN` (bit 4, PLL_F80M only); TIMG1: `REGCLK.ETM_EN`, `TxCONFIG`, `TxLO/HI`, `TxUPDATE`, `TxALARMLO/HI`, `TxLOADLO/HI`, `TxLOAD`, `INT_ENA/CLR_TIMERS` |
-| `SystimerCompare` | One comparator, target mode on unit 0, interrupt off; `set_target`, `enable`, `disable`, `arm`, `event` | `SYSTIMER_CONF.ETM_EN` (bit 1), `.TARGETx_WORK_EN` (bit 24 − x), `TARGETx_CONF`, `TARGETx_HI/LO`, `COMPx_LOAD`, `INT_ENA` |
+| `SystimerCompare` | One comparator, target mode on unit 0, interrupt off until `listen`; `set_target`, `enable`, `disable`, `arm`, `event`, `listen`, `clear_interrupt` | `SYSTIMER_CONF.ETM_EN` (bit 1), `.TARGETx_WORK_EN` (bit 24 − x), `TARGETx_CONF`, `TARGETx_HI/LO`, `COMPx_LOAD`, `INT_ENA` |
 | `systimer_now` | Unit 0's count, read as esp-hal's `Instant` does | `UNIT0_OP` (`UPDATE`, `VALUE_VALID`), `UNIT0_VALUE_HI/LO` |
 
 Tick sizes: `CaptureTimer::tick_ps` = clock period × divider: 25 000 ps at PLL_F80M / 2,
