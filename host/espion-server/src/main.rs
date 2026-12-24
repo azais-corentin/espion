@@ -75,6 +75,9 @@ enum Command {
         /// Calibrate from this recording (all of it) instead of live.
         #[arg(long)]
         replay: Option<PathBuf>,
+        /// The wand's measured size (TOML, `hardware/wand/wand-10cm.toml`); default: the 40 cm wand.
+        #[arg(long, value_name = "FILE")]
+        wand: Option<PathBuf>,
         /// Where to write the calibration (TOML).
         #[arg(long)]
         out: PathBuf,
@@ -157,9 +160,10 @@ fn main() -> Result<()> {
         Command::Calibrate {
             boards,
             replay,
+            wand,
             out,
             seconds,
-        } => calibrate::command(boards, replay, &out, seconds),
+        } => calibrate::command(boards, replay, wand.as_deref(), &out, seconds),
     }
 }
 
@@ -168,7 +172,7 @@ mod calibrate {
     use std::{fs::File, net::SocketAddr, path::Path, path::PathBuf, time::Instant};
 
     use anyhow::{Context, Result, bail};
-    use espion_calib::Rig;
+    use espion_calib::{Rig, Wand};
     use espion_server::{
         calibrate::{CalibrateOptions, Calibrator, Progress},
         link::find,
@@ -181,10 +185,15 @@ mod calibrate {
     pub fn command(
         mut boards: Vec<SocketAddr>,
         recording: Option<PathBuf>,
+        wand: Option<&Path>,
         out: &Path,
         seconds: Option<f64>,
     ) -> Result<()> {
-        let mut cal = Calibrator::new(CalibrateOptions::default());
+        let mut opts = CalibrateOptions::default();
+        if let Some(path) = wand {
+            opts.wand = Wand::load(path).with_context(|| format!("reading {}", path.display()))?;
+        }
+        let mut cal = Calibrator::new(opts);
         let mut pipeline = Pipeline::new(Config::default(), Rig::default());
         let mut last_print = 0;
         if let Some(path) = recording {

@@ -70,6 +70,7 @@ cargo run -p espion-viewer --release -- --replay s.esrec --truth s.estruth --rig
 |---|---|
 | `--rig FILE` | The rig's calibration (TOML). Without it the boards are uncalibrated: shown, nothing triangulated |
 | `--rig-out FILE` | Where "Save rig" writes (default: the `--rig` file, else `rig.toml`) |
+| `--wand FILE` | The wand's measured size (TOML, [hardware/wand](../../hardware/wand/README.md)); default: the 40 cm wand. Not with `--sim`, which waves that one |
 | `--boards ADDR,…` | The boards; default: discovery on the link-local networks (`espion_server::link::find::discover`) |
 | `--sim [SCENARIO]` | Starts the simulated rig (`espion_sim::sim::live::LiveSim`) on `[::1]` (free ports) and tracks its boards |
 | `--record FILE` | Records every datagram of the live (or simulated) session |

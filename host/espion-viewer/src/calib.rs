@@ -13,7 +13,7 @@ use std::{
 };
 
 use espion_calib::{
-    Mac, Rig, file as calib_file,
+    Mac, Rig, Wand, file as calib_file,
     session::{Solution, SolveError, SolveWarning},
     world::UpSource,
 };
@@ -156,6 +156,8 @@ struct Saved {
 }
 
 pub struct Calibration {
+    /// The wand a session looks for.
+    wand: Wand,
     session: Session,
     /// Counts the wand sessions started: a solve's result feeds the live RMS of its own
     /// session only.
@@ -170,10 +172,11 @@ pub struct Calibration {
 
 impl Calibration {
     /// The calibration of a pipeline on `rig`, loaded from `file` if given: the upkeep runs
-    /// from the start if it has cameras.
-    pub fn new(rig: &Rig, file: Option<PathBuf>) -> Self {
+    /// from the start if it has cameras. A wand session looks for `wand`.
+    pub fn new(rig: &Rig, file: Option<PathBuf>, wand: Wand) -> Self {
         let opts = UpkeepOptions::default();
         Self {
+            wand,
             session: Session::None,
             generation: 0,
             solving: None,
@@ -265,9 +268,11 @@ impl Calibration {
                         self.generation += 1;
                         // The previous session's solution goes (its rig stays applied).
                         self.solution = None;
-                        self.session = Session::Running(Box::new(Calibrator::new(
-                            CalibrateOptions::default(),
-                        )));
+                        self.session =
+                            Session::Running(Box::new(Calibrator::new(CalibrateOptions {
+                                wand: self.wand,
+                                ..CalibrateOptions::default()
+                            })));
                         events.push((Tone::Info, "Wand session started".to_owned()));
                     }
                     Session::Stopped(cal) => {

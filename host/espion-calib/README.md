@@ -8,7 +8,7 @@ pose, then kept up while tracking. Host only.
 
 | Module | What |
 |---|---|
-| `camera`, `file`, `wand` | The camera model (pinhole + Brown-Conrady), the TOML calibration file keyed by MAC, the wand's geometry |
+| `camera`, `file`, `wand` | The camera model (pinhole + Brown-Conrady), the TOML calibration file keyed by MAC, the wand's geometry (the 40 cm wand built in, another from a TOML file with its measured size) |
 | `session` | A wand session's input (`CameraSetup`: MAC, nominal intrinsics, gravity in camera axes; cameras may join as their boards appear; per camera and frame `k`, the blobs as `Spot`s; dark frames, whose blobs are ambient spots left out from then on), the labelled wand views it keeps (not those with a marker within 2 px of the window's edge, its spot cut), and `Session::solve`: selection, first estimate, bundle adjustment, world frame, warnings |
 | `wand2d` | `WandFinder`: the wand in one camera's blobs of one frame, labelled `LONG`, `ORIGIN`, `SHORT`, `SIDE`; ambiguous frames rejected; the board's blob IDs keep the labels from frame to frame |
 | `init` | The first estimate with no prior: per camera pair, the essential matrix (normalised 8-point in RANSAC), its decomposition with the cheirality check, the scale from the wand's lengths; poses chained over the maximum spanning tree of the pair graph (weights: inliers); per-frame wand poses fitted to the triangulated markers |
@@ -82,6 +82,24 @@ covered the images (about 85 % of the cells and more): with the plan's 40 s of w
 simulated script leaves the floor camera's image half covered, and its corners are 0.3 px off.
 Over seeds 3–6 with 100 s of waving, the worst distortion over the window was 0.06–0.10 px. The
 live coverage figure is what tells the operator to go on waving.
+
+### The 10 cm wand
+
+The [printed wand](../../hardware/wand/README.md) has the same proportions at a quarter of the size. espion-sim waves
+the 40 cm one, so this was measured with a changed copy of it, not by a test here: three cameras at the same
+distance from the middle of the floor, 35° up, 100 s of waving 0.35 to 2.75 m from the cameras, nominal f, seed 5. Worst camera:
+
+| Distance | 0.6 m | 1.2 m | 1.6 m | 2.0 m | 2.5 m | 3.0 m |
+|---|---|---|---|---|---|---|
+| Focal length | 0.010 % | 0.013 % | 0.019 % | 0.020 % | 0.015 % | 0.011 % |
+| Position in the world frame | 0.04 mm | 0.16 mm | 0.15 mm | 0.36 mm | 0.27 mm | 1.4 mm |
+| Scale | 0.0003 % | 0.003 % | 0.002 % | 0.009 % | 0.005 % | 0.007 % |
+
+- In the default room (cameras in the corners of 4 × 4 m) it does not calibrate: no two cameras see it together enough.
+- Lying on the floor it must be turned so that two cameras see its four spheres apart; at some angles two of them merge
+  and there is no world frame.
+- Its size counts: LONG and SIDE each 0.1 mm longer than told gives 0.12 % of scale, 0.3 mm gives 0.36 %. Hence the file
+  with its measured size.
 
 ### Synthetic rig (`tests/solve.rs`)
 

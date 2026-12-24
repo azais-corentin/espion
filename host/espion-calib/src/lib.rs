@@ -2,7 +2,7 @@
 //!
 //! - [`camera`]: pinhole with Brown-Conrady distortion, the camera's pose, its board's MAC.
 //! - [`file`]: the calibration file (TOML, one table per camera keyed by MAC).
-//! - [`wand`]: the calibration wand's geometry.
+//! - [`wand`]: the calibration wand's geometry and the file with its measured size.
 //! - [`session`]: a wand session's input and the solve (selection, first estimate, adjustment,
 //!   world frame).
 //! - [`wand2d`]: the wand found and labelled in one camera's blobs.

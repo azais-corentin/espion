@@ -17,7 +17,7 @@ use std::{
 };
 
 use eframe::egui;
-use espion_calib::{Camera, Mac, Rig};
+use espion_calib::{Camera, Mac, Rig, Wand};
 use espion_proto::cam::PtpPort;
 use espion_server::{
     pipeline::{BoardHealth, Health, Pipeline, TrackedFrame},
@@ -546,11 +546,12 @@ fn clock_name(id: [u8; 8]) -> String {
 
 /// Starts the pipeline's thread on `source`; it stops when `commands` is dropped (a live
 /// session's recording is then finished). `rig_file`: the file the pipeline's rig was loaded
-/// from.
+/// from; `wand`: the one a wand session looks for.
 pub fn spawn(
     source: Source,
     pipeline: Pipeline,
     rig_file: Option<PathBuf>,
+    wand: Wand,
     shared: Shared,
     commands: Receiver<Command>,
     ctx: egui::Context,
@@ -561,7 +562,7 @@ pub fn spawn(
             let mut core = Core {
                 shared: shared.clone(),
                 ctx: ctx.clone(),
-                calibration: Calibration::new(pipeline.rig(), rig_file),
+                calibration: Calibration::new(pipeline.rig(), rig_file, wand),
                 truth: None,
                 clocks: ClockWatch::default(),
                 next_seq: 1,

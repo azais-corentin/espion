@@ -42,7 +42,7 @@ use std::{
 use anyhow::{Context, Result, anyhow, bail};
 use clap::Parser;
 use eframe::egui;
-use espion_calib::{Rig, file as calib_file};
+use espion_calib::{Rig, Wand, file as calib_file, wand::WandError};
 use espion_server::{
     link::find,
     pipeline::{Config, Pipeline},
@@ -73,6 +73,10 @@ struct Args {
     /// Where "Save rig" writes the calibration (default: the `--rig` file, else `rig.toml`).
     #[arg(long, value_name = "FILE")]
     rig_out: Option<PathBuf>,
+    /// The wand's measured size (TOML, `hardware/wand/wand-10cm.toml`); default: the 40 cm wand,
+    /// the simulation's.
+    #[arg(long, value_name = "FILE", conflicts_with = "sim")]
+    wand: Option<PathBuf>,
     /// The boards' addresses (e.g. the simulation's `[::1]:5009,[::1]:5010`); default: every
     /// board that answers on the link-local networks.
     #[arg(long, value_delimiter = ',', conflicts_with_all = ["replay", "sim"])]
@@ -130,6 +134,13 @@ fn main() -> Result<()> {
         })?,
         None => Rig::default(),
     };
+    let wand = match &args.wand {
+        Some(p) => Wand::load(p).map_err(|e| match e {
+            WandError::Io(e) => file_error("--wand", p, "cannot open", e),
+            e => file_error("--wand", p, "invalid", e),
+        })?,
+        None => Wand::ESPION,
+    };
     let rig_path = args
         .rig_out
         .clone()
@@ -160,6 +171,7 @@ fn main() -> Result<()> {
                 source,
                 pipeline,
                 rig_file,
+                wand,
                 shared.clone(),
                 rx,
                 cc.egui_ctx.clone(),

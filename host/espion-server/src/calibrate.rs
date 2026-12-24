@@ -77,6 +77,8 @@ fn gravity(p: &Pipeline, board: usize) -> Option<Vector3<f64>> {
 /// When the wand session has enough.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CalibrateOptions {
+    /// The wand waved.
+    pub wand: Wand,
     /// The solve's settings.
     pub solve: SolveOptions,
     /// Coverage grid per camera.
@@ -96,6 +98,7 @@ pub struct CalibrateOptions {
 impl Default for CalibrateOptions {
     fn default() -> Self {
         Self {
+            wand: Wand::ESPION,
             solve: SolveOptions::default(),
             cols: 16,
             rows: 10,
@@ -173,7 +176,7 @@ pub struct Calibrator {
 impl Calibrator {
     pub fn new(opts: CalibrateOptions) -> Self {
         Self {
-            session: Session::new(Vec::new(), Wand::ESPION, opts.cols, opts.rows),
+            session: Session::new(Vec::new(), opts.wand, opts.cols, opts.rows),
             opts,
             cameras: Vec::new(),
             still: Vec::new(),

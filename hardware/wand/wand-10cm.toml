@@ -1,0 +1,8 @@
+# The size of the 10 cm wand in mm, for `--wand` of espion-server calibrate and espion-viewer.
+# These are the drawing's lengths: replace them with those measured on yours (README.md, Measuring).
+# Between the balls' centres: LONG to ORIGIN, ORIGIN to SHORT, ORIGIN to SIDE.
+long = 62.5
+short = 37.5
+side = 75.0
+# The balls, with their film.
+diameter = 14.0
