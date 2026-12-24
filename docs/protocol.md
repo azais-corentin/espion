@@ -6,7 +6,7 @@ protocol version and updates this page and its changelog in the same commit.
 > **Status.** The tracking messages (`0x01`..`0x11`) are a draft, not implemented. Settled:
 > header, versioning (exact match), boards identified by their Ethernet MAC, Q11.5 blob
 > coordinates; their other fields may still change. The [camera stream](#camera-stream)
-> (`0x20`..`0x23`) is implemented (version 10). [Board management](#board-management) is
+> (`0x20`..`0x23`) is implemented (version 11). [Board management](#board-management) is
 > implemented too; it has its own magic and version.
 
 ## Transport (tracking)
@@ -31,7 +31,7 @@ protocol version and updates this page and its changelog in the same commit.
 | Offset | Size | Field | Meaning |
 |---|---|---|---|
 | 0 | 2 | magic | `0x45 0x53` (`"ES"`). Anything else is not an espion packet |
-| 2 | 1 | version | Protocol version, currently `10` |
+| 2 | 1 | version | Protocol version, currently `11` |
 | 3 | 1 | kind | Message kind (table below) |
 | 4 | … | body | [postcard](https://postcard.jamesmunns.com/wire-format)-encoded struct for (`version`, `kind`) |
 
@@ -95,8 +95,9 @@ and binned 640 × 400), `area` as `u16` pixels, `peak` as `u8` intensity.
 ## Camera stream
 
 Live frames from one board's OV9281 and remote control of its settings
-(`espion_proto::cam`). Used by the `poc-p4-stream` firmware on the Waveshare ESP32-P4-ETH and
-the `poc-viewer` host app; not by the tracking path above.
+(`espion_proto::cam`). Used by `cam-p4`, by the `poc-p4-stream` firmware on the Waveshare
+ESP32-P4-ETH, by `espion-server` and `espion-viewer`, by `espion-sim` and by `poc-viewer`; not by the
+tracking draft above.
 
 ### Transport
 
@@ -178,6 +179,7 @@ the `poc-viewer` host app; not by the tracking path above.
 | max_fps | `u16` | Most frames sent per second; 0: no limit |
 | jpeg_quality | `u8` | JPEG quality, 1..=100 (`JPEG_QUALITY_MIN`..=`JPEG_QUALITY_MAX`, IJG scale); with `auto_quality` the ceiling. Checked and kept whatever the encoding |
 | auto_quality | `bool` | Automatic JPEG quality (below) |
+| max_kbps | `u32` | Most the frame chunks may take of the link, kbit/s, every header and the Ethernet framing included (`WIRE_OVERHEAD`, 86 bytes a datagram); 0: no limit (below, "Bandwidth limit") |
 
 `DetectSettings`:
 
@@ -303,7 +305,7 @@ timer):
 | spacing_min_ticks, spacing_max_ticks | `u32`, `u32` | Shortest and longest spacing of consecutive captures, timer ticks: over the captures made since the previous state was made, each against the capture before it (which may be older); 0 when there is no such pair (no capture since, or the first one since boot). With the host polling faster than the PPS, most states carry 0 |
 
 A full `ptp` takes at most 108 bytes (`None`: 1), a full `imu` 21 (`None`: 1), so the
-largest response is 362 bytes, well within one datagram (1452).
+largest response is 367 bytes, well within one datagram (1452).
 
 `ImuState`, the board's accelerometer:
 
@@ -392,9 +394,18 @@ Chunks are self-describing: a host shows a frame without having seen any respons
   so below 80 % busy less the step's expected growth (72 % at 90, 53 % at 97, 40 % at 98),
   and holds otherwise: it settles below the link's limit instead of oscillating against it.
   Never above `jpeg_quality`. With `auto_quality` off the quality in use is `jpeg_quality`.
+- **Bandwidth limit** (`max_kbps`, `cam::Pacer`, shared by the boards and the simulated ones): every
+  chunk is charged its line time at that rate, and goes while the time charged is at most 4
+  full datagrams (`Pacer::BURST`) ahead of the clock; else it waits. Over any time the frames so
+  take at most the limit plus that burst, whatever the picture. Answers and `FrameBlobs` are
+  neither charged nor held back. The wait counts as the link being busy, so the automatic
+  quality settles at what fits the limit. It is there for boards behind one link: each sees its own
+  port only, so the host gives each its share. `espion-server` gives each of the `N` boards
+  answering on an interface 90 % of its speed divided by `N`, less 2 Mbit/s for the blobs,
+  states, log and updates: 28 Mbit/s each for three boards on 100 Mbit/s.
 - **Start-up defaults** (board and fake camera): 1280x800 RAW8 crop, 120 Hz, automatic
-  exposure on, stream on, encoding `Jpeg`, quality 90, automatic quality on, no `max_fps`
-  limit; detection on with the automatic threshold and area filter (`DetectSettings::DEFAULT`,
+  exposure on, stream on, encoding `Jpeg`, quality 90, automatic quality on, no `max_fps` or
+  `max_kbps` limit; detection on with the automatic threshold and area filter (`DetectSettings::DEFAULT`,
   manual threshold 128, area 2..=65535).
 - **Loss.** No retransmission. A frame with a missing chunk is dropped by the host, never
   repaired: when a chunk of a newer frame arrives (or after a timeout), the incomplete frame
@@ -627,3 +638,4 @@ the lines still don't come, the board no longer has them (it keeps the last 32 K
 | 8 | Camera stream: every blob of `FrameBlobs` gains `id: u32` first (its identity, the same from frame to frame while the board takes it for the same marker, from `espion_vision::track` on the board; never 0, not reused before a restart). A blob takes 21 bytes instead of 17, so a datagram carries at most 64 blobs instead of 80. Everything else of version 7 stays |
 | 9 | Camera stream: `State` gains `ptp: Option<PtpState>` last (the PTP port's state, the grandmaster's `clockIdentity`, offset and mean delay to the master, frequency correction, steps, the EMAC clock's source, rollover and increment, the transport, the event-message timestamp counters, and the PPS output with its capture: pad, mode, timer tick, captures, capture spacing); `None` when the board runs no PTP. Everything else of version 8 stays |
 | 10 | Camera stream: each board has its own link-local address, the modified EUI-64 of its MAC (`cam::link_local`), instead of the fixed `fe80::4553:9281`, and hosts find the boards with a request to `ff02::1` (`DISCOVERY_GROUP`). `State` gains `mac: [u8; 6]` and `imu: Option<ImuState>` (gravity in the camera's axes, µg, and the bump count) last. `FrameBlobs` gains `sync: Option<FrameSync>` (`k` since the frame epoch, network time of mid-exposure, locked) before the blobs, and the flag `DARK` (bit 2); a datagram carries at most 63 blobs instead of 64. Everything else of version 9 stays |
+| 11 | Camera stream: `StreamSettings` gains `max_kbps: u32` last (the most the frame chunks may take of the link; 0: no limit), which the board keeps by pacing its chunks. Everything else of version 10 stays |

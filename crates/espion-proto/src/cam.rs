@@ -65,6 +65,10 @@ pub const MAX_DATAGRAM: usize = 1500 - 40 - 8;
 /// polls well within it.
 pub const STREAM_TIMEOUT_MS: u32 = 3000;
 
+/// Ethernet bytes per datagram besides its UDP payload: UDP (8) and IPv6 (40) headers,
+/// Ethernet header (14) and FCS (4), preamble and start delimiter (8), inter-frame gap (12).
+pub const WIRE_OVERHEAD: usize = 8 + 40 + 14 + 4 + 8 + 12;
+
 /// Bytes of a frame chunk datagram besides its data, at the largest value of every field:
 /// header, then the postcard varints of frame (5), generation (5), encoding (1), width (3),
 /// height (3), timestamp (10), frame length (5), offset (5) and the data length (2).
@@ -150,6 +154,67 @@ pub const fn auto_quality(in_use: u8, set: u8, skipped: bool, busy_pct: u8) -> u
         in_use + 1
     } else {
         in_use
+    }
+}
+
+/// Paces a board's frame chunks to [`StreamSettings::max_kbps`], so its video never takes more
+/// than its share of a link it shares with other boards, whatever its picture.
+///
+/// Every chunk is charged its line time at that rate ([`WIRE_OVERHEAD`] included); one may go
+/// while the time charged runs at most [`Pacer::BURST`] full datagrams ahead of the clock. Over
+/// any time the video so stays within the rate plus that burst. Answers and [`FrameBlobs`] are
+/// neither charged nor held back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Pacer {
+    kbps: u32,
+    /// The time charged so far ends here, ns on the caller's clock.
+    paid_ns: u64,
+}
+
+impl Pacer {
+    /// Full datagrams that may go back to back after a pause.
+    pub const BURST: u64 = 4;
+
+    pub const fn new() -> Self {
+        Self {
+            kbps: 0,
+            paid_ns: 0,
+        }
+    }
+
+    /// Line time of a datagram of `payload` bytes at `kbps`, ns.
+    const fn cost_ns(kbps: u32, payload: usize) -> u64 {
+        ((payload + WIRE_OVERHEAD) as u64 * 8 * 1_000_000).div_ceil(kbps as u64)
+    }
+
+    /// How long from `now_us` until the next chunk may go at `kbps`, µs; 0: now. 0 `kbps`: no
+    /// limit. A changed rate starts afresh.
+    pub const fn wait_us(&mut self, now_us: u64, kbps: u32) -> u64 {
+        if self.kbps != kbps {
+            *self = Self { kbps, paid_ns: 0 };
+        }
+        if kbps == 0 {
+            return 0;
+        }
+        let ahead = Self::cost_ns(kbps, MAX_DATAGRAM) * (Self::BURST - 1);
+        self.paid_ns
+            .saturating_sub(ahead)
+            .saturating_sub(now_us * 1000)
+            .div_ceil(1000)
+    }
+
+    /// Charges a chunk's datagram of `payload` bytes sent at `now_us`.
+    pub const fn sent(&mut self, now_us: u64, payload: usize) {
+        if self.kbps == 0 {
+            return;
+        }
+        let now_ns = now_us * 1000;
+        let from = if self.paid_ns > now_ns {
+            self.paid_ns
+        } else {
+            now_ns
+        };
+        self.paid_ns = from + Self::cost_ns(self.kbps, payload);
     }
 }
 
@@ -466,8 +531,13 @@ pub struct StreamSettings {
     /// `auto_quality` the ceiling. Checked and kept whatever the encoding.
     pub jpeg_quality: u8,
     /// Automatic JPEG quality ([`auto_quality`]): lower the quality while frames are skipped
-    /// because the link is busy, raise it back towards `jpeg_quality` when there is room.
+    /// because the link (or `max_kbps`) is busy, raise it back towards `jpeg_quality` when there
+    /// is room.
     pub auto_quality: bool,
+    /// Most the frames may take of the link, kbit/s with every header ([`WIRE_OVERHEAD`]); 0: no
+    /// limit. The board spreads the chunks over time to stay within it ([`Pacer`]). For boards
+    /// that share a link: none of them sees the others' traffic.
+    pub max_kbps: u32,
 }
 
 impl StreamSettings {

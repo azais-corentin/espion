@@ -8,7 +8,7 @@
 //! ([`STREAM_TIMEOUT_MS`](espion_proto::cam::STREAM_TIMEOUT_MS)). One frame is in flight at a
 //! time: a frame captured while the previous one is still being sent is skipped and counted,
 //! as on the board. Its link ([`LinkConfig`]) can imitate the board's: a line-rate limit in
-//! Mbit/s (Ethernet bytes on the wire, [`WIRE_OVERHEAD`]), a fraction of datagrams lost, and a
+//! Mbit/s (Ethernet bytes on the wire, [`WIRE_OVERHEAD`](espion_proto::cam::WIRE_OVERHEAD)), a fraction of datagrams lost, and a
 //! share of datagrams held back for a while ([`Late`]), so they arrive late and out of order.
 //!
 //! JPEG goes as on the board: capture, then the encoder (its own thread, `jpeg-encoder`, a
@@ -74,10 +74,6 @@ use espion_proto::cam::{
 pub use pattern::{Canvas, encode_line, render_pattern};
 pub use ptp::{FAKE_MAC, ptp_state};
 
-/// Ethernet bytes per datagram besides its UDP payload: UDP (8) and IPv6 (40) headers,
-/// Ethernet header (14) and FCS (4), preamble and start delimiter (8), inter-frame gap (12).
-pub const WIRE_OVERHEAD: usize = 8 + 40 + 14 + 4 + 8 + 12;
-
 /// The camera settings a board starts with by default: the full window, RAW8, 120 Hz,
 /// automatic exposure.
 pub const fn default_camera() -> CameraSettings {
@@ -105,6 +101,7 @@ pub const fn default_stream() -> StreamSettings {
         max_fps: 0,
         jpeg_quality: 90,
         auto_quality: true,
+        max_kbps: 0,
     }
 }
 

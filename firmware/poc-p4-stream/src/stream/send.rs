@@ -6,7 +6,8 @@
 //! copies the bytes from PSRAM after it (the one copy). A RAW10 frame sent as RAW8 has its
 //! 8-bit pixels written after the header instead. Answers and blobs are sent before every
 //! chunk. Until a frame from the peer was received (its MAC unknown), datagrams go through
-//! the socket: the header written into the socket's ring, PIE copying the bytes.
+//! the socket: the header written into the socket's ring, PIE copying the bytes. Chunks wait for
+//! the host's bandwidth limit (`StreamSettings::max_kbps`, [`Pacer`]); answers and blobs do not.
 
 use core::cell::RefCell;
 use core::future::{Future, poll_fn};
@@ -16,9 +17,11 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use embassy_futures::select::{Either3, select3};
 use embassy_net::IpEndpoint;
 use embassy_net::udp::{SendError, UdpSocket};
-use embassy_time::Instant;
+use embassy_time::{Instant, Timer};
 use esp32p4_pie::Pie;
-use espion_proto::cam::{CAM_PORT, CHUNK_MAX, FrameChunk, FrameTiming, MAX_DATAGRAM, Span};
+use espion_proto::cam::{
+    CAM_PORT, CHUNK_MAX, CHUNK_OVERHEAD_MAX, FrameChunk, FrameTiming, MAX_DATAGRAM, Pacer, Span,
+};
 use static_cell::ConstStaticCell;
 
 use super::detect::{BLOBS_READY, BlobsRx};
@@ -32,10 +35,12 @@ static BLOBS_BUF: ConstStaticCell<[u8; MAX_DATAGRAM]> = ConstStaticCell::new([0;
 /// Bytes of internal RAM the send task's own buffer takes.
 pub const RAM_BYTES: usize = MAX_DATAGRAM;
 
-/// The send task's queue of `FrameBlobs` datagrams and its buffer for the one being sent.
+/// The send task's queue of `FrameBlobs` datagrams and its buffer for the one being sent, and
+/// the frames' bandwidth limit.
 struct Blobs {
     rx: BlobsRx,
     buf: &'static mut [u8; MAX_DATAGRAM],
+    pacer: Pacer,
 }
 
 #[allow(
@@ -54,6 +59,7 @@ pub(super) async fn task(
     let mut blobs = Blobs {
         rx,
         buf: BLOBS_BUF.take(),
+        pacer: Pacer::new(),
     };
     loop {
         match select3(RESPONSES.receive(), BLOBS_READY.wait(), JOB.wait()).await {
@@ -145,7 +151,7 @@ async fn respond(sock: &RefCell<UdpSocket<'static>>, r: &Outgoing) {
 /// Sends the `FrameBlobs` datagrams queued, in order, while a host polls (dropped otherwise).
 async fn send_blobs(sock: &RefCell<UdpSocket<'static>>, pie: &Pie, b: &mut Blobs) {
     loop {
-        let Blobs { rx, buf } = b;
+        let Blobs { rx, buf, .. } = b;
         let Some(len) = rx.pop_with(|o| {
             let len = o.len.min(MAX_DATAGRAM);
             buf[..len].copy_from_slice(&o.datagram[..len]);
@@ -187,6 +193,38 @@ async fn send_frame(sock: &RefCell<UdpSocket<'static>>, pie: &Pie, b: &mut Blobs
     SEND_BUSY_US.fetch_add(us, Ordering::Relaxed);
 }
 
+/// Waits until the bandwidth limit lets the next chunk go, sending answers and blobs as they come.
+#[allow(
+    clippy::large_stack_frames,
+    reason = "polled inside the send task's future, see `task`"
+)]
+async fn wait_turn(sock: &RefCell<UdpSocket<'static>>, pie: &Pie, b: &mut Blobs) {
+    loop {
+        while let Ok(r) = RESPONSES.try_receive() {
+            respond(sock, &r).await;
+        }
+        if BLOBS_READY.try_take().is_some() {
+            send_blobs(sock, pie, b).await;
+        }
+        let kbps = shared(|s| s.stream.max_kbps);
+        let wait = b.pacer.wait_us(Instant::now().as_micros(), kbps);
+        if wait == 0 {
+            return;
+        }
+        match select3(
+            RESPONSES.receive(),
+            BLOBS_READY.wait(),
+            Timer::after_micros(wait),
+        )
+        .await
+        {
+            Either3::First(r) => respond(sock, &r).await,
+            Either3::Second(()) => send_blobs(sock, pie, b).await,
+            Either3::Third(()) => {}
+        }
+    }
+}
+
 /// `start`: when the send task took the frame (the start of [`FrameTiming::send`]).
 #[allow(
     clippy::large_stack_frames,
@@ -202,12 +240,7 @@ async fn send_chunks(
     let len = job.len;
     let mut offset = 0;
     while offset < len {
-        while let Ok(r) = RESPONSES.try_receive() {
-            respond(sock, &r).await;
-        }
-        if BLOBS_READY.try_take().is_some() {
-            send_blobs(sock, pie, b).await;
-        }
+        wait_turn(sock, pie, b).await;
         let now = Instant::now();
         let to = shared(|s| {
             let to = s.peer.filter(|_| s.epoch == job.epoch && s.active(now));
@@ -238,6 +271,7 @@ async fn send_chunks(
             });
             return;
         }
+        b.pacer.sent(now.as_micros(), n + CHUNK_OVERHEAD_MAX);
         shared(|s| s.counters.datagrams_sent = s.counters.datagrams_sent.wrapping_add(1));
         offset += n as u32;
         if !job.high_bits {

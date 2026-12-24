@@ -101,8 +101,8 @@ const DIAG_PORT: u16 = 5010;
 const ANSWER_WAIT: Duration = Duration::from_secs(5);
 /// Line rate of the link, bytes per second.
 const LINE_BYTES_PER_S: f64 = 100e6 / 8.0;
-/// Ethernet bytes per datagram besides its UDP payload (`espion_sim::board::WIRE_OVERHEAD`).
-const WIRE_OVERHEAD: f64 = 86.0;
+/// Ethernet bytes per datagram besides its UDP payload.
+const WIRE_OVERHEAD: f64 = espion_proto::cam::WIRE_OVERHEAD as f64;
 
 /// The board's address with its interface: where it answers a client of `POC_CAMERA`.
 fn camera_addr() -> SocketAddr {
@@ -559,6 +559,7 @@ fn stream(encoding: Encoding, max_fps: u16) -> StreamSettings {
         max_fps,
         jpeg_quality: 90,
         auto_quality: false,
+        max_kbps: 0,
     }
 }
 
@@ -567,6 +568,7 @@ fn jstream(q: u8, auto: bool) -> StreamSettings {
     StreamSettings {
         jpeg_quality: q,
         auto_quality: auto,
+        max_kbps: 0,
         ..stream(Encoding::Jpeg, 0)
     }
 }

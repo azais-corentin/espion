@@ -804,6 +804,7 @@ impl Simulation {
                 max_fps: 0,
                 jpeg_quality: 90,
                 auto_quality: false,
+                max_kbps: 0,
             },
             mode: self.mode,
             generation: board.generation,

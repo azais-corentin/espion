@@ -8,9 +8,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use espion_proto::cam::MAX_DATAGRAM;
+use espion_proto::cam::{MAX_DATAGRAM, WIRE_OVERHEAD};
 
-use super::{Late, LinkConfig, WIRE_OVERHEAD};
+use super::{Late, LinkConfig};
 
 /// Token bucket depth: datagrams the line-rate limit lets out back to back.
 const BUCKET_DATAGRAMS: f64 = 8.0;

@@ -69,6 +69,7 @@ fn encode_and_decode_allocate_nothing() {
         max_fps: 30,
         jpeg_quality: 90,
         auto_quality: true,
+        max_kbps: 25_000,
     };
     let state = State {
         camera,

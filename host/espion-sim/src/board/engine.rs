@@ -15,7 +15,7 @@ use std::{
 use espion_proto::cam::{
     BLOB_BYTES, Blob, CHUNK_MAX, CamError, CameraSettings, Counters, DetectSettings, DetectState,
     DetectTiming, EncodeSpan, EncoderState, Encoding, Exposure, FRAME_BLOBS_MAX, FrameBlobs,
-    FrameChunk, FrameSync, FrameTiming, MAX_DATAGRAM, Message, Op, Reply, Request, Response,
+    FrameChunk, FrameSync, FrameTiming, MAX_DATAGRAM, Message, Op, Pacer, Reply, Request, Response,
     STREAM_TIMEOUT_MS, Span, State, StreamSettings, auto_exposure, auto_exposure_cap, auto_quality,
     pack_blobs,
 };
@@ -67,6 +67,8 @@ pub(super) struct Engine {
     rx: Receiver<Event>,
     slot: Arc<encoder::Slot>,
     link: Link,
+    /// The host's bandwidth limit for the frames.
+    pacer: Pacer,
     sensor: Arc<dyn Sensor>,
 
     camera: CameraSettings,
@@ -145,6 +147,7 @@ impl Engine {
             rx,
             slot,
             link: Link::new(sock, &cfg.link, now),
+            pacer: Pacer::new(),
             sensor,
             camera: camera::applied(&cfg.camera, &mode),
             mode,
@@ -250,10 +253,17 @@ impl Engine {
             let mut sent = 0;
             let mut wait_tokens = None;
             while self.sending.is_some() && sent < BURST {
+                let now_us = self.start.elapsed().as_micros() as u64;
+                let wait = self.pacer.wait_us(now_us, self.stream.max_kbps);
+                if wait > 0 {
+                    wait_tokens = Some(Duration::from_micros(wait));
+                    break;
+                }
                 // A whole datagram's line time must be there; the unused part is given back.
                 match self.link.take_datagram() {
                     None => {
                         let n = self.send_chunk();
+                        self.pacer.sent(now_us, n);
                         self.link.refund(n);
                         sent += 1;
                     }

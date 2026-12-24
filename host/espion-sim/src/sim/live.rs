@@ -337,6 +337,7 @@ impl LiveSim {
                         max_fps: 0,
                         jpeg_quality: 90,
                         auto_quality: true,
+                        max_kbps: 0,
                     },
                     detect: DetectSettings::DEFAULT,
                 };

@@ -51,6 +51,8 @@ impl StreamEdit {
                 self.manual_quality
             },
             auto_quality: self.auto_quality,
+            // One board on the link: no share to keep to.
+            max_kbps: 0,
         }
     }
 
@@ -78,6 +80,7 @@ mod tests {
             max_fps: 0,
             jpeg_quality: q,
             auto_quality: false,
+            max_kbps: 0,
         })
     }
 
@@ -115,6 +118,7 @@ mod tests {
             max_fps: 30,
             jpeg_quality: AUTO_QUALITY_CEILING,
             auto_quality: true,
+            max_kbps: 0,
         });
         assert_eq!(
             e,

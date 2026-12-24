@@ -222,6 +222,7 @@ fn streamed_frames_show_the_scene() {
         max_fps: 0,
         jpeg_quality: 90,
         auto_quality: false,
+        max_kbps: 0,
     };
     send(&s, board, 1, Op::SetStream(stream));
     let (w, h) = (640usize, 400usize);

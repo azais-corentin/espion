@@ -93,6 +93,7 @@ pub const DEFAULT_STREAM: StreamSettings = StreamSettings {
     max_fps: 0,
     jpeg_quality: 90,
     auto_quality: true,
+    max_kbps: 0,
 };
 
 /// Datagrams the TX ring holds (the app copies into it, the stack drains it). At least two:

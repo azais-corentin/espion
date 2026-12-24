@@ -8,10 +8,11 @@ use espion_proto::{
         DISCOVERY_GROUP, DetectSettings, DetectState, DetectTiming, EncodeSpan, EncoderState,
         Encoding, Exposure, FRAME_BLOBS_MAX, Format, FrameBlobs, FrameChunk, FrameSync,
         FrameTiming, GAIN_MAX, GAIN_MIN, ImuState, JPEG_ALIGN, JPEG_FRAME_MAX, JPEG_QUALITY_MAX,
-        JPEG_QUALITY_MIN, JpegRefusal, MAX_DATAGRAM, Message, ModeInfo, Op, Origin, PpsMode,
+        JPEG_QUALITY_MIN, JpegRefusal, MAX_DATAGRAM, Message, ModeInfo, Op, Origin, Pacer, PpsMode,
         PpsState, PtpClock, PtpPort, PtpRollover, PtpSource, PtpStamps, PtpState, PtpTransport,
-        Readout, Reply, Request, Response, Span, State, StreamSettings, TestPattern, auto_exposure,
-        auto_exposure_cap, auto_quality, chunk_count, ijg_scale, link_local, pack_blobs,
+        Readout, Reply, Request, Response, Span, State, StreamSettings, TestPattern, WIRE_OVERHEAD,
+        auto_exposure, auto_exposure_cap, auto_quality, chunk_count, ijg_scale, link_local,
+        pack_blobs,
     },
     kind,
 };
@@ -61,6 +62,7 @@ fn state(max: bool) -> State {
             max_fps: m(u16::MAX as u32) as u16,
             jpeg_quality: m(u8::MAX as u32) as u8,
             auto_quality: max,
+            max_kbps: if max { u32::MAX } else { 0 },
         },
         mode: ModeInfo {
             sensor_clock_mhz: m(u8::MAX as u32) as u8,
@@ -251,6 +253,7 @@ fn requests_round_trip() {
                 max_fps: 0,
                 jpeg_quality: 0,
                 auto_quality: false,
+                max_kbps: 0,
             }),
             Op::SetStream(StreamSettings {
                 enabled: true,
@@ -258,6 +261,7 @@ fn requests_round_trip() {
                 max_fps: u16::MAX,
                 jpeg_quality: u8::MAX,
                 auto_quality: true,
+                max_kbps: 0,
             }),
             Op::SetStream(StreamSettings {
                 enabled: true,
@@ -265,6 +269,7 @@ fn requests_round_trip() {
                 max_fps: 120,
                 jpeg_quality: 90,
                 auto_quality: true,
+                max_kbps: 0,
             }),
             Op::SetDetect(DetectSettings::DEFAULT),
             Op::SetDetect(DetectSettings {
@@ -839,6 +844,7 @@ fn stream_settings_are_checked_against_the_mode() {
         max_fps: 0,
         jpeg_quality: 90,
         auto_quality: true,
+        max_kbps: 0,
     };
     assert_eq!(s.check(Format::Raw8, 1280, 800), Ok(()));
     let quality = Err(CamError::Quality {
@@ -1330,4 +1336,43 @@ fn automatic_exposure_settles_in_the_band() {
             }
         }
     }
+}
+
+/// A [`Pacer`] never held back by its caller stays within its rate plus its burst over any time,
+/// and gives the rate it is set to.
+#[test]
+fn the_pacer_keeps_the_rate() {
+    for kbps in [500, 28_000, 88_000] {
+        let mut p = Pacer::new();
+        let (mut now, mut sent) = (1_000_000u64, 0u64);
+        let start = now;
+        while now < start + 1_000_000 {
+            match p.wait_us(now, kbps) {
+                0 => {
+                    p.sent(now, MAX_DATAGRAM);
+                    sent += (MAX_DATAGRAM + WIRE_OVERHEAD) as u64 * 8;
+                }
+                us => now += us,
+            }
+            let burst = (Pacer::BURST * (MAX_DATAGRAM + WIRE_OVERHEAD) as u64) * 8;
+            let allowed = (now - start) * u64::from(kbps) / 1000 + burst;
+            assert!(sent <= allowed, "{kbps} kbit/s: {sent} of {allowed} bits");
+        }
+        let least = u64::from(kbps) * 1000 * 98 / 100;
+        assert!(sent >= least, "{kbps} kbit/s: {sent} bits in a second");
+    }
+}
+
+/// A pause buys no more than the burst, and no limit never waits.
+#[test]
+fn a_pause_buys_only_the_burst() {
+    let mut p = Pacer::new();
+    assert_eq!(p.wait_us(0, 10_000), 0);
+    let later = 60_000_000;
+    for _ in 0..Pacer::BURST {
+        assert_eq!(p.wait_us(later, 10_000), 0);
+        p.sent(later, MAX_DATAGRAM);
+    }
+    assert!(p.wait_us(later, 10_000) > 0);
+    assert_eq!(p.wait_us(later, 0), 0);
 }

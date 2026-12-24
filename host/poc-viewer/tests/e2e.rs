@@ -37,6 +37,7 @@ fn stream_in(encoding: Encoding) -> StreamSettings {
     StreamSettings {
         encoding,
         auto_quality: false,
+        max_kbps: 0,
         ..board::default_stream()
     }
 }
@@ -806,6 +807,7 @@ fn automatic_quality_follows_the_link() {
     let on = StreamSettings {
         jpeg_quality: 90,
         auto_quality: true,
+        max_kbps: 0,
         ..stream_in(Encoding::Jpeg)
     };
     apply(&client, Command::SetStream(on), |s| s.stream.auto_quality);
@@ -844,6 +846,7 @@ fn automatic_quality_follows_the_link() {
     let off = StreamSettings {
         jpeg_quality: 70,
         auto_quality: false,
+        max_kbps: 0,
         ..on
     };
     apply(&client, Command::SetStream(off), |s| !s.stream.auto_quality);
