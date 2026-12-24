@@ -28,7 +28,7 @@ fn register_writes(mode: &Mode) -> Vec<(u16, u8)> {
         .collect()
 }
 
-/// 640x400 binned RAW8, triggered at 120 Hz (longest exposure 187 lines).
+/// 640x400 binned RAW8, triggered at 120 Hz (longest exposure 381 lines).
 fn triggered(strobe: Strobe) -> Mode {
     Mode::builder()
         .format(Format::Raw8)
@@ -76,15 +76,15 @@ fn triggered_start_arms_fsin_and_stop_disarms_it() {
     );
 }
 
-/// Triggered exposures stop where the trigger period is full (187 lines at 120 Hz).
+/// Triggered exposures stop where the trigger period is full (381 lines at 120 Hz).
 #[test]
 fn triggered_exposure_is_bounded_by_the_trigger_period() {
     let (result, writes) = writes_after_configure(&triggered(Strobe::Off), async |cam| {
-        cam.set_exposure(Exposure::lines(187)).await?;
-        cam.set_exposure(Exposure::lines(188)).await
+        cam.set_exposure(Exposure::lines(381)).await?;
+        cam.set_exposure(Exposure::lines(382)).await
     });
-    assert_eq!(result, Err(DeviceError::Exposure { max: 187 }));
-    assert_eq!(writes, [(0x3500, 0x00), (0x3501, 0x0B), (0x3502, 0xB0)]);
+    assert_eq!(result, Err(DeviceError::Exposure { max: 381 }));
+    assert_eq!(writes, [(0x3500, 0x00), (0x3501, 0x17), (0x3502, 0xD0)]);
 }
 
 /// With STROBE on, every exposure also sets the strobe span to the same number of lines.
@@ -92,7 +92,7 @@ fn triggered_exposure_is_bounded_by_the_trigger_period() {
 fn strobe_span_follows_the_exposure() {
     let (result, writes) = writes_after_configure(&triggered(Strobe::Exposure), async |cam| {
         cam.set_exposure(Exposure::lines(50)).await?;
-        cam.set_exposure(Exposure::lines(187)).await
+        cam.set_exposure(Exposure::lines(381)).await
     });
     result.unwrap();
     assert_eq!(
@@ -104,10 +104,10 @@ fn strobe_span_follows_the_exposure() {
             (0x3927, 0x00),
             (0x3928, 50),
             (0x3500, 0x00),
-            (0x3501, 0x0B),
-            (0x3502, 0xB0),
-            (0x3927, 0x00),
-            (0x3928, 187),
+            (0x3501, 0x17),
+            (0x3502, 0xD0),
+            (0x3927, 0x01),
+            (0x3928, 0x7D),
         ]
     );
 }

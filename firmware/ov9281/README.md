@@ -72,10 +72,8 @@ the ESP32-P4 `cargo build --release --target riscv32imafc-unknown-none-elf`.
 
 ## External trigger and STROBE
 
-**Not yet run on a sensor.** Both settings come from the datasheet and from other drivers,
-listed below. They stay unverified until the OV9281 module is in the espion-cam board and the
-bring-up firmware's `cam.capture` and `cam.strobe` checks have run there. Nothing in this
-section is measured.
+Both settings come from the datasheet and from other drivers, listed below, and run on the
+espion-cam boards at 120 Hz. What was measured there says so; the rest is not.
 
 ```rust
 use ov9281::{Format, Mode, Rate, Readout, SensorClock, Strobe};
@@ -90,7 +88,7 @@ let mode = Mode::builder()
     .unwrap();
 assert_eq!((mode.sensor_clock(), mode.hts(), mode.vts()), (SensorClock::Mhz80, 728, 435));
 assert_eq!(mode.frame_ns(), 8_333_333);       // the trigger period
-assert_eq!(mode.max_exposure_lines(), 187);   // 1.70 ms fits in the period
+assert_eq!(mode.max_exposure_lines(), 381);   // 3.47 ms fits in the period
 ```
 
 Then, as for a free-running mode: `configure`, set the exposure (`set_exposure` also sets the
@@ -107,10 +105,10 @@ rising edge gives one frame. The edge must stay high for at least 5 XVCLK cycles
 
 Timing, from the datasheet:
 
-- The wake-up takes 61396 XVCLK cycles (2.558 ms) in v1.1 and v1.53. The delay from FSIN to the
-  start of integration is `61396 tXVCLK + n tRow` (n <= 10) in v1.1 but `16388 tXVCLK +
-  11 tRow` in v1.53, which contradicts its own wake-up figure. The crate takes the longer one.
-  The real delay shows as the time from XVS to the STROBE rising edge.
+- The delay from FSIN to the start of integration is `16388 tXVCLK + 11 tRow` in v1.53 but
+  `61396 tXVCLK + n tRow` (2.56 ms) in v1.1. Measured on three sensors, from XVS to the STROBE
+  rising edge, 640x400 binned at 80 MHz: 792.28 to 792.35 us, constant to three 25 ns ticks on a
+  board. That is v1.53's wake-up (0.683 ms) and 12 rows; the crate allows 13.
 - The frame start packet follows about 10 rows after the integration ends. "The second frame
   can be triggered as early as the first frame finishes."
 - Keep the rate at 10 Hz or more, or VN2 discharges. After a pause of more than 100 ms,
@@ -120,10 +118,11 @@ How the crate sets the mode up (`ModeBuilder::build`, `limits::trigger_cycles`):
 
 - It takes the window's shortest frame: `limits::min_vts` at `limits::hts_min`, PSV off. Its
   readout is a free-running frame of that VTS, so a longer frame would only lower the rate.
-- A frame lasts, from the edge, at most `ceil(61396 x SCLK / 24 MHz) + (11 + exposure) x HTS
-  + frame_cycles(HTS, VTS)` SCLK cycles. `[INFERENCE]` A triggered readout takes no longer
-  than a free-running frame of the same VTS. The bound counts the exposure twice (it is
-  already inside the frame), which keeps it conservative.
+- The sensor takes the next edge `ceil(16388 x SCLK / 24 MHz) + (13 + exposure + 10) x HTS
+  + frame_cycles(HTS, VTS)` SCLK cycles after this one. Measured on one sensor, by the longest
+  exposure that keeps 120 Hz in the four windows below: a whole free-running frame of the same
+  VTS after the exposure, then 6 rows at 80 MHz and 5 at 96 MHz; the crate leaves 10. With an
+  edge any earlier, every second one gives no frame.
 - `Mode::max_exposure_lines` is the longest exposure for which that frame fits in the trigger
   period, capped at VTS - 25 as for free-running modes.
 - The clock is 80 MHz unless a one-line exposure does not fit there. Then it is 96 MHz, and
@@ -132,17 +131,14 @@ How the crate sets the mode up (`ModeBuilder::build`, `limits::trigger_cycles`):
 - `Mode::frame_rate` is the trigger rate, `Mode::frame_ns` the trigger period and
   `Mode::rate_error` is 0.
 
-Computed by the crate, RAW8 (`[INFERENCE]`: from the datasheet's figures, not measured):
+Computed by the crate, RAW8 (each longest exposure at 120 Hz was run on a board):
 
 | Window | VTS | Fastest trigger rate, 80 / 96 MHz | Longest exposure at 120 Hz |
 |---|---|---|---|
-| binned 640x400 | 435 | 150.638 / 167.831 Hz | 187 lines (1.70 ms) |
-| crop 640x480 | 535 | 132.478 / 148.882 Hz | 87 lines (0.79 ms) |
-| crop 1280x720 | 775 | 102.749 / 117.141 Hz | refused (`TooFast`) |
-| crop 1280x800 | 855 | 95.598 / 109.369 Hz | refused (`TooFast`) |
-
-If the v1.53 delay (0.68 ms) turns out to be the real one, `limits::TRIGGER_WAKE_XVCLK` can
-drop to it, which raises the rates above by 20 to 40 % (1.875 ms less per frame).
+| binned 640x400 | 435 | 205.243 / 239.577 Hz | 381 lines (3.47 ms) |
+| crop 640x480 | 535 | 172.942 / 202.742 Hz | 281 lines (2.56 ms) |
+| crop 1280x720 | 775 | 125.529 / 148.096 Hz | 41 lines (0.37 ms) |
+| crop 1280x800 | 855 | 115.018 / 135.887 Hz | 129 lines (0.98 ms, at 96 MHz) |
 
 ### STROBE
 

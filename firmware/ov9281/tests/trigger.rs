@@ -1,6 +1,7 @@
 //! External trigger (FSIN snapshot) and STROBE: the triggered solver's timing and limits, and
 //! the register blocks both add to a mode's list. The expected figures are worked out by hand
-//! from the datasheet's wake-up (61396 XVCLK cycles) and the frame formula, not taken from the
+//! from the measured wake-up (16388 XVCLK cycles, 13 rows), re-arm time (10 rows)
+//! and the frame formula, not taken from the
 //! crate.
 
 use ov9281::{Error, Format, Mode, Rate, Readout, SensorClock, Strobe, Tolerance, Write};
@@ -56,8 +57,8 @@ fn strobe(lines: u16) -> Vec<Write> {
 }
 
 /// The bring-up capture: 640x400 binned at 120 Hz. Shortest frame (VTS 435 = h + 35, HTS 728,
-/// 80 MHz); a 120 Hz period is 666 666 cycles, the wake-up 204 654, 11 rows 8008 and the frame
-/// 317 682, which leaves 136 322 cycles: 187 lines (1.70 ms).
+/// 80 MHz); a 120 Hz period is 666 666 cycles, the wake-up 54 627, 23 rows 16 744 and the
+/// frame 317 682, which leaves 277 613 cycles: 381 lines (3.47 ms).
 #[test]
 fn bring_up_mode_takes_the_shortest_frame() {
     let m = binned_640x400(120_000).unwrap();
@@ -69,49 +70,49 @@ fn bring_up_mode_takes_the_shortest_frame() {
     assert_eq!(m.frame_rate(), Rate::hz(120.0));
     assert_eq!(m.rate_error(), 0);
     assert_eq!(m.frame_ns(), 8_333_333);
-    assert_eq!(m.max_exposure_lines(), 187);
+    assert_eq!(m.max_exposure_lines(), 381);
     assert_eq!(m.default_exposure_lines(), 110);
     assert!(!m.exceeds_datasheet_clock());
     assert_eq!(m.strobe(), Strobe::Off);
 }
 
-/// The fastest trigger rate with a one-line exposure: 80 MHz up to 150.638 Hz (531 072
-/// cycles), 96 MHz up to 167.831 Hz (572 002 cycles), then refused.
+/// The fastest trigger rate with a one-line exposure: 80 MHz up to 205.243 Hz (389 781
+/// cycles), 96 MHz up to 239.577 Hz (400 706 cycles), then refused.
 #[test]
 fn trigger_rate_moves_to_96_mhz_then_is_refused() {
     let at = |mhz| {
         let m = binned_640x400(mhz).unwrap();
         (m.sensor_clock(), m.max_exposure_lines())
     };
-    assert_eq!(at(150_638), (Mhz80, 1));
-    assert_eq!(at(150_639), (Mhz96, 90));
-    assert_eq!(at(167_831), (Mhz96, 1));
+    assert_eq!(at(205_243), (Mhz80, 1));
+    assert_eq!(at(205_244), (Mhz96, 93));
+    assert_eq!(at(239_577), (Mhz96, 1));
     assert_eq!(
-        binned_640x400(167_832),
+        binned_640x400(239_578),
         Err(Error::TooFast {
-            max: Rate::millihertz(167_831)
+            max: Rate::millihertz(239_577)
         })
     );
 }
 
-/// 1280x800: the full frame (VTS 855) after the 2.56 ms wake-up does not fit 120 Hz even at
-/// 96 MHz (877 762 cycles: 109.369 Hz at most).
+/// 1280x800: the full frame (VTS 855, 623 442 cycles) fits 120 Hz at 96 MHz only, up to
+/// 135.887 Hz (706 466 cycles); at 80 MHz it ends at 115.018 Hz (695 541 cycles).
 #[test]
-fn full_frame_cannot_be_triggered_at_120_hz() {
+fn full_frame_is_triggered_at_120_hz_with_the_96_mhz_clock() {
     let full = |mhz| triggered(Raw8, Crop, (1280, 800), mhz);
     assert_eq!(
-        full(120_000),
+        full(135_888),
         Err(Error::TooFast {
-            max: Rate::millihertz(109_369)
+            max: Rate::millihertz(135_887)
         })
     );
-    let m = full(100_000).unwrap();
+    let m = full(120_000).unwrap();
     assert_eq!(
         (m.sensor_clock(), m.vts(), m.max_exposure_lines()),
-        (Mhz96, 855, 113)
+        (Mhz96, 855, 129)
     );
-    assert_eq!(full(95_598).unwrap().sensor_clock(), Mhz80);
-    assert_eq!(full(95_599).unwrap().sensor_clock(), Mhz96);
+    assert_eq!(full(115_018).unwrap().sensor_clock(), Mhz80);
+    assert_eq!(full(115_019).unwrap().sensor_clock(), Mhz96);
 }
 
 /// Below 10 Hz the datasheet expects VN2 to discharge; at 10 Hz the exposure is bounded by
