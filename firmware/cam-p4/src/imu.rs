@@ -3,10 +3,10 @@
 //!
 //! Checks: FW-20's bus recovery and soft reset, the part ID, INT1's wiring (new-data pulses
 //! counted on GPIO51, no human needed), gravity. Then [`watch`] keeps the active (slope)
-//! interrupt on INT1, logs every event (a tap on the board) and keeps the gravity vector for
-//! the status line.
+//! interrupt on INT1, logs and counts every event (a tap on the board) and keeps the gravity vector
+//! for the status line and the host ([`state`]).
 
-use core::sync::atomic::{AtomicI32, Ordering};
+use core::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 
 use embassy_futures::select::{Either, select};
 use embassy_time::{Delay, Duration, Instant, Timer, with_timeout};
@@ -15,6 +15,7 @@ use esp_hal::gpio::{Input, InputConfig, Pull};
 use esp_hal::i2c::master::{Config as I2cConfig, I2c};
 use esp_hal::peripherals::{GPIO3, GPIO4, GPIO51, I2C0};
 use esp_hal::time::Rate;
+use espion_proto::cam::ImuState;
 use msa3s02::{
     ActiveConfig, ActiveDuration, Axes, Config, Interrupts, LatchMode, Msa3s02, Odr, PowerMode,
     Range, WAKE_UP_MS,
@@ -27,6 +28,7 @@ use crate::{board, check, event};
 const BUS_KHZ: u32 = 400;
 /// Output data rate of the checks.
 const ODR: Odr = Odr::Hz125;
+const PERIOD: Duration = Duration::from_micros(1_000_000_000 / ODR.millihertz() as u64);
 /// How long INT1's new-data pulses are counted.
 const INT1_WINDOW: Duration = Duration::from_millis(100);
 /// Gravity: samples averaged, one per ODR period.
@@ -37,14 +39,45 @@ const G_MIN_MG: u64 = 850;
 const G_MAX_MG: u64 = 1150;
 /// Active (slope) threshold for the tap events, in mg.
 const ACTIVE_MG: u32 = 250;
+/// Each second's sample moves the gravity vector by this part of the difference.
+const GRAVITY_FILTER: i32 = 4;
 
-/// The last gravity vector [`watch`] read, in mg (sensor axes, datasheet p.32).
+/// The gravity vector, low-passed, in µg (sensor axes, datasheet p.32: at rest it points up). All 0
+/// until the sensor has answered.
 static GRAVITY: [AtomicI32; 3] = [AtomicI32::new(0), AtomicI32::new(0), AtomicI32::new(0)];
+/// Active events since boot.
+static BUMPS: AtomicU32 = AtomicU32::new(0);
 
-/// The last gravity vector, in mg.
+/// The gravity vector, in mg (sensor axes).
 pub fn gravity() -> [i32; 3] {
+    ug().map(|g| g / 1000)
+}
+
+fn ug() -> [i32; 3] {
     GRAVITY.each_ref().map(|g| g.load(Ordering::Relaxed))
 }
+
+/// What the host is told; `None` without an answer from the sensor.
+pub fn state() -> Option<ImuState> {
+    let up = ug();
+    (up != [0; 3]).then(|| ImuState {
+        gravity_ug: down(up),
+        bumps: BUMPS.load(Ordering::Relaxed),
+    })
+}
+
+/// Down in the camera's axes (x right in the picture, y down it, z out of the lens), from the sensor's
+/// reading at rest, which points up. The module sits turned by 180° about the lens axis against U12
+/// (`docs/hardware/imu.md`, Axes).
+const fn down([x, y, z]: [i32; 3]) -> [i32; 3] {
+    [x, y, -z]
+}
+
+// Lens up: down is behind the camera. On its side, the picture's right edge up: down is to the left.
+const _: () = {
+    assert!(matches!(down([0, 0, 1000]), [0, 0, -1000]));
+    assert!(matches!(down([-1000, 0, 0]), [-1000, 0, 0]));
+};
 
 type Imu = Msa3s02<I2c<'static, Async>>;
 
@@ -183,20 +216,19 @@ async fn int1_check(
 
 /// The mean of [`GRAVITY_SAMPLES`] samples, in mg.
 async fn mean_mg(imu: &mut Imu) -> Result<[i32; 3], msa3s02::Error<esp_hal::i2c::master::Error>> {
-    let period = Duration::from_micros(1_000_000_000 / u64::from(ODR.millihertz()));
     let mut sum = [0i32; 3];
     for _ in 0..GRAVITY_SAMPLES {
         let s = imu.read_mg().await?;
         for (acc, v) in sum.iter_mut().zip(s) {
             *acc += v;
         }
-        Timer::after(period).await;
+        Timer::after(PERIOD).await;
     }
     Ok(sum.map(|s| s / GRAVITY_SAMPLES))
 }
 
-/// Gravity at rest: |g| within [`G_MIN_MG`]..[`G_MAX_MG`]. The axes are for a person to
-/// judge (board flat: about +1 g on one axis; IMU check 4).
+/// Gravity at rest: |g| within [`G_MIN_MG`]..[`G_MAX_MG`]. The axes are for a person to judge against
+/// the picture (IMU check 4).
 async fn gravity_check(imu: &mut Imu) -> Result<(), msa3s02::Error<esp_hal::i2c::master::Error>> {
     let [x, y, z] = mean_mg(imu).await?;
     let sq = |v: i32| u64::from(v.unsigned_abs()).pow(2);
@@ -205,15 +237,16 @@ async fn gravity_check(imu: &mut Imu) -> Result<(), msa3s02::Error<esp_hal::i2c:
         Verdict::of((G_MIN_MG..=G_MAX_MG).contains(&g)),
         "imu.gravity",
         "IMU 4",
-        "x={x} y={y} z={z} mg, |g|={g} mg ({G_MIN_MG}..{G_MAX_MG} expected); the axes: confirm with the board's orientation"
+        "x={x} y={y} z={z} mg, |g|={g} mg ({G_MIN_MG}..{G_MAX_MG} expected); down in the picture's axes: {:?}",
+        down([x, y, z])
     );
-    store(&[x, y, z]);
+    store([x, y, z].map(|v| v * 1000));
     Ok(())
 }
 
-fn store(g: &[i32; 3]) {
+fn store(g: [i32; 3]) {
     for (slot, v) in GRAVITY.iter().zip(g) {
-        slot.store(*v, Ordering::Relaxed);
+        slot.store(v, Ordering::Relaxed);
     }
 }
 
@@ -224,8 +257,12 @@ async fn arm_active(imu: &mut Imu) -> Result<(), msa3s02::Error<esp_hal::i2c::ma
         duration: ActiveDuration::Ms1,
     })
     .await?;
-    imu.set_latch(LatchMode::Temporary50ms).await?;
+    // The first sample after enabling is compared with 0, which gravity makes an event. INT1 is mapped,
+    // and the event held, only after two more.
+    imu.set_latch(LatchMode::Temporary250us).await?;
     imu.enable_interrupts(Interrupts::ACTIVE, Axes::ALL).await?;
+    Timer::after(PERIOD * 3).await;
+    imu.set_latch(LatchMode::Temporary50ms).await?;
     imu.map_int1(Interrupts::ACTIVE).await?;
     check!(
         Verdict::Info,
@@ -236,25 +273,32 @@ async fn arm_active(imu: &mut Imu) -> Result<(), msa3s02::Error<esp_hal::i2c::ma
     Ok(())
 }
 
-/// Logs every active event on INT1 and refreshes the gravity vector once a second.
+/// Logs and counts every active event on INT1 and follows the gravity vector once a second.
 #[embassy_executor::task]
 async fn watch(mut imu: Imu, mut int1: Input<'static>) -> ! {
     loop {
         match select(int1.wait_for_falling_edge(), Timer::after_secs(1)).await {
-            Either::First(()) => match imu.active_source().await {
-                Ok(src) => event!(
-                    "imu.active",
-                    "first axis x={} y={} z={}, {}",
-                    src.axes.contains(Axes::X),
-                    src.axes.contains(Axes::Y),
-                    src.axes.contains(Axes::Z),
-                    if src.negative { "negative" } else { "positive" }
-                ),
-                Err(e) => event!("imu.active", "source not read: {e:?}"),
-            },
+            Either::First(()) => {
+                BUMPS.fetch_add(1, Ordering::Relaxed);
+                match imu.active_source().await {
+                    Ok(src) => event!(
+                        "imu.active",
+                        "first axis x={} y={} z={}, {}",
+                        src.axes.contains(Axes::X),
+                        src.axes.contains(Axes::Y),
+                        src.axes.contains(Axes::Z),
+                        if src.negative { "negative" } else { "positive" }
+                    ),
+                    Err(e) => event!("imu.active", "source not read: {e:?}"),
+                }
+            }
             Either::Second(()) => {
-                if let Ok(g) = imu.read_mg().await {
-                    store(&g);
+                if let Ok(new) = imu.read_mg().await {
+                    let mut g = ug();
+                    for (g, new) in g.iter_mut().zip(new) {
+                        *g += (new * 1000 - *g) / GRAVITY_FILTER;
+                    }
+                    store(g);
                 }
             }
         }

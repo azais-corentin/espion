@@ -108,7 +108,7 @@ cargo run -p espion-viewer --release      # from the repository root: every boar
 - A camera that doesn't answer is tried again every second, and one that fails to start five times in a row is
   turned off and on (FW-20).
 - The host turns the [IR LEDs](#ir-leds) on and off; they are off at the start.
-- Not there yet: gravity (`State::imu`).
+- The state has gravity in the picture's axes and the count of bumps above 250 mg (`src/imu.rs`).
 - Not in the `boost-test` image.
 
 ## Synchronisation
@@ -206,7 +206,7 @@ come after, and the summary is then printed again.
 | `imu.recovery` | IMU 1 | FW-20: 9 SCL clocks and a STOP, then a soft reset |
 | `imu.partid` | IMU 1, board 23 | MSA3S02 PARTID 0x13 at 0x62, 400 kHz, internal pulls off |
 | `imu.int1` | IMU 3 | New-data pulses on GPIO51 at 125 Hz |
-| `imu.gravity` | IMU 4 | \|g\| within 850–1150 mg (confirm the axes against the board's orientation) |
+| `imu.gravity` | IMU 4 | \|g\| within 850–1150 mg (it also logs down in the picture's axes, to compare with the picture) |
 | `imu.tap` | IMU 3 | Active interrupt armed: each tap logs `EVENT imu.active` (INFO) |
 | `eth.emac` | eth 4 | REF_CLK toggling on GPIO50 (checked first: the EMAC's DMA reset hangs without it), EMAC up, own DMA rings |
 | `eth.link` | eth 1, board 21 | Link up, speed and duplex, BMSR/ANAR/ANLPAR |

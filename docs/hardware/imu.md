@@ -24,6 +24,12 @@ measures no rotation rate: bumps come from the accelerometer's active (slope) in
 p.13), the gravity vector from the static acceleration. Sensor axes: datasheet §8.2 p.32; U12
 sits on the top side at 0°, pin 1 at the north-west corner.
 
+**Axes.** At rest the sensor reads +1 g on the axis that points up. The camera's axes are the picture's:
+x right, y down, z out of the lens. The camera module sits turned by 180° about the lens axis against U12, so
+sensor (x, y, z) = camera (−x, −y, z), and down in the camera's axes is the reading's (x, y, −z). z was seen with the
+board lying lens up; x with three boards lying on their sides, against what stands upright in their pictures; y
+follows, both sets of axes being right-handed.
+
 **Pins** (datasheet p.5 Table 1, application circuit p.30 Fig. 8):
 
 | Pin | Function | Board |
@@ -128,8 +134,8 @@ a STOP and soft-resets the sensor (register 0x00, p.20) at init
 2. **Rise time:** scope SCL and SDA at 400 kHz; 30–70 % rise ≤ 300 ns, and near the t_r the
    formula above gives for the measured bus.
 3. **INT1:** enable the active interrupt, tap the board: GPIO51 goes low.
-4. **Gravity and axes:** board flat, then on each edge: ≈ 1 g on the expected axis with the
-   expected sign (axes per datasheet p.32), to fix the board-to-camera axis mapping in firmware.
+4. **Gravity and axes:** board flat, then on each edge: `imu.gravity` gives down in the picture's axes; compare it
+   with the picture ([Axes](#accelerometer)).
 5. **Noise:** compare the output noise with the LED ring pulsing at 0.5 ms / 120 fps and with
    the LEDs off (buck inductor and +32V copper nearby).
 6. **Joints:** if any check fails, X-ray or reflow-inspect U12's LGA joints and the land gaps

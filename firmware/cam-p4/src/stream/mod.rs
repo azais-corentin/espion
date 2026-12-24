@@ -24,9 +24,6 @@
 //! **Frames in step** (`sync`): a window the sensor can be triggered in at 120 Hz, asked for at
 //! exactly that rate, is triggered on the rig's schedule ([`settings`]), and its `FrameBlobs` say
 //! which frame of it they are. Any other runs free, without `sync`.
-//!
-//! Not there yet: gravity (`State::imu`: the board's axes against the camera's are not fixed yet,
-//! `docs/hardware/imu.md`).
 
 mod camera;
 mod capture;
@@ -726,7 +723,7 @@ impl Control {
             detect,
             ptp: crate::sync::state(),
             mac: chip::mac(),
-            imu: None,
+            imu: crate::imu::state(),
             chip_temp_mc: crate::temp::milli_celsius(),
             leds: crate::leds::report().map(|r| LedState {
                 settings: LedSettings {
