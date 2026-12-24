@@ -842,6 +842,7 @@ impl Simulation {
             ptp: Some(ptp),
             mac,
             imu: Some(imu),
+            chip_temp_mc: Some(crate::board::CHIP_TEMP_MC),
         };
         let seq = (n + 1) as u32;
         let bytes = Response {

@@ -374,6 +374,7 @@ mod tests {
             ptp: None,
             mac: [2, 0, 0, 0, 0, mac],
             imu: None,
+            chip_temp_mc: None,
         }
     }
 

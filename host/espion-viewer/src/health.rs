@@ -229,6 +229,11 @@ fn camera(
     send: &mut dyn FnMut(Command),
 ) {
     let name = ident.name(mac);
+    // Only while it sends: its last temperature says nothing about a board that fell silent.
+    let chip = board(view, mac)
+        .0
+        .filter(|b| history.board(b).is_some_and(|r| r.frames > 0))
+        .and_then(|b| b.state?.chip_temp_mc);
     let id = Id::unique(("camera health", mac));
     widgets::disclosure(
         ui,
@@ -252,11 +257,22 @@ fn camera(
                         format!("{name} status: {}", status.label),
                     )
                 });
+                if let Some(mc) = chip {
+                    let text = fmt::celsius(mc);
+                    let label = format!("{name} chip temperature: {text}");
+                    ui.label(RichText::new(text).font(theme::mono(11.5)).color(TEXT_DIM))
+                        .on_hover_text(CHIP_TEMP_TIP)
+                        .widget_info(|| WidgetInfo::labeled(Role::Label, true, label.clone()));
+                }
             });
         },
         |ui| details(ui, view, ident, history, mac, status, bumped, send),
     );
 }
+
+/// What the chip's temperature is and is not.
+const CHIP_TEMP_TIP: &str = "Temperature of its processor chip, within 2 °C from 20 to 100 °C. \
+     The LEDs, the other parts and the air in the case are not measured.";
 
 fn group(ui: &mut Ui, title: &str) {
     ui.add_space(8.0);
@@ -373,6 +389,16 @@ fn details(
             let Some(b) = b else {
                 return;
             };
+            if let Some(mc) = b.state.and_then(|s| s.chip_temp_mc) {
+                group(ui, "Board");
+                kv(
+                    ui,
+                    "Chip temperature",
+                    fmt::celsius(mc),
+                    None,
+                    CHIP_TEMP_TIP,
+                );
+            }
             group(ui, "Clock");
             match b.ptp() {
                 Some(p) => {

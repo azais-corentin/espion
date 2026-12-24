@@ -6,7 +6,7 @@ protocol version and updates this page and its changelog in the same commit.
 > **Status.** The tracking messages (`0x01`..`0x11`) are a draft, not implemented. Settled:
 > header, versioning (exact match), boards identified by their Ethernet MAC, Q11.5 blob
 > coordinates; their other fields may still change. The [camera stream](#camera-stream)
-> (`0x20`..`0x23`) is implemented (version 11). [Board management](#board-management) is
+> (`0x20`..`0x23`) is implemented (version 12). [Board management](#board-management) is
 > implemented too; it has its own magic and version.
 
 ## Transport (tracking)
@@ -214,6 +214,7 @@ tracking draft above.
 | ptp | `Option<PtpState>` | The PTP port and the EMAC clock it steers (below); `None` when the board runs no PTP |
 | mac | `[u8; 6]` | The board's Ethernet MAC: its identity, and the source of its address |
 | imu | `Option<ImuState>` | The accelerometer (below); `None` when the board has none (the ESP32-P4-ETH) |
+| chip_temp_mc | `Option<i32>` | Temperature of the board's processor chip (its die, not the board or the air), m°C; `None` when the board does not measure it (the ESP32-P4-ETH) |
 
 `ModeInfo`: `sensor_clock_mhz: u8` (80 or 96), `exceeds_datasheet_clock: bool` (96 MHz),
 `hts: u16`, `vts: u16`, `psv: bool`, `frame_rate_mhz: u32` (at the nominal 24 MHz XVCLK),
@@ -304,8 +305,8 @@ timer):
 | captures | `u32` | Edges captured since boot. Wraps |
 | spacing_min_ticks, spacing_max_ticks | `u32`, `u32` | Shortest and longest spacing of consecutive captures, timer ticks: over the captures made since the previous state was made, each against the capture before it (which may be older); 0 when there is no such pair (no capture since, or the first one since boot). With the host polling faster than the PPS, most states carry 0 |
 
-A full `ptp` takes at most 108 bytes (`None`: 1), a full `imu` 21 (`None`: 1), so the
-largest response is 367 bytes, well within one datagram (1452).
+A full `ptp` takes at most 108 bytes (`None`: 1), a full `imu` 21 (`None`: 1), `chip_temp_mc` 6
+(`None`: 1), so the largest response is 373 bytes, well within one datagram (1452).
 
 `ImuState`, the board's accelerometer:
 
@@ -639,3 +640,4 @@ the lines still don't come, the board no longer has them (it keeps the last 32 K
 | 9 | Camera stream: `State` gains `ptp: Option<PtpState>` last (the PTP port's state, the grandmaster's `clockIdentity`, offset and mean delay to the master, frequency correction, steps, the EMAC clock's source, rollover and increment, the transport, the event-message timestamp counters, and the PPS output with its capture: pad, mode, timer tick, captures, capture spacing); `None` when the board runs no PTP. Everything else of version 8 stays |
 | 10 | Camera stream: each board has its own link-local address, the modified EUI-64 of its MAC (`cam::link_local`), instead of the fixed `fe80::4553:9281`, and hosts find the boards with a request to `ff02::1` (`DISCOVERY_GROUP`). `State` gains `mac: [u8; 6]` and `imu: Option<ImuState>` (gravity in the camera's axes, µg, and the bump count) last. `FrameBlobs` gains `sync: Option<FrameSync>` (`k` since the frame epoch, network time of mid-exposure, locked) before the blobs, and the flag `DARK` (bit 2); a datagram carries at most 63 blobs instead of 64. Everything else of version 9 stays |
 | 11 | Camera stream: `StreamSettings` gains `max_kbps: u32` last (the most the frame chunks may take of the link; 0: no limit), which the board keeps by pacing its chunks. Everything else of version 10 stays |
+| 12 | Camera stream: `State` gains `chip_temp_mc: Option<i32>` last (the temperature of the board's processor chip, m°C). Everything else of version 11 stays |

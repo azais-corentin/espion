@@ -90,6 +90,11 @@ pub fn px(v: f64) -> String {
     format!("{v:.3} px")
 }
 
+/// A temperature given in m°C, to the degree (the sensor is no better).
+pub fn celsius(mc: i32) -> String {
+    format!("{:.0} °C", f64::from(mc) / 1000.0)
+}
+
 /// The last three bytes of a MAC: enough to tell boards of one maker apart.
 pub fn short_mac(mac: Mac) -> String {
     let m = mac.0;

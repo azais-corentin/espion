@@ -92,6 +92,9 @@ pub const fn default_camera() -> CameraSettings {
     }
 }
 
+/// The chip temperature simulated boards report, m°C.
+pub(crate) const CHIP_TEMP_MC: i32 = 48_000;
+
 /// The stream settings a board starts with by default: on, JPEG at quality 90 with automatic
 /// quality, no rate limit.
 pub const fn default_stream() -> StreamSettings {

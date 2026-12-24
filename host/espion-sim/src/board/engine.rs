@@ -798,6 +798,7 @@ impl Engine {
             ptp: self.sensor.ptp(now, uptime, &mut self.pps_reported),
             mac: self.sensor.mac(),
             imu: self.sensor.imu(now),
+            chip_temp_mc: Some(super::CHIP_TEMP_MC),
         }
     }
 }

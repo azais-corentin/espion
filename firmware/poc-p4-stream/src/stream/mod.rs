@@ -716,6 +716,7 @@ impl Control {
             mac: crate::net::mac(),
             // The ESP32-P4-ETH has no accelerometer.
             imu: None,
+            chip_temp_mc: None,
         }
     }
 }

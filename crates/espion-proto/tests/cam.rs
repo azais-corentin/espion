@@ -134,6 +134,7 @@ fn state(max: bool) -> State {
             gravity_ug: [i32::MIN; 3],
             bumps: u32::MAX,
         }),
+        chip_temp_mc: max.then_some(i32::MIN),
     }
 }
 

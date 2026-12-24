@@ -149,7 +149,7 @@ The board's link-local address comes from its MAC (`chip.mac` in the log).
   `eth.link` (link up or down), `eth.echo` (end of an echo burst, with its rate), `cam`,
   `chip.crash` (the previous run ended in a crash).
 - `SUMMARY`: every check's verdict and the totals, `BOARD OK` or `BOARD FAILED`.
-- `STATUS t=… pwr=USB|PoE ledk=…mV g=(x,y,z)mg link=… mdix=… pol=… rx= tx= err= echo= drop=
+- `STATUS t=… pwr=USB|PoE chip=…C ledk=…mV g=(x,y,z)mg link=… mdix=… pol=… rx= tx= err= echo= drop=
   rate= ptp=… servo=… failed=…`: every 5 s ([Synchronisation](#synchronisation) has the fields from `ptp=` on;
   the `boost-test` build has `pps= last=…ppb` there).
 
@@ -170,6 +170,7 @@ come after, and the summary is then printed again.
 | `chip.reset` | MCU 4, 5 | Reset reason (INFO) |
 | `chip.mac` | – | MAC and IPv6 link-local address (INFO) |
 | `chip.efuse` | MCU | None of FW-2's seven eFuses is burnt |
+| `chip.temp` | – | The chip's own temperature sensor (`src/temp.rs`): range set, a plausible reading. It is the die, not the LEDs, Q1 or the air |
 | `pwr.src` | board 3, 4 | `PWR_SRC`: PoE or USB (INFO); a falling edge later runs FW-7's power-down and logs `EVENT pwr.src` |
 | `pwr.stable` | board 3, 4 | At most 2 `PWR_SRC` edges since reset, judged before each summary: more means that the mux goes back and forth between PoE and USB |
 | `eth.phy_reset` | eth 5 | `PHY_RST_N` low 20 ms, released, 20 ms before MDIO; GPIO28 left unpulled (the CRS_DV strap) |

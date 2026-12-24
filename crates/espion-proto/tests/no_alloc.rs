@@ -157,6 +157,7 @@ fn encode_and_decode_allocate_nothing() {
             gravity_ug: [12_000, 998_000, -40_000],
             bumps: 3,
         }),
+        chip_temp_mc: Some(48_420),
     };
     let data = [0x5Au8; CHUNK_MAX];
     let frame_len = Encoding::Raw10.frame_bytes(1280, 800).unwrap() as u32;

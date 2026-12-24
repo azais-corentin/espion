@@ -699,6 +699,7 @@ impl Control {
             ptp: crate::sync::state(),
             mac: chip::mac(),
             imu: None,
+            chip_temp_mc: Some(crate::temp::milli_celsius()),
         }
     }
 }

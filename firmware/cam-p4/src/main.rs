@@ -62,6 +62,7 @@ mod status_led;
 mod stream;
 #[cfg(not(feature = "boost-test"))]
 mod sync;
+mod temp;
 mod update;
 mod watchdog;
 
@@ -182,6 +183,8 @@ async fn main(spawner: Spawner) -> ! {
         led_k.check_idle(zero).await;
         adc::check_bst_en(p.ADC2).await;
         adc::LED_K.lock().await.replace(led_k);
+        // After the ADCs: it shares their analog bus.
+        temp::start().await;
     };
     let camera = async {
         if let Some(xvs_rmt) = rmt_xvs {
@@ -246,9 +249,10 @@ async fn main(spawner: Spawner) -> ! {
         };
         let [gx, gy, gz] = imu::gravity();
         log::info!(
-            "STATUS t={}s pwr={} ledk={k}mV g=({gx},{gy},{gz})mg {} {} {} failed={}",
+            "STATUS t={}s pwr={} chip={}C ledk={k}mV g=({gx},{gy},{gz})mg {} {} {} failed={}",
             Instant::now().as_secs(),
             if power::on_poe() { "PoE" } else { "USB" },
+            temp::milli_celsius() / 1000,
             BoostStatus,
             net::status(),
             clock_status(),

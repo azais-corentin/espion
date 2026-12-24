@@ -1008,6 +1008,9 @@ pub struct State {
     pub mac: [u8; 6],
     /// The accelerometer; `None` when the board has none.
     pub imu: Option<ImuState>,
+    /// Temperature of the board's processor chip (its die, not the board or the air), m°C;
+    /// `None` when the board does not measure it.
+    pub chip_temp_mc: Option<i32>,
 }
 
 /// Why the board refused a request. The first six mirror `ov9281::Error`, rates in
