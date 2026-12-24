@@ -15,6 +15,8 @@ use espion_ota::crash::{self, Loop, Report};
 const REPORT_LEN: usize = 14 * 1024;
 /// Bytes of log text kept for a restart that leaves no report (a watchdog's).
 const TAIL_LEN: usize = 4096;
+/// Bytes written to it at once, with the interrupts masked.
+const TAIL_CHUNK: usize = 16;
 
 /// The layout is fixed: an older or newer image reads it. A field's meaning changes only
 /// with [`MAGIC`].
@@ -123,15 +125,20 @@ pub fn crashes() -> u8 {
     with(|k| Loop::from_word(k.crashes).crashes).unwrap_or(0)
 }
 
-/// Adds a log line to the tail.
+/// Adds a log line to the tail, a few bytes at a time: LP RAM is slow, and the interrupts wait
+/// meanwhile. A line logged by one of them in between ends up inside this one.
 pub fn log_line(uptime_ms: u32, level: &str, text: &str) {
-    with(|k| {
-        k.uptime_ms = uptime_ms;
-        for b in [level, " - ", text, "\n"].iter().flat_map(|s| s.bytes()) {
-            k.tail[k.written as usize % TAIL_LEN] = b;
-            k.written = k.written.wrapping_add(1);
-        }
-    });
+    with(|k| k.uptime_ms = uptime_ms);
+    let parts = [level, " - ", text, "\n"];
+    for bytes in parts.iter().flat_map(|s| s.as_bytes().chunks(TAIL_CHUNK)) {
+        with(|k| {
+            let at = k.written as usize % TAIL_LEN;
+            let (now, wrapped) = bytes.split_at(bytes.len().min(TAIL_LEN - at));
+            k.tail[at..][..now.len()].copy_from_slice(now);
+            k.tail[..wrapped.len()].copy_from_slice(wrapped);
+            k.written = k.written.wrapping_add(bytes.len() as u32);
+        });
+    }
 }
 
 /// Writes the report of a crash (or of an image given up) with the log's end.

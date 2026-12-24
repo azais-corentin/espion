@@ -61,8 +61,6 @@ struct Rule {
 
 struct State {
     ring: Ring<RING>,
-    text: Text,
-    record: [u8; RECORD_MAX],
     rules: [Option<Rule>; LEVELS],
 }
 
@@ -100,11 +98,6 @@ impl Text {
 
 static STATE: Mutex<RefCell<State>> = Mutex::new(RefCell::new(State {
     ring: Ring::new(),
-    text: Text {
-        buf: [0; _],
-        len: 0,
-    },
-    record: [0; _],
     rules: [None; _],
 }));
 /// The USB task's place, for [`flush_usb`]: the number of the next line to print.
@@ -115,43 +108,42 @@ struct Logger;
 impl log::Log for Logger {
     fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
         critical_section::with(|cs| {
-            STATE
-                .borrow(cs)
-                .try_borrow()
-                .is_ok_and(|s| metadata.level() <= s.level(metadata.target()))
+            metadata.level() <= STATE.borrow_ref(cs).level(metadata.target())
         })
     }
 
+    /// Formats on the caller's stack: a line takes up to a millisecond, too long to keep the
+    /// interrupts waiting.
+    #[allow(
+        clippy::large_stack_frames,
+        reason = "a line's text and its record, 1.1 KiB; whoever logs is on the main stack"
+    )]
     fn log(&self, record: &log::Record<'_>) {
+        if !self.enabled(record.metadata()) {
+            return;
+        }
         let t_ms = Instant::now().as_millis() as u32;
-        critical_section::with(|cs| {
-            // A line logged while another is being formatted (from inside a `Display`) is lost.
-            let Ok(mut state) = STATE.borrow(cs).try_borrow_mut() else {
-                return;
-            };
-            let s = &mut *state;
-            if record.level() > s.level(record.target()) {
-                return;
-            }
-            s.text.len = 0;
-            let _ = s.text.write_fmt(*record.args());
-            let text = s.text.as_str();
-            let target = record.target();
-            let mut cut = target.len().min(TARGET_MAX);
-            while !target.is_char_boundary(cut) {
-                cut -= 1;
-            }
-            let line = Record {
-                t_ms,
-                level: record.level() as u8,
-                target: &target[..cut],
-                text,
-            };
-            if let Some(len) = append(&line, &mut s.record, 0) {
-                s.ring.push(&s.record[..len]);
-            }
-            keep::log_line(t_ms, record.level().as_str(), text);
-        });
+        let mut text = Text {
+            buf: [0; _],
+            len: 0,
+        };
+        let _ = text.write_fmt(*record.args());
+        let target = record.target();
+        let mut cut = target.len().min(TARGET_MAX);
+        while !target.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        let line = Record {
+            t_ms,
+            level: record.level() as u8,
+            target: &target[..cut],
+            text: text.as_str(),
+        };
+        let mut bytes = [0; RECORD_MAX];
+        if let Some(len) = append(&line, &mut bytes, 0) {
+            critical_section::with(|cs| STATE.borrow_ref_mut(cs).ring.push(&bytes[..len]));
+        }
+        keep::log_line(t_ms, record.level().as_str(), text.as_str());
     }
 
     fn flush(&self) {}

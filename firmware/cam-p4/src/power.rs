@@ -18,6 +18,7 @@ use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::Channel;
 use esp_hal::gpio::{Event, Input, InputConfig, Io, Level, Output, OutputConfig, Pull};
 use esp_hal::handler;
+use esp_hal::interrupt::Priority;
 use esp_hal::peripherals::{GPIO2, GPIO11, GPIO53};
 use esp_hal::ram;
 use esp_hal::time::Instant;
@@ -265,8 +266,9 @@ pub fn drive_bst_en(drive: bool) {
 
 /// The GPIO interrupt (shared by every pin; esp-hal's own handler wakes the async waits after
 /// this one). `PWR_SRC` first, for the power-down's latency, then the camera's STROBE edges.
-/// In RAM: neither waits for flash.
-#[handler]
+/// In RAM: neither waits for flash. Above Ethernet, JPEG and the strip receiver, so that a
+/// power-down waits for critical sections only (FW-7).
+#[handler(priority = Priority::Priority3)]
 #[ram]
 fn gpio_handler() {
     let entry = cpu::mcycle();
