@@ -165,5 +165,6 @@ the pipeline does not use the board IDs; the variant was removed.
 replay equality, the recording format against `espion-sim`'s writer, the latency estimate);
 `sim_calibrate` (calibration end to end and the knocked camera); `live_session` (UDP on
 loopback against the simulation's boards); `video` (the pictures, their blobs and the shares with one
-board filming noise; its ignored test measures the shares on the real boards). The simulation runs optimised in dev builds (root
+board filming noise; its ignored test measures the shares on the real boards); `sync` (ignored, on the real
+boards: their frames start together and their clocks agree). The simulation runs optimised in dev builds (root
 `Cargo.toml` profiles).

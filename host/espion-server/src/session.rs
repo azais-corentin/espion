@@ -5,9 +5,9 @@
 //! until answered (`docs/protocol.md`, "Transport"); a `Poll` every 250 ms keeps the board
 //! sending and refreshes its state. Each answer's state is checked against what tracking
 //! needs, and one change is made at a time until it holds: frames off (blobs only; or on, see
-//! below), the mode the rig's calibration has for the board (else 640 × 400 binned) at 120 Hz
-//! with the board's exposure and gain kept, detection on. A refused change stops the set-up of
-//! that board and is reported, as is a board speaking another protocol version.
+//! below), the mode the rig's calibration has for the board (else 640 × 400 binned) at 120 Hz,
+//! automatic exposure, detection on. A refused change stops the set-up of that board and is
+//! reported, as is a board speaking another protocol version.
 //!
 //! With [`Session::set_video`] the boards also send their pictures, as JPEG. They share this
 //! computer's link, and a board's automatic quality sees its own port only, so the session gives
@@ -32,6 +32,7 @@ use espion_proto::{
     cam::{
         AUTO_EXPOSURE_TARGET, CamError, CameraSettings, DetectSettings, Encoding, Exposure, Format,
         MAX_DATAGRAM, Message, Op, Readout, Reply, Request, State, StreamSettings, auto_exposure,
+        auto_exposure_cap,
     },
 };
 
@@ -91,7 +92,7 @@ struct Link {
     last_poll: Option<Instant>,
     /// When it last answered.
     last_answer: Option<Instant>,
-    /// This session set its exposure for the room's light.
+    /// Its exposure may be set for the room's light, by this session or one before it.
     exposed: bool,
     status: LinkStatus,
 }
@@ -149,7 +150,7 @@ impl Session {
                 queue: VecDeque::from([Op::GetState]),
                 last_poll: None,
                 last_answer: None,
-                exposed: false,
+                exposed: true,
                 status: LinkStatus::default(),
             })
             .collect();
@@ -473,6 +474,12 @@ fn set_up(s: &State, camera: Option<&espion_calib::Camera>, video: Option<u32>) 
             origin: None,
             rate_mhz: RATE_MHZ,
             tolerance_mhz: 500,
+            // A window triggered by the rig's schedule allows a much shorter one than the mode
+            // before may have had, and a longer one would be refused.
+            exposure_lines: s
+                .camera
+                .exposure_lines
+                .min(auto_exposure_cap(s.mode.line_ns, s.mode.max_exposure_lines)),
             ..s.camera
         }));
     }

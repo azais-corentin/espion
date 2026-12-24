@@ -66,6 +66,9 @@ impl Ambient {
     /// Dark frame `k`'s blobs.
     pub fn dark(&mut self, k: u64, blobs: &[Blob]) {
         let r2 = self.params.radius_px * self.params.radius_px;
+        // Also what a time that started over left ahead of it.
+        let keep = self.params.keep_frames;
+        self.spots.retain(|s| s.k.abs_diff(k) <= keep);
         for b in blobs {
             let (x, y) = centre(b);
             match self
@@ -83,8 +86,6 @@ impl Ambient {
                 None => self.spots.push(Spot { x, y, k }),
             }
         }
-        let keep = self.params.keep_frames;
-        self.spots.retain(|s| s.k + keep >= k);
     }
 
     /// Which of lit frame `k`'s blobs sit on an ambient spot.
@@ -97,7 +98,7 @@ impl Ambient {
                 let (x, y) = centre(b);
                 self.spots
                     .iter()
-                    .any(|s| s.k + keep >= k && (s.x - x).powi(2) + (s.y - y).powi(2) <= r2)
+                    .any(|s| s.k.abs_diff(k) <= keep && (s.x - x).powi(2) + (s.y - y).powi(2) <= r2)
             })
             .collect()
     }
@@ -117,6 +118,16 @@ mod tests {
             area: 9,
             peak: 120,
         }
+    }
+
+    /// The boards' time starts over: what was learnt before is not kept for as long as it ran.
+    #[test]
+    fn a_restarted_time_forgets_the_spots() {
+        let mut a = Ambient::new(Params::default());
+        a.dark(100_000, &[blob(100.0, 50.0)]);
+        assert_eq!(a.mask(5, &[blob(100.0, 50.0)]), [false]);
+        a.dark(30, &[blob(300.0, 200.0)]);
+        assert_eq!(a.len(), 1);
     }
 
     #[test]

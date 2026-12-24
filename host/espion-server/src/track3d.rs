@@ -109,6 +109,12 @@ impl Tracker {
         self.ended
     }
 
+    /// Network time started over: every track ends, none can be continued across it.
+    pub fn restart(&mut self) {
+        self.ended += self.tracks.iter().filter(|t| t.id != 0).count() as u64;
+        self.tracks.clear();
+    }
+
     /// The frame at `t_ns` (network time) with its points; the confirmed markers.
     pub fn update(&mut self, t_ns: u64, points: &[Point]) -> Vec<Marker> {
         self.frames += 1;

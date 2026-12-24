@@ -4,6 +4,12 @@
 //! A frame set closes when every expected board has delivered its frame, or a bounded wait
 //! after its first frame arrived, whichever comes first; sets close in `k` order. A frame
 //! arriving for a `k` already closed is late and counted, not used.
+//!
+//! The boards' common time can start over: when every board restarts, or a new grandmaster
+//! doesn't have the old one's time. Frames more than a second from the present ones are on
+//! another timeline. A board that is still joining has one of its own, so they are left out;
+//! but once a locked board is there and none is left on the old one, the grouping moves over
+//! ([`Pushed::Restarted`]).
 
 use std::collections::BTreeMap;
 
@@ -57,6 +63,11 @@ pub struct GroupStats {
     pub duplicate: u64,
 }
 
+/// Frames farther than this from the last closed `k` (1 s) are on another timeline.
+const FAR: u64 = 120;
+/// The timeline is left once no locked frame came on it for this long, ns.
+const LEFT_NS: u64 = 500_000_000;
+
 /// What [`Grouper::push`] did with a frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Pushed {
@@ -66,6 +77,10 @@ pub enum Pushed {
     Late,
     /// Its board was already in its set: dropped.
     Duplicate,
+    /// It is on another timeline: dropped.
+    Astray,
+    /// Added, the first on a new timeline: what was open on the old one is dropped.
+    Restarted,
 }
 
 struct Open {
@@ -80,6 +95,8 @@ pub struct Grouper {
     open: BTreeMap<u64, Open>,
     /// The highest `k` closed.
     closed: Option<u64>,
+    /// The last arrival of a locked frame on the present timeline.
+    locked_ns: Option<u64>,
     stats: GroupStats,
 }
 
@@ -91,6 +108,7 @@ impl Grouper {
             expected: Vec::new(),
             open: BTreeMap::new(),
             closed: None,
+            locked_ns: None,
             stats: GroupStats::default(),
         }
     }
@@ -109,6 +127,21 @@ impl Grouper {
 
     /// Adds a board's frame; says what became of it.
     pub fn push(&mut self, f: BoardFrame) -> Pushed {
+        let mut added = Pushed::Added;
+        if self.closed.is_some_and(|c| f.k.abs_diff(c) > FAR) {
+            let left = self
+                .locked_ns
+                .is_none_or(|t| f.arrival_ns.saturating_sub(t) > LEFT_NS);
+            if !(f.locked && left) {
+                return Pushed::Astray;
+            }
+            self.open.clear();
+            self.closed = None;
+            added = Pushed::Restarted;
+        }
+        if f.locked {
+            self.locked_ns = Some(f.arrival_ns);
+        }
         if self.closed.is_some_and(|c| f.k <= c) {
             self.stats.late += 1;
             return Pushed::Late;
@@ -125,7 +158,7 @@ impl Grouper {
             }
             Err(at) => {
                 open.frames.insert(at, f);
-                Pushed::Added
+                added
             }
         }
     }
@@ -227,6 +260,52 @@ mod tests {
                 duplicate: 0
             }
         );
+    }
+
+    /// A joining board counts from 0 beside the others: left out, and the others undisturbed.
+    #[test]
+    fn a_board_on_its_own_time_disturbs_nobody() {
+        let mut g = Grouper::new(4_000_000);
+        g.set_expected([0, 1]);
+        let mut out = Vec::new();
+        for i in 0..200 {
+            let at = i * 8_333_333;
+            assert_eq!(g.push(frame(0, 100_000 + i, at)), Pushed::Added);
+            let own = BoardFrame {
+                locked: false,
+                ..frame(1, i, at)
+            };
+            // The first ones come before any set has closed.
+            let was = g.push(own);
+            assert!(i < 2 || was == Pushed::Astray, "{i}: {was:?}");
+            g.poll(at + 5_000_000, &mut out);
+        }
+        let ks: Vec<_> = out.iter().map(|s| s.k).filter(|k| *k >= 100_000).collect();
+        assert_eq!(ks, (100_000..100_200).collect::<Vec<_>>());
+    }
+
+    /// The common time starts over: the sets go on, once the old time has no locked board left.
+    #[test]
+    fn the_sets_follow_a_restarted_time() {
+        let mut g = Grouper::new(4_000_000);
+        g.set_expected([0, 1]);
+        let mut out = Vec::new();
+        let mut restarts = 0;
+        for i in 0..400u64 {
+            let at = i * 8_333_333;
+            // Board 0 moves at 100, board 1 at 160: until then they disagree.
+            for (b, moved) in [(0, 100), (1, 160)] {
+                let k = if i < moved { 50_000 + i } else { i };
+                restarts += u32::from(g.push(frame(b, k, at)) == Pushed::Restarted);
+            }
+            g.poll(at + 5_000_000, &mut out);
+        }
+        assert_eq!(restarts, 1);
+        let last: Vec<_> = out.iter().rev().take(150).collect();
+        assert!(last.iter().all(|s| s.complete), "both boards in every set");
+        assert_eq!((last[0].k, last[149].k), (399, 250));
+        // Until board 1 moved, its sets went on.
+        assert!(out.iter().any(|s| s.k == 50_159));
     }
 
     #[test]
