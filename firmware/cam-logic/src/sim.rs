@@ -19,6 +19,8 @@ pub struct Board {
     alarm: Option<u64>,
     /// The triggers, and whether the sensor took them.
     fired: Vec<(u64, bool)>,
+    /// The pulse of each trigger taken.
+    pulses: Vec<(u64, u64)>,
     /// `STROBE`'s levels to come.
     levels: Vec<(u64, bool)>,
     high: bool,
@@ -37,6 +39,7 @@ impl Board {
             seed: seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1,
             alarm: None,
             fired: vec![],
+            pulses: vec![],
             levels: vec![],
             high: false,
             taken: Edge::Start,
@@ -48,6 +51,18 @@ impl Board {
     /// The triggers so far: when, and whether the sensor took each.
     pub fn fired(&self) -> &[(u64, bool)] {
         &self.fired
+    }
+
+    /// The length of the pulse of the trigger at `at`, if the sensor took it.
+    pub fn pulse_of(&self, at: u64) -> Option<u64> {
+        let i = self.pulses.binary_search_by_key(&at, |p| p.0).ok()?;
+        Some(self.pulses[i].1)
+    }
+
+    /// Writes the sensor's registers: 1 ms, then the next trigger's pulse lasts `pulse`.
+    pub fn write(&mut self, pulse: u64) {
+        self.pass(MS);
+        self.pulse = pulse;
     }
 
     fn random(&mut self) -> u64 {
@@ -74,6 +89,7 @@ impl Board {
                 let taken = !self.random().is_multiple_of(50);
                 self.fired.push((alarm, taken));
                 if taken {
+                    self.pulses.push((alarm, self.pulse));
                     for start in [alarm + LATENCY, alarm + LATENCY + SECOND] {
                         self.levels.push((start, true));
                         self.levels.push((start + self.pulse, false));

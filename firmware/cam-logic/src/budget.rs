@@ -11,6 +11,7 @@
 //! | [`READ_FROM_NS`] to [`READ_TO_NS`] | Software reads the time of `STROBE`'s edge |
 //! | [`READOUT_MIN_NS`] or more after `STROBE` rose | `STROBE` rises again; `LED_EN` is low |
 //! | [`BETWEEN_NS`] | `LED_K` is read between the pulses |
+//! | [`WRITE_FROM_NS`] to [`WRITE_TO_NS`] | The next frame's exposure may be written to the sensor |
 //! | [`PERIOD_NS`] | The next `XVS` |
 
 pub use espion_proto::cam::{LED_PULSE_MIN_NS, LED_SPARE_LINES};
@@ -50,6 +51,13 @@ pub const READ_TO_NS: u32 = 4_000_000;
 /// A frame's last line arrives at least this long after its trigger, and at most this long after
 /// the next one.
 pub const FRAME_END_MIN_NS: u32 = 2_000_000;
+/// When the sensor's exposure may be written, for the next frame: from here... Written in the first
+/// millisecond after a trigger, some of its registers count for the frame it started (measured).
+pub const WRITE_FROM_NS: u32 = 1_500_000;
+/// ...to here: the registers take up to [`WRITE_NS`].
+pub const WRITE_TO_NS: u32 = PERIOD_NS - WRITE_NS;
+/// Exposure, pulse and gain over SCCB: 1.4 ms at most (measured), and room for other tasks.
+pub const WRITE_NS: u32 = 2_500_000;
 /// Longest time from a trigger to its frame's end that is believed.
 pub const FRAME_END_MAX_NS: u32 = 15_000_000;
 
@@ -80,6 +88,11 @@ const _: () = assert!(PERIOD_NS < LEFT_OUT_NS && LEFT_OUT_NS < 2 * PERIOD_NS);
 const _: () = assert!(FRAME_END_MIN_NS < LATENCY_MIN_NS + READOUT_MIN_NS);
 // ...and still believed as late after the next trigger as it may come.
 const _: () = assert!(FRAME_END_MAX_NS > PERIOD_NS + FRAME_END_MIN_NS);
+
+// The exposure is written once the longest one the LEDs light is over, and one look at least finds
+// the time for it.
+const _: () = assert!(WRITE_FROM_NS > LATENCY_MAX_NS + PULSE_FAULT_NS);
+const _: () = assert!(WRITE_TO_NS - WRITE_FROM_NS > LOOK_NS + STALL_NS);
 
 // Timing STROBE.
 

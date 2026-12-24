@@ -6,6 +6,7 @@
 //! a frame buffer in PSRAM. Each mode cuts the ring into the strips [`strip_plan`] chooses; a mode
 //! without a plan is refused. The receiver and core 1's reader are made afresh at each start.
 
+use cam_logic::frames::Setting;
 use embassy_time::{Delay, Duration, Instant, Timer};
 use esp_hal::i2c::master::Error as I2cError;
 use esp_hal::peripherals::VDMA_CH0;
@@ -142,6 +143,14 @@ pub fn hold_budget_cycles(mode: &Mode, plan: StripPlan, mhz: u32) -> u32 {
     let strip_ns = u64::from(plan.lines) * u64::from(mode.line_ns());
     (u64::from(plan.count - 1) * strip_ns * 7 / 8 * u64::from(mhz) / 1000).min(u64::from(u32::MAX))
         as u32
+}
+
+/// How the sensor exposes, and pulses STROBE, at `lines` in `mode`.
+pub fn setting(mode: &Mode, lines: u16) -> Setting {
+    Setting {
+        exposure_ns: u32::from(lines) * mode.line_ns(),
+        pulse_ns: u32::from(mode.strobe().lines(lines)) * mode.line_ns(),
+    }
 }
 
 /// The sensor, the receiver and core 1.
@@ -325,13 +334,14 @@ impl<'d> Camera<'d> {
         false
     }
 
-    /// Exposure (clamped to `mode`'s range), gain and test pattern, while streaming or not.
+    /// Exposure (clamped to `mode`'s range), gain and test pattern, while streaming or not. While
+    /// frames are triggered, they count from the next one on if [`trigger::may_write`] allows it.
     pub async fn set_controls(&mut self, mode: &Mode, c: &Controls) -> Result<(), SensorError> {
         let lines = c
             .exposure_lines
             .clamp(limits::EXPOSURE_MIN, mode.max_exposure_lines());
         self.sensor.set_exposure(Exposure::lines(lines)).await?;
-        trigger::set_pulse(u32::from(mode.strobe().lines(lines)) * mode.line_ns());
+        trigger::written(setting(mode, lines));
         self.sensor.set_gain(c.gain).await?;
         self.sensor.set_test_pattern(c.pattern).await
     }

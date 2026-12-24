@@ -15,20 +15,18 @@
 //!   next frame (automatic: `espion_vision::auto` from the frame's background), `DetectState`,
 //!   and the `FrameBlobs` datagram queued for the send task while a host polls
 //!   ([`BLOBS_READY`]). Results of settings changed since (another serial) are not used.
-//! - **Automatic exposure** (the detect task, every `AUTO_EXPOSURE_PERIOD_MS`):
-//!   `cam::auto_exposure` on the highest peak of the blobs sent in the period; a change goes
-//!   to the capture task as [`Cmd::Exposure`] (no restart).
-//! - **Watch** (the detect task, once a second): core 1's trap record and heartbeat. Core 1 also
-//!   copies the strips, so a fault ends the stream until the restart (`DetectState::fault`). The
-//!   second's figures go to the log at debug level (`espion-bringup level`).
+//! - **Peak** ([`Work::take_peak`]): the highest of the blobs sent, for the automatic exposure (the
+//!   capture task).
+//! - **Watch** ([`Watch`], the capture task, once a second): core 1's trap record and heartbeat.
+//!   Core 1 also copies the strips, so a fault ends the stream until the restart
+//!   (`DetectState::fault`). The second's figures go to the log at debug level (`espion-bringup
+//!   level`).
 
-use core::cell::{Cell, RefCell, UnsafeCell};
-use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use core::cell::UnsafeCell;
 
-use critical_section::Mutex;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::signal::Signal;
-use embassy_time::{Duration, Instant, Timer};
+use embassy_time::{Duration, Instant};
 use esp_hal::peripherals::{CPU_CTRL, VDMA_CH1};
 use esp32p4_csi::DmaCopy;
 use espion_core1::spsc::{Consumer, Producer, Spsc};
@@ -37,8 +35,7 @@ use espion_core1::{
     StreamDetect,
 };
 use espion_proto::cam::{
-    self, AUTO_EXPOSURE_PERIOD_MS, BLOB_BYTES, DetectTiming, FRAME_BLOBS_MAX, Format, FrameBlobs,
-    FrameSync, MAX_DATAGRAM,
+    self, BLOB_BYTES, DetectTiming, FRAME_BLOBS_MAX, Format, FrameBlobs, FrameSync, MAX_DATAGRAM,
 };
 use espion_vision::{
     Blob, DefaultDetector, auto,
@@ -48,7 +45,7 @@ use log::{debug, error, info};
 use static_cell::ConstStaticCell;
 
 use super::camera::StripPlan;
-use super::{CMDS, Cmd, shared};
+use super::shared;
 
 /// `FrameBlobs` datagrams waiting for the send task.
 const BLOBS_QUEUE: usize = 4;
@@ -92,27 +89,6 @@ static BLOBS: Spsc<BlobsOut, BLOBS_QUEUE> = Spsc::new(
 
 /// Raised after a datagram was queued in [`BLOBS`].
 pub(super) static BLOBS_READY: Signal<CriticalSectionRawMutex, ()> = Signal::new();
-
-/// Highest peak of the blobs sent in the automatic exposure's period; 255 with a cut frame.
-static AE_PEAK: Mutex<Cell<Option<u8>>> = Mutex::new(Cell::new(None));
-
-/// The capture task's figures for the log: the plan's rows, strips and strip period (µs); the
-/// results core 1 dropped (full queue); core 1's stack never used, bytes.
-static PLAN: Mutex<Cell<(u16, u8, u32)>> = Mutex::new(Cell::new((0, 0, 0)));
-static DROPPED: AtomicU32 = AtomicU32::new(0);
-static CORE1_STACK_UNUSED: AtomicU32 = AtomicU32::new(0);
-
-/// The run that starts, for the log.
-pub(super) fn set_plan(mode: &ov9281::Mode, plan: StripPlan) {
-    let strip_us = u32::from(plan.lines) * mode.line_ns() / 1000;
-    critical_section::with(|cs| PLAN.borrow(cs).set((plan.lines, plan.count, strip_us)));
-}
-
-/// Core 1's own figures, for the log.
-pub(super) fn set_core1(dropped: u32, stack_unused: usize) {
-    DROPPED.store(dropped, Relaxed);
-    CORE1_STACK_UNUSED.store(stack_unused as u32, Relaxed);
-}
 
 /// What core 1 needs: the core, and the DW-GDMA channel of its strip copies.
 pub(super) struct Core1Resources {
@@ -169,6 +145,8 @@ pub(super) struct Meta {
     pub sync: Option<FrameSync>,
     /// Every board left it dark (`FrameBlobs::DARK`).
     pub dark: bool,
+    /// It was exposed as the sensor is set now, as far as is known.
+    pub current: bool,
     /// Frames lost since the frame before (not published by core 1).
     pub lost: u32,
     pub width: u16,
@@ -218,6 +196,9 @@ pub(super) struct Work {
     tracked_generation: u32,
     ids: &'static mut [u32; MAX_SPOTS],
     mhz: u32,
+    second: Second,
+    /// The highest peak of the blobs sent since [`Work::take_peak`]; 255 with a cut frame.
+    peak: Option<u8>,
 }
 
 /// The second's figures for the log.
@@ -296,12 +277,6 @@ impl Second {
     };
 }
 
-static SECOND: Mutex<RefCell<Second>> = Mutex::new(RefCell::new(Second::NEW));
-
-fn second<R>(f: impl FnOnce(&mut Second) -> R) -> R {
-    critical_section::with(|cs| f(&mut SECOND.borrow_ref_mut(cs)))
-}
-
 impl Work {
     pub fn new(out: BlobsTx) -> Self {
         Self {
@@ -311,23 +286,30 @@ impl Work {
             tracked_generation: 0,
             ids: IDS.take(),
             mhz: mhz(),
+            second: Second::NEW,
+            peak: None,
         }
+    }
+
+    /// The highest peak of the blobs sent since the last call, in frames exposed as now; 255 if core
+    /// 1 cut one's detection short, `None` without a blob.
+    pub const fn take_peak(&mut self) -> Option<u8> {
+        self.peak.take()
     }
 
     /// The strip and copy figures of one result (every result of the strip path).
     pub fn strips(&mut self, r: &FrameResult) {
-        second(|s| {
-            s.results += 1;
-            s.copied += u32::from(r.buffer != NO_BUFFER);
-            s.strips += u32::from(r.strips);
-            s.hold_total += u64::from(r.hold_total);
-            s.hold_max = s.hold_max.max(r.hold_max);
-            s.detect_strip_max = s.detect_strip_max.max(r.detect_max);
-            s.copy_wait_total += u64::from(r.copy_wait_total);
-            s.copy_wait_max = s.copy_wait_max.max(r.copy_wait_max);
-            s.fed += u32::from(r.jpeg);
-            s.feed_max = s.feed_max.max(r.feed_max);
-        });
+        let s = &mut self.second;
+        s.results += 1;
+        s.copied += u32::from(r.buffer != NO_BUFFER);
+        s.strips += u32::from(r.strips);
+        s.hold_total += u64::from(r.hold_total);
+        s.hold_max = s.hold_max.max(r.hold_max);
+        s.detect_strip_max = s.detect_strip_max.max(r.detect_max);
+        s.copy_wait_total += u64::from(r.copy_wait_total);
+        s.copy_wait_max = s.copy_wait_max.max(r.copy_wait_max);
+        s.fed += u32::from(r.jpeg);
+        s.feed_max = s.feed_max.max(r.feed_max);
     }
 
     /// The identities of a measured frame's `spots` into `self.ids`. Another generation is
@@ -347,12 +329,11 @@ impl Work {
             &mut self.ids[..spots.len()],
         );
         let us = t.elapsed().as_micros().min(u64::from(u32::MAX)) as u32;
-        second(|s| {
-            s.track_total += u64::from(us);
-            s.track_max = s.track_max.max(us);
-            s.tracks_max = s.tracks_max.max(u.tracks);
-            s.ids_new += u32::from(u.new);
-        });
+        let s = &mut self.second;
+        s.track_total += u64::from(us);
+        s.track_max = s.track_max.max(us);
+        s.tracks_max = s.tracks_max.max(u.tracks);
+        s.ids_new += u32::from(u.new);
     }
 
     /// One frame's detection: the area filter's counts, the next threshold, the state, the
@@ -385,14 +366,16 @@ impl Work {
                         follow(d, &settings, r);
                     }
                 });
-                second(|s| s.cut += 1);
-                // Too bright to count as nothing seen.
-                critical_section::with(|cs| AE_PEAK.borrow(cs).set(Some(u8::MAX)));
+                self.second.cut += 1;
+                if m.current {
+                    // Too bright to count as nothing seen.
+                    self.peak = Some(u8::MAX);
+                }
             }
             return;
         }
         if r.serial != serial {
-            second(|s| s.stale += 1);
+            self.second.stale += 1;
             return;
         }
         let n = usize::from(r.blob_count).min(MAX_BLOBS);
@@ -452,23 +435,22 @@ impl Work {
             .as_micros()
             .saturating_sub(m.timestamp_us)
             .min(u64::from(u32::MAX)) as u32;
-        second(|s| {
-            if !measured {
-                s.unmeasured += 1;
-                return;
-            }
-            s.frames += 1;
-            s.cycles_total += u64::from(r.cycles);
-            s.cycles_max = s.cycles_max.max(r.cycles);
-            s.instructions_total += u64::from(r.instructions);
-            s.refine_total += u64::from(r.refine_cycles);
-            s.refine_max = s.refine_max.max(r.refine_cycles);
-            s.latency_total += u64::from(latency);
-            s.latency_max = s.latency_max.max(latency);
-            s.blobs_min = s.blobs_min.min(found.len() as u32);
-            s.blobs_max = s.blobs_max.max(found.len() as u32);
-            s.kept += kept;
-        });
+        let s = &mut self.second;
+        if !measured {
+            s.unmeasured += 1;
+            return;
+        }
+        s.frames += 1;
+        s.cycles_total += u64::from(r.cycles);
+        s.cycles_max = s.cycles_max.max(r.cycles);
+        s.instructions_total += u64::from(r.instructions);
+        s.refine_total += u64::from(r.refine_cycles);
+        s.refine_max = s.refine_max.max(r.refine_cycles);
+        s.latency_total += u64::from(latency);
+        s.latency_max = s.latency_max.max(latency);
+        s.blobs_min = s.blobs_min.min(found.len() as u32);
+        s.blobs_max = s.blobs_max.max(found.len() as u32);
+        s.kept += kept;
         if !send || !measured {
             return;
         }
@@ -508,12 +490,10 @@ impl Work {
             o.len = blobs.encode(&mut o.datagram).map_or(0, <[u8]>::len);
         });
         if queued {
-            let sent_peak = blobs.blobs().map(|b| b.peak).max();
-            critical_section::with(|cs| {
-                let p = AE_PEAK.borrow(cs);
-                p.set(p.get().max(sent_peak));
-            });
-            second(|s| s.sent += 1);
+            if m.current {
+                self.peak = self.peak.max(blobs.blobs().map(|b| b.peak).max());
+            }
+            self.second.sent += 1;
             BLOBS_READY.signal(());
         } else {
             let packed = (bytes / BLOB_BYTES) as u32;
@@ -541,25 +521,6 @@ fn follow(d: &mut cam::DetectState, settings: &cam::DetectSettings, r: &FrameRes
     }
 }
 
-/// The automatic exposure's step at the end of a period.
-fn auto_exposure() {
-    let peak = critical_section::with(|cs| AE_PEAK.borrow(cs).take());
-    let step = shared(|s| {
-        if !s.auto_exposure || s.ae_cap == 0 {
-            return None;
-        }
-        let mut next = cam::auto_exposure(s.exposure, peak, s.ae_cap);
-        if s.leds {
-            next = next.lit(s.led_min.min(s.ae_cap));
-        }
-        (next != s.exposure).then_some(next)
-    });
-    if let Some(e) = step {
-        // A full command queue (a request in progress) skips this step.
-        let _ = CMDS.try_send(Cmd::Exposure(e));
-    }
-}
-
 /// Counters at the start of a second.
 #[derive(Clone, Copy)]
 struct Marks {
@@ -574,7 +535,7 @@ struct Marks {
 }
 
 impl Marks {
-    fn now() -> Self {
+    fn now(core1: &mut Core1) -> Self {
         let (captured, errors, skipped) = shared(|s| {
             let c = &s.counters;
             (c.frames_captured, c.capture_errors, s.detect.frames_skipped)
@@ -584,7 +545,7 @@ impl Marks {
             captured,
             errors,
             skipped,
-            dropped: DROPPED.load(Relaxed),
+            dropped: core1.dropped(),
             not_copied,
             copy_errors,
             heartbeat: core1::heartbeat(),
@@ -592,48 +553,67 @@ impl Marks {
     }
 }
 
-/// Steps the automatic exposure every period, and once a second checks core 1 and logs the
-/// second's figures.
-#[allow(
-    clippy::large_stack_frames,
-    reason = "a spawned task: its future lives in the task's static storage, and its poll frame \
-    (the inlined log lines' arguments) is on the main stack, which has most of internal RAM"
-)]
-#[embassy_executor::task]
-pub(super) async fn task() {
-    let period = Duration::from_millis(u64::from(AUTO_EXPOSURE_PERIOD_MS));
-    let per_second = 1000 / AUTO_EXPOSURE_PERIOD_MS;
-    let mut heartbeat = core1::heartbeat();
-    let mut marks = Marks::now();
-    let mut tick = 0u32;
-    let mut next = Instant::now() + period;
-    loop {
-        Timer::at(next).await;
-        next += period;
-        auto_exposure();
-        tick = tick.wrapping_add(1);
-        if !tick.is_multiple_of(per_second) {
-            continue;
+/// How often the watch looks at core 1.
+const WATCH: Duration = Duration::from_secs(1);
+/// Looks between two logs of the stacks.
+const STACKS_EVERY: u32 = 60;
+
+/// The watch over core 1, and the figures of the time between two looks for the log.
+pub(super) struct Watch {
+    due: Instant,
+    heartbeat: u32,
+    marks: Marks,
+    looks: u32,
+    /// The strip plan running, and its strip period, us.
+    plan: Option<(StripPlan, u32)>,
+}
+
+impl Watch {
+    pub fn new(core1: &mut Core1) -> Self {
+        Self {
+            due: Instant::now() + WATCH,
+            heartbeat: core1::heartbeat(),
+            marks: Marks::now(core1),
+            looks: 0,
+            plan: None,
         }
-        let h = core1::health(&mut heartbeat);
+    }
+
+    /// The run that starts, for the log.
+    pub fn set_plan(&mut self, mode: &ov9281::Mode, plan: StripPlan) {
+        let strip_us = u32::from(plan.lines) * mode.line_ns() / 1000;
+        self.plan = Some((plan, strip_us));
+    }
+
+    /// Once a second, whatever the camera does: whether core 1 is alive, then the second's figures.
+    /// `false` (logged) once it is not.
+    #[inline(never)]
+    pub fn look(&mut self, now: Instant, core1: &mut Core1, work: &mut Work) -> bool {
+        if now < self.due {
+            return true;
+        }
+        self.due = now + WATCH;
+        let h = core1::health(&mut self.heartbeat);
         if h != Health::Alive {
-            shared(|s| s.detect.fault = true);
             error!("detect: core 1 {h:?}: no camera stream until the restart");
-            return;
+            return false;
         }
-        let m = Marks::now();
-        let sec = second(|s| core::mem::replace(s, Second::NEW));
-        let plan = critical_section::with(|cs| PLAN.borrow(cs).get());
-        if sec.results > 0 {
-            log_second(&sec, &marks, &m, mhz());
-            log_strips(&sec, &marks, &m, plan, mhz());
-            log_second2(&sec, &marks, &m);
+        let m = Marks::now(core1);
+        let sec = core::mem::replace(&mut work.second, Second::NEW);
+        if sec.results > 0 && log::log_enabled!(log::Level::Debug) {
+            log_second(&sec, &self.marks, &m, mhz());
+            if let Some((plan, strip_us)) = self.plan {
+                log_strips(&sec, &self.marks, &m, plan, strip_us, mhz());
+            }
+            log_second2(&sec, &self.marks, &m);
             log_tracks(&sec);
         }
-        if tick.is_multiple_of(60 * per_second) {
-            log_stacks();
+        self.looks = self.looks.wrapping_add(1);
+        if self.looks.is_multiple_of(STACKS_EVERY) {
+            log_stacks(core1);
         }
-        marks = m;
+        self.marks = m;
+        true
     }
 }
 
@@ -663,13 +643,13 @@ fn log_second(a: &Second, before: &Marks, now: &Marks, mhz: u32) {
 }
 
 #[inline(never)]
-fn log_strips(a: &Second, before: &Marks, now: &Marks, plan: (u16, u8, u32), mhz: u32) {
+fn log_strips(a: &Second, before: &Marks, now: &Marks, plan: StripPlan, strip_us: u32, mhz: u32) {
     let strips = u64::from(a.strips.max(1));
     debug!(
         "strips: {} rows x {} in the ring (one every {} us), frames {} copied {} not copied {}, copy errors {}, dropped results {}, per strip hold mean {} max {} us (budget {} us), detect max {} us, copy wait mean {} max {} us, jpeg fed {} feed max {} us",
-        plan.0,
-        plan.1,
-        plan.2,
+        plan.lines,
+        plan.count,
+        strip_us,
         a.results,
         a.copied,
         now.not_copied.wrapping_sub(before.not_copied),
@@ -677,7 +657,7 @@ fn log_strips(a: &Second, before: &Marks, now: &Marks, plan: (u16, u8, u32), mhz
         now.dropped.wrapping_sub(before.dropped),
         a.hold_total / strips / u64::from(mhz),
         a.hold_max / mhz,
-        u32::from(plan.1.saturating_sub(1)) * plan.2,
+        u32::from(plan.count.saturating_sub(1)) * strip_us,
         a.detect_strip_max / mhz,
         a.copy_wait_total / strips / u64::from(mhz),
         a.copy_wait_max / mhz,
@@ -730,12 +710,12 @@ fn log_tracks(a: &Second) {
 }
 
 #[inline(never)]
-fn log_stacks() {
+fn log_stacks(core1: &Core1) {
     let (main_unused, main_size) = crate::stack::main_unused();
     info!(
         "stack: main {} B of {} never used, core 1 {} B of 16384 never used",
         main_unused,
         main_size,
-        CORE1_STACK_UNUSED.load(Relaxed),
+        core1.stack_unused(),
     );
 }

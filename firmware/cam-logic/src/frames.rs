@@ -5,7 +5,8 @@
 //! takes a reading for another frame's: one that comes too late to tell is no reading.
 
 use crate::budget::{
-    ARM_AHEAD_NS, FRAME_END_MAX_NS, FRAME_END_MIN_NS, LEFT_OUT_NS, READ_FROM_NS, READ_TO_NS,
+    ARM_AHEAD_NS, FRAME_END_MAX_NS, FRAME_END_MIN_NS, LEFT_OUT_NS, PERIOD_NS, READ_FROM_NS,
+    READ_TO_NS, WRITE_FROM_NS, WRITE_TO_NS,
 };
 use crate::servo::{Servo, TICK_NS, frame_ns};
 
@@ -71,6 +72,58 @@ pub trait Lamp {
     fn over(&mut self, start: u64, width_ns: Option<u32>);
 }
 
+/// How long the sensor exposes, and pulses `STROBE`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Setting {
+    /// Length of the exposure, ns.
+    pub exposure_ns: u32,
+    /// Length of the pulse, ns.
+    pub pulse_ns: u32,
+}
+
+/// The settings written to the sensor. A triggered frame has the last one written before its trigger
+/// (measured: 207 of 207), as long as none is written while it is exposed ([`Started::may_write`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Settings {
+    now: Setting,
+    since: u64,
+    before: Setting,
+}
+
+impl Settings {
+    /// None written yet.
+    pub const fn new() -> Self {
+        let none = Setting {
+            exposure_ns: 0,
+            pulse_ns: 0,
+        };
+        Self {
+            now: none,
+            since: 0,
+            before: none,
+        }
+    }
+
+    /// `set` is in the sensor since tick `at`.
+    pub const fn write(&mut self, at: u64, set: Setting) {
+        (self.before, self.now, self.since) = (self.now, set, at);
+    }
+
+    /// The one in the sensor.
+    pub const fn now(&self) -> Setting {
+        self.now
+    }
+
+    /// The one of the frame triggered at tick `at`, no earlier than the last but one was written.
+    pub const fn of(&self, at: u64) -> Setting {
+        if self.since <= at {
+            self.now
+        } else {
+            self.before
+        }
+    }
+}
+
 /// One frame triggered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Frame {
@@ -82,8 +135,8 @@ pub struct Frame {
     pub locked: bool,
     /// What the LEDs do in it.
     pub light: Light,
-    /// Length of its pulse as set, ns.
-    pub pulse_ns: u32,
+    /// How it is exposed. Until its trigger, the last setting known.
+    pub set: Setting,
     /// The edge of `STROBE` it needs is the one taken.
     prepared: bool,
 }
@@ -96,8 +149,8 @@ pub struct Now<'a> {
     pub ppt: i64,
     /// The network time is the rig's.
     pub locked: bool,
-    /// Length of the pulses set in the sensor, ns.
-    pub pulse_ns: u32,
+    /// What the sensor was given.
+    pub settings: &'a Settings,
 }
 
 /// What a look found.
@@ -153,17 +206,22 @@ impl Frames {
         let mut seen = Seen::default();
         if let Some(armed) = self.armed {
             if hw.alarm_pending() {
-                seen.latency_ns = self.pulse_over(hw, lamp, armed, now.pulse_ns);
+                seen.latency_ns = self.wait(hw, lamp, armed, now.settings.now());
                 return seen;
             }
             hw.lower();
             let frame = Frame {
                 // The clock may have been stepped since it was set.
                 locked: armed.locked && now.locked,
+                set: now.settings.of(armed.at),
                 ..armed
             };
             (self.armed, self.last, self.read) = (None, Some(frame), false);
             seen.started = Some(frame);
+            if frame.set != armed.set {
+                // Written since the last look; its pulse is still to come.
+                self.foretell(lamp, &frame);
+            }
         }
         let Some((k, at)) =
             now.servo
@@ -171,7 +229,8 @@ impl Frames {
         else {
             return seen;
         };
-        let light = lamp.light(k, now.pulse_ns);
+        let set = now.settings.now();
+        let light = lamp.light(k, set.pulse_ns);
         // Not for a time that has passed since: the alarm would fire at once, late.
         if !hw.arm(at, ticks(ARM_AHEAD_NS) / 10) {
             return seen;
@@ -182,20 +241,26 @@ impl Frames {
             at,
             locked: now.locked,
             light,
-            pulse_ns: now.pulse_ns,
+            set,
             prepared: false,
         });
         seen
     }
 
-    /// Once the last frame's pulse is over: what was timed of it, and what the frame `next` needs.
-    fn pulse_over(
+    /// Until the frame `next` is triggered: once the last one's pulse is over, what was timed of it
+    /// and what `next` needs; then `next`'s pulse again if its setting is changed to `set`.
+    fn wait(
         &mut self,
         hw: &mut impl FrameHw,
         lamp: &mut impl Lamp,
         next: Frame,
-        pulse_ns: u32,
+        set: Setting,
     ) -> Option<u32> {
+        if next.prepared && next.set != set {
+            let next = Frame { set, ..next };
+            self.armed = Some(next);
+            self.foretell(lamp, &next);
+        }
         let now = hw.now();
         let last = self
             .last
@@ -232,11 +297,21 @@ impl Frames {
         if prepared {
             self.edge = Some(edge);
         }
-        self.armed = Some(Frame { prepared, ..next });
-        if let (Light::Lit, Some(latency)) = (next.light, self.latency_ns) {
-            lamp.expect(next.at + ticks(latency), pulse_ns);
-        }
+        let next = Frame {
+            prepared,
+            set,
+            ..next
+        };
+        self.armed = Some(next);
+        self.foretell(lamp, &next);
         latency
+    }
+
+    /// Tells `lamp` when the pulse of `frame` comes, if it lights it.
+    fn foretell(&self, lamp: &mut impl Lamp, frame: &Frame) {
+        if let (Light::Lit, Some(latency)) = (frame.light, self.latency_ns) {
+            lamp.expect(frame.at + ticks(latency), frame.set.pulse_ns);
+        }
     }
 }
 
@@ -293,12 +368,21 @@ impl Started {
         Some((*f, nanos(after(f))))
     }
 
-    /// The place of `frame`, exposed for `exposure_ns`. `None` before the sensor's latency is known.
-    pub fn place(&self, frame: Frame, exposure_ns: u32) -> Option<Place> {
+    /// Whether the exposure may be written at tick `now`: no frame is exposed before it is done.
+    pub fn may_write(&self, now: u64) -> bool {
+        let last = self.frames[(self.next + KEPT - 1) % KEPT];
+        last.is_none_or(|f| {
+            let after = now.saturating_sub(f.at) % ticks(PERIOD_NS);
+            (ticks(WRITE_FROM_NS)..ticks(WRITE_TO_NS)).contains(&after)
+        })
+    }
+
+    /// The place of `frame`. `None` before the sensor's latency is known.
+    pub fn place(&self, frame: Frame) -> Option<Place> {
         let light = if frame.light == Light::Lit {
-            frame.pulse_ns
+            frame.set.pulse_ns
         } else {
-            exposure_ns
+            frame.set.exposure_ns
         };
         Some(Place {
             frame,
@@ -316,7 +400,10 @@ mod tests {
     /// Lights two frames of three, and compares what it is told of each pulse with the board.
     #[derive(Default)]
     struct Judge {
-        expected: Vec<u64>,
+        /// The last pulse foretold.
+        expected: Option<(u64, u32)>,
+        /// Frames whose pulse came as foretold, and the others.
+        foretold: (u32, u32),
         told: Vec<(u64, Option<u32>)>,
     }
 
@@ -328,10 +415,17 @@ mod tests {
                 _ => Light::Lit,
             }
         }
-        fn expect(&mut self, start: u64, _: u32) {
-            self.expected.push(start);
+        fn expect(&mut self, start: u64, pulse_ns: u32) {
+            self.expected = Some((start, pulse_ns));
         }
         fn over(&mut self, start: u64, width_ns: Option<u32>) {
+            if let Some(width) = width_ns {
+                if self.expected == Some((start, width)) {
+                    self.foretold.0 += 1;
+                } else {
+                    self.foretold.1 += 1;
+                }
+            }
             self.told.push((start, width_ns));
         }
     }
@@ -344,8 +438,16 @@ mod tests {
         left_out: usize,
     }
 
-    /// `ms` looks, with pulses of `pulse` ticks.
-    fn run(seed: u64, ms: usize, pulse: u64) -> Run {
+    /// The setting whose pulse lasts `pulse` ticks.
+    fn set(pulse: u64) -> Setting {
+        Setting {
+            exposure_ns: nanos(pulse) + 40_000,
+            pulse_ns: nanos(pulse),
+        }
+    }
+
+    /// `ms` looks, with pulses of `pulse` ticks; `steps`: of another length every 100 looks.
+    fn run(seed: u64, ms: usize, pulse: u64, steps: bool) -> Run {
         let mut board = Board::new(seed);
         board.pulse = pulse;
         // Network time 0 at tick 0.
@@ -359,15 +461,26 @@ mod tests {
             left_out: 0,
         };
         let mut f = Frames::new();
-        for _ in 0..ms {
+        let mut settings = Settings::new();
+        settings.write(0, set(pulse));
+        let mut started = Started::new();
+        let mut due = 100;
+        for i in 0..ms {
             r.board.pass(MS);
+            if steps && i >= due && started.may_write(r.board.t) {
+                due = i + 100;
+                let to = pulse - (i as u64 * 7919) % (pulse / 2);
+                r.board.write(to);
+                settings.write(r.board.t, set(to));
+            }
             let now = Now {
                 servo: &servo,
                 ppt: 0,
                 locked: true,
-                pulse_ns: nanos(pulse),
+                settings: &settings,
             };
             let seen = f.look(&mut r.board, &mut r.lamp, &now);
+            started.add(&seen);
             r.started.extend(seen.started);
             r.latencies
                 .extend(seen.latency_ns.map(|l| (f.last().unwrap(), l)));
@@ -388,7 +501,7 @@ mod tests {
     fn every_reading_is_its_own_frames_or_none() {
         let (mut read, mut pulses) = (0, 0);
         for seed in SEEDS {
-            let r = run(seed, 20_000, 19_652);
+            let r = run(seed, 20_000, 19_652, false);
             for &(at, ns) in &r.latencies {
                 assert!(taken(&r, at), "a latency without an exposure");
                 assert_eq!(ns, nanos(LATENCY));
@@ -411,7 +524,7 @@ mod tests {
     #[test]
     fn a_pulse_that_goes_on_is_a_fault_at_the_first_look() {
         for seed in SEEDS {
-            let r = run(seed, 5_000, ticks(PULSE_FAULT_NS) + 100_000);
+            let r = run(seed, 5_000, ticks(PULSE_FAULT_NS) + 100_000, false);
             let read: Vec<_> = r.lamp.told.iter().filter_map(|t| t.1).collect();
             assert!(read.len() > 100);
             assert!(read.iter().all(|&w| w > PULSE_FAULT_NS));
@@ -421,7 +534,7 @@ mod tests {
     #[test]
     fn frames_start_on_their_time_and_only_stalls_leave_some_out() {
         for seed in SEEDS {
-            let r = run(seed, 20_000, 19_652);
+            let r = run(seed, 20_000, 19_652, false);
             let fired = r.board.fired();
             // The last one may not have been seen yet.
             assert!(fired.len() - r.started.len() <= 1);
@@ -439,6 +552,53 @@ mod tests {
     }
 
     #[test]
+    fn a_frame_has_the_setting_it_was_exposed_with() {
+        let mut foretold = (0, 0);
+        for seed in SEEDS {
+            let r = run(seed, 20_000, 19_652, true);
+            for f in &r.started {
+                if let Some(pulse) = r.board.pulse_of(f.at) {
+                    assert_eq!(f.set, set(pulse), "seed {seed}, frame {}", f.k);
+                }
+            }
+            foretold.0 += r.lamp.foretold.0;
+            foretold.1 += r.lamp.foretold.1;
+        }
+        // Also the first with a new pulse, but when the core was busy in between.
+        assert!(foretold.1 * 100 < foretold.0, "{foretold:?}");
+    }
+
+    #[test]
+    fn the_exposure_is_written_between_two() {
+        let mut s = Started::new();
+        assert!(s.may_write(0), "nothing is triggered");
+        let at = 1_000_000;
+        s.add(&Seen {
+            started: Some(Frame {
+                k: 3,
+                at,
+                locked: true,
+                light: Light::Unlit,
+                set: Setting::default(),
+                prepared: false,
+            }),
+            ..Seen::default()
+        });
+        // The next one comes at 8.33 ms, seen a little later.
+        for (us, may) in [
+            (0, false),
+            (1_400, false),
+            (1_600, true),
+            (5_700, true),
+            (6_000, false),
+            (8_400, false),
+            (9_900, true),
+        ] {
+            assert_eq!(s.may_write(at + us * 40), may, "{us} us after the trigger");
+        }
+    }
+
+    #[test]
     fn a_picture_finds_its_own_frame_however_late_it_is() {
         let mut s = Started::new();
         let frame = |k: u64| Frame {
@@ -450,7 +610,10 @@ mod tests {
             } else {
                 Light::Unlit
             },
-            pulse_ns: 300_000,
+            set: Setting {
+                exposure_ns: 1_000_000,
+                pulse_ns: 300_000,
+            },
             prepared: true,
         };
         s.add(&Seen {
@@ -466,7 +629,7 @@ mod tests {
             for after in [200_000, 333_333, 390_000] {
                 let (f, took) = s.ended(frame(k).at + after).unwrap();
                 assert_eq!((f.k, took), (k, after as u32 * 25));
-                let p = s.place(f, 1_000_000).unwrap();
+                let p = s.place(f).unwrap();
                 let half = if k.is_multiple_of(2) {
                     150_000
                 } else {

@@ -5,7 +5,8 @@
 //! detection settings when they change, and takes core 1's results: each an assembled frame in a
 //! buffer of the pool (or none: core 1 found no free buffer) with its detection, which goes to
 //! [`detect::Work`]. A raw frame goes to the send task by the stream rules ([`Capture::deliver`]);
-//! JPEG files come from the encode task. When frames stop, a capture error is counted and the
+//! JPEG files come from the encode task. It also steps the automatic exposure, every
+//! `AUTO_EXPOSURE_PERIOD_MS`: nobody else writes the sensor. When frames stop, a capture error is counted and the
 //! camera restarted. The task also runs the mode changes, and ends for good with [`Cmd::Off`].
 
 use embassy_futures::select::{Either, select};
@@ -13,7 +14,7 @@ use embassy_time::{Duration, Instant, Timer};
 use esp_hal::peripherals::I2C1;
 use esp32p4_csi::{LdoChannel, enable_ldo};
 use espion_core1::{NO_BUFFER, StreamDetect, give_frame};
-use espion_proto::cam::{self, CamError, Encoding, Exposure};
+use espion_proto::cam::{self, AUTO_EXPOSURE_PERIOD_MS, CamError, Encoding, Exposure};
 use ov9281::{Gain, Mode, limits};
 
 use super::camera::{self, Camera, Controls, StartError};
@@ -29,8 +30,8 @@ const RETRY: Duration = Duration::from_secs(1);
 const STARTS_MAX: u8 = 5;
 /// The service period.
 const TICK: Duration = Duration::from_millis(1);
-/// Ticks between two looks at core 1's stack.
-const STACK_TICKS: u32 = 1000;
+/// The automatic exposure's period.
+const EXPOSURE_PERIOD: Duration = Duration::from_millis(AUTO_EXPOSURE_PERIOD_MS as u64);
 
 #[allow(
     clippy::large_stack_frames,
@@ -63,8 +64,7 @@ async fn off() {
 async fn refuse(why: CamError) {
     loop {
         match CMDS.receive().await {
-            Cmd::Apply { .. } | Cmd::Controls(_) => DONE.signal(Err(why)),
-            Cmd::Exposure(_) => {}
+            Cmd::Apply { .. } | Cmd::Controls { .. } => DONE.signal(Err(why)),
             Cmd::Off => return,
         }
     }
@@ -80,9 +80,11 @@ async fn run(res: &mut CaptureResources) {
         shared(|s| s.detect.fault = true);
         return refuse(CamError::Receiver).await;
     };
-    res.spawner.spawn(detect::task().unwrap());
     let Some(work) = res.work.take() else { return };
+    let watch = detect::Watch::new(core1);
     let mut kept = Kept {
+        watch,
+        auto_exposure: res.auto_exposure,
         parts: camera::Parts::new(core1, res.pool.buffers()),
         mode: res.mode,
         controls: res.controls,
@@ -106,13 +108,15 @@ async fn run(res: &mut CaptureResources) {
                 cam: Camera::new(sensor, kept.parts),
                 mode: kept.mode,
                 controls: kept.controls,
+                auto_exposure: kept.auto_exposure,
+                exposure_due: Instant::now(),
+                watch: kept.watch,
                 frames_seen: 0,
                 errors_seen: 0,
                 pool: res.pool,
                 work: kept.work,
                 run: None,
                 pushed: None,
-                ticks: 0,
                 mhz: esp_hal::clock::cpu_clock().as_mhz(),
             };
             if c.run().await == End::Off {
@@ -123,6 +127,8 @@ async fn run(res: &mut CaptureResources) {
                 parts: c.cam.into_parts(),
                 mode: c.mode,
                 controls: c.controls,
+                auto_exposure: c.auto_exposure,
+                watch: c.watch,
                 work: c.work,
             };
         } else if !silent {
@@ -141,6 +147,8 @@ struct Kept {
     parts: camera::Parts,
     mode: Mode,
     controls: Controls,
+    auto_exposure: bool,
+    watch: detect::Watch,
     work: detect::Work,
 }
 
@@ -176,6 +184,10 @@ struct Capture<'d> {
     /// The mode and controls wanted (running unless a start failed).
     mode: Mode,
     controls: Controls,
+    /// The automatic exposure is on, and when it steps next.
+    auto_exposure: bool,
+    exposure_due: Instant,
+    watch: detect::Watch,
     /// The receiver's frame ends and errors when last looked at.
     frames_seen: u32,
     errors_seen: u32,
@@ -184,7 +196,6 @@ struct Capture<'d> {
     run: Option<Run>,
     /// The detection settings core 1 has.
     pushed: Option<StreamDetect>,
-    ticks: u32,
     mhz: u32,
 }
 
@@ -218,7 +229,9 @@ impl Capture<'_> {
         let mut failed = 0;
         loop {
             // Without core 1 there are no frames (it copies the strips), only answers.
-            if shared(|s| s.detect.fault) {
+            let core1 = self.cam.core1();
+            if !self.watch.look(Instant::now(), core1, &mut self.work) {
+                shared(|s| s.detect.fault = true);
                 self.stop().await;
                 refuse(CamError::Receiver).await;
                 return End::Off;
@@ -263,6 +276,9 @@ impl Capture<'_> {
                             c.capture_errors = c.capture_errors.wrapping_add(1);
                         });
                         self.stop().await;
+                    }
+                    if self.run.is_some() {
+                        self.step_exposure().await;
                     }
                 }
             }
@@ -330,8 +346,6 @@ impl Capture<'_> {
                 d.threshold = d.settings.threshold;
                 s.detect_format = format;
             }
-            s.ae_cap = cam::auto_exposure_cap(self.mode.line_ns(), self.mode.max_exposure_lines());
-            s.led_min = cam::led_exposure_min(self.mode.line_ns());
             s.detect.available = true;
             s.live = Some(jpeg::LiveRun {
                 id,
@@ -341,7 +355,9 @@ impl Capture<'_> {
                 period_us: self.mode.frame_ns() / 1000,
             });
         });
-        detect::set_plan(&self.mode, plan);
+        self.watch.set_plan(&self.mode, plan);
+        self.exposure_due = Instant::now() + EXPOSURE_PERIOD;
+        self.work.take_peak();
         let budget = camera::hold_budget_cycles(&self.mode, plan, self.mhz) / self.mhz;
         self.run = Some(Run {
             id,
@@ -400,17 +416,64 @@ impl Capture<'_> {
         }
     }
 
-    /// The exposure (clamped to the mode's range, as the sensor got it) and gain in use, for
-    /// the state and the automatic exposure.
-    fn publish_exposure(&self) {
-        let e = Exposure {
+    /// The exposure (clamped to the mode's range, as the sensor got it) and gain in use.
+    fn exposure(&self) -> Exposure {
+        Exposure {
             lines: self
                 .controls
                 .exposure_lines
                 .clamp(limits::EXPOSURE_MIN, self.mode.max_exposure_lines()),
             gain_sixteenths: self.controls.gain.as_sixteenths(),
-        };
+        }
+    }
+
+    /// The same, for the state.
+    fn publish_exposure(&self) {
+        let e = self.exposure();
         shared(|s| s.exposure = e);
+    }
+
+    /// Gives the running sensor `c`, or what it had if it does not take all of it.
+    async fn set_controls(&mut self, c: Controls) -> Result<(), camera::SensorError> {
+        let r = self.cam.set_controls(&self.mode, &c).await;
+        if r.is_ok() {
+            self.controls = c;
+        } else {
+            let _ = self.cam.set_controls(&self.mode, &self.controls).await;
+        }
+        self.publish_exposure();
+        r
+    }
+
+    /// The automatic exposure's step, once a period and between two exposures.
+    async fn step_exposure(&mut self) {
+        let now = Instant::now();
+        if now < self.exposure_due || !trigger::may_write() {
+            return;
+        }
+        self.exposure_due = now + EXPOSURE_PERIOD;
+        let peak = self.work.take_peak();
+        if !self.auto_exposure {
+            return;
+        }
+        let e = self.exposure();
+        let line_ns = self.mode.line_ns();
+        let cap = cam::auto_exposure_cap(line_ns, self.mode.max_exposure_lines());
+        let mut next = cam::auto_exposure(e, peak, cap);
+        if shared(|s| s.leds) {
+            next = next.lit(cam::led_exposure_min(line_ns).min(cap));
+        }
+        if next == e {
+            return;
+        }
+        let c = Controls {
+            exposure_lines: next.lines,
+            gain: Gain::from_sixteenths(next.gain_sixteenths),
+            ..self.controls
+        };
+        if let Err(e) = self.set_controls(c).await {
+            log::debug!("stream: automatic exposure: {e:?}");
+        }
     }
 
     async fn command(&mut self, cmd: Cmd) {
@@ -418,10 +481,11 @@ impl Capture<'_> {
             Cmd::Apply {
                 mode,
                 controls,
+                auto_exposure,
                 layout_changed,
             } => {
-                let old = (self.mode, self.controls);
-                (self.mode, self.controls) = (mode, controls);
+                let old = (self.mode, self.controls, self.auto_exposure);
+                (self.mode, self.controls, self.auto_exposure) = (mode, controls, auto_exposure);
                 let r = self.start().await;
                 match r {
                     Ok(()) if layout_changed => shared(|s| {
@@ -429,40 +493,27 @@ impl Capture<'_> {
                     }),
                     Ok(()) => {}
                     // Back to the mode that ran: the loop starts it.
-                    Err(_) => (self.mode, self.controls) = old,
+                    Err(_) => (self.mode, self.controls, self.auto_exposure) = old,
                 }
                 DONE.signal(r.map_err(|e| cam_error(&e)));
             }
-            Cmd::Controls(c) => {
-                let r = self.cam.set_controls(&self.mode, &c).await;
-                if r.is_ok() {
-                    self.controls = c;
-                } else {
-                    let _ = self.cam.set_controls(&self.mode, &self.controls).await;
+            Cmd::Controls {
+                controls,
+                auto_exposure,
+            } => {
+                while !trigger::may_write() {
+                    Timer::after(TICK).await;
                 }
-                self.publish_exposure();
+                let r = self.set_controls(controls).await;
+                if r.is_ok() {
+                    self.auto_exposure = auto_exposure;
+                    self.exposure_due = Instant::now() + EXPOSURE_PERIOD;
+                    self.work.take_peak();
+                }
                 DONE.signal(r.map_err(|_| CamError::SensorBus));
             }
-            Cmd::Exposure(e) if shared(|s| s.auto_exposure) => {
-                let c = Controls {
-                    exposure_lines: e.lines,
-                    gain: Gain::from_sixteenths(e.gain_sixteenths),
-                    ..self.controls
-                };
-                if self.cam.running().is_none() {
-                    return;
-                }
-                if self.cam.set_controls(&self.mode, &c).await.is_ok() {
-                    self.controls = c;
-                    self.publish_exposure();
-                } else {
-                    // It may have taken a part.
-                    let _ = self.cam.set_controls(&self.mode, &self.controls).await;
-                }
-            }
-            // A step queued before the automatic exposure was turned off (or a request
-            // began): dropped. `Off` is the loop's.
-            Cmd::Exposure(_) | Cmd::Off => {}
+            // The loop's.
+            Cmd::Off => {}
         }
     }
 
@@ -487,26 +538,16 @@ impl Capture<'_> {
                 self.deliver(f, &d, now);
             }
         }
-        self.ticks = self.ticks.wrapping_add(1);
-        if self.ticks.is_multiple_of(STACK_TICKS) {
-            let core1 = self.cam.core1();
-            detect::set_core1(core1.dropped(), core1.stack_unused());
-        }
         true
     }
 
     /// Core 1's oldest result: `None` if there is none; else its frame to hand on, if it has
     /// one (its detection went to [`detect::Work`]).
     fn take_result(&mut self, now: Instant) -> Option<Option<(FrameBuf, Delivery)>> {
+        let triggered = self.mode.trigger().is_some();
+        let set = camera::setting(&self.mode, self.exposure().lines);
         let (work, pool, mhz) = (&mut self.work, self.pool, self.mhz);
         let (width, height) = (self.mode.width(), self.mode.height());
-        let exposure_ns = self.mode.trigger().map(|_| {
-            u32::from(
-                self.controls
-                    .exposure_lines
-                    .min(self.mode.max_exposure_lines()),
-            ) * self.mode.line_ns()
-        });
         let run = self.run.as_mut()?;
         self.cam.core1().pop_with(|r| {
             if r.run != run.id {
@@ -523,12 +564,8 @@ impl Capture<'_> {
             run.last_frame = Some(r.frame);
             let copied = r.buffer != NO_BUFFER;
             let age_us = u64::from(espion_core1::age(r.queued_at) / mhz);
-            let place = exposure_ns.and_then(|e| {
-                crate::sync::trigger::frame(
-                    Instant::from_micros(now.as_micros().saturating_sub(age_us)),
-                    e,
-                )
-            });
+            let end = Instant::from_micros(now.as_micros().saturating_sub(age_us));
+            let place = triggered.then(|| trigger::frame(end)).flatten();
             let d = Delivery {
                 number: run.base.wrapping_add(r.frame),
                 generation: shared(|s| s.generation),
@@ -540,8 +577,9 @@ impl Capture<'_> {
                     number: d.number,
                     generation: d.generation,
                     timestamp_us: d.timestamp_us,
-                    sync: place.map(|p| p.0),
-                    dark: place.is_some_and(|p| p.1),
+                    dark: place.as_ref().is_some_and(|p| p.dark),
+                    current: place.as_ref().is_none_or(|p| p.set == set),
+                    sync: place.map(|p| p.sync),
                     lost,
                     width,
                     height,

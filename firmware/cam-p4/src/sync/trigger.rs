@@ -20,7 +20,7 @@
 use core::cell::RefCell;
 
 use cam_logic::budget::LOOK_NS;
-use cam_logic::frames::{Edge, FrameHw, Frames, Lamp, Light, Now, Started};
+use cam_logic::frames::{Edge, FrameHw, Frames, Lamp, Light, Now, Setting, Settings, Started};
 use cam_logic::servo::{Servo, TICK_NS};
 use critical_section::Mutex;
 use embassy_time::{Duration, Instant, Timer};
@@ -60,8 +60,8 @@ pub struct Hardware {
 struct State {
     /// Frames are to be triggered.
     on: bool,
-    /// Length of STROBE's pulses as set, ns.
-    pulse_ns: u32,
+    /// What the sensor was given.
+    settings: Settings,
     started: Started,
     stats: Stats,
     tick0: i64,
@@ -130,7 +130,7 @@ impl Hardware {
         critical_section::with(|cs| {
             STATE.borrow_ref_mut(cs).replace(State {
                 on: false,
-                pulse_ns: 0,
+                settings: Settings::new(),
                 started: Started::new(),
                 stats: Stats::default(),
                 tick0,
@@ -251,14 +251,28 @@ pub async fn run(on: bool) {
     }
 }
 
-/// The sensor strobes for `ns` in each frame from now on (0: not at all).
-pub fn set_pulse(ns: u32) {
-    with(|s| s.pulse_ns = ns);
+/// The sensor has just been given `set`, for the frames triggered from now on.
+pub fn written(set: Setting) {
+    with(|s| s.settings.write(tick_at(s.tick0, Instant::now()), set));
 }
 
-/// Where the frame that ended at `end` stands on the rig's timeline, exposed for `exposure_ns`, and
-/// whether every board left it dark. `None` if no trigger started it.
-pub fn frame(end: Instant, exposure_ns: u32) -> Option<(FrameSync, bool)> {
+/// Whether the sensor may be given another setting now: between two exposures, or while nothing is
+/// triggered.
+pub fn may_write() -> bool {
+    with(|s| !s.on || s.started.may_write(tick_at(s.tick0, Instant::now()))).unwrap_or(true)
+}
+
+/// A frame's place on the rig's timeline.
+pub struct Placed {
+    pub sync: FrameSync,
+    /// Every board left it dark.
+    pub dark: bool,
+    /// How it was exposed.
+    pub set: Setting,
+}
+
+/// The place of the frame that ended at `end`. `None` if no trigger started it.
+pub fn frame(end: Instant) -> Option<Placed> {
     with(|s| {
         let (frame, took_ns) = s.started.ended(tick_at(s.tick0, end))?;
         spread(
@@ -266,13 +280,17 @@ pub fn frame(end: Instant, exposure_ns: u32) -> Option<(FrameSync, bool)> {
             &mut s.stats.frame_end_max,
             took_ns / 1000,
         );
-        let place = s.started.place(frame, exposure_ns)?;
+        let place = s.started.place(frame)?;
         let sync = FrameSync {
             k: frame.k,
             capture_ns: place.capture_ns,
             locked: frame.locked,
         };
-        Some((sync, frame.light == Light::Dark))
+        Some(Placed {
+            sync,
+            dark: frame.light == Light::Dark,
+            set: frame.set,
+        })
     })?
 }
 
@@ -330,7 +348,7 @@ pub async fn task(hw: Hardware, boost: Option<Boost>) -> ! {
         let latched = hw.pps.timer.latched();
         let new_edge = (latched != edge).then_some(latched);
         edge = latched;
-        let (on, pulse_ns) = with(|s| (s.on, s.pulse_ns)).unwrap_or_default();
+        let (on, settings) = with(|s| (s.on, s.settings)).unwrap_or_default();
         match (on, set.take()) {
             (true, None) => {
                 xvs = Output::new(
@@ -371,7 +389,7 @@ pub async fn task(hw: Hardware, boost: Option<Boost>) -> ! {
             &mut servo,
             triggering.then_some(&mut frames),
             new_edge,
-            pulse_ns,
+            &settings,
         );
         if let Some(leds) = &mut leds {
             let trigger = frames
@@ -379,6 +397,7 @@ pub async fn task(hw: Hardware, boost: Option<Boost>) -> ! {
                 .map(|l| Instant::from_micros(micros_at(hw.tick0, l)));
             let now = Instant::now();
             let (wanted, cleared) = stream::leds_wanted(now);
+            let pulse_ns = settings.now().pulse_ns;
             leds.tick(now, wanted, cleared, triggering, trigger, pulse_ns);
         }
     }
@@ -394,7 +413,7 @@ fn look(
     servo: &mut Servo,
     frames: Option<&mut Frames>,
     new_edge: Option<u64>,
-    pulse_ns: u32,
+    settings: &Settings,
 ) {
     let hw = board.hw;
     let (ppt, steps) = (hw.reader.frequency_ppt(), hw.reader.steps());
@@ -418,7 +437,7 @@ fn look(
             servo,
             ppt,
             locked,
-            pulse_ns,
+            settings,
         };
         f.look(&mut board, &mut lit, &now)
     });

@@ -158,6 +158,9 @@ board's state.
 - The light follows the exposure: STROBE starts with it and ends 4 lines before it, at most 0.5 ms after.
   Two boards with different exposures light the marker around different instants: `capture_ns` is the
   middle of each one's pulse.
+- A new exposure is written to the sensor between two frames, 1.5 to 5.8 ms after an XVS. The next frame
+  has it, pulse included ([measured](../firmware/ov9281/README.md#strobe)); written during an exposure, it
+  would count for part of that frame.
 - No continuous-on mode: bring-up and focusing use the strobed light. The automatic exposure stays between
   0.15 ms and **0.5 ms** of light (6 % LED duty at 120 Hz).
 - Firmware caps exposure at **0.5 ms** and drops `LED_EN` after any lit pulse longer than the

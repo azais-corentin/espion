@@ -13,9 +13,9 @@
 //!
 //! - **control** ([`control_task`]): receives the requests, checks them ([`check`]), applies
 //!   them (a mode or controls through the capture task), and queues the answer.
-//! - **capture** ([`capture::task`]): the sensor, the receiver, core 1's results.
+//! - **capture** ([`capture::task`]): the sensor and its automatic exposure, the receiver, core 1's
+//!   results and the watch over it.
 //! - **encode** ([`jpeg::task`]): the hardware encoder and the automatic quality.
-//! - **detect** ([`detect::task`]): the automatic exposure; the watch over core 1.
 //! - **send** ([`send::task`]): the only sender: answers, `FrameBlobs`, then the frame in flight
 //!   within the host's bandwidth limit.
 //!
@@ -134,11 +134,11 @@ pub struct Resources {
 
 /// What the capture task gets.
 struct CaptureResources {
-    spawner: Spawner,
     pins: CameraOff,
     pool: frames::Pool,
     mode: Mode,
     controls: Controls,
+    auto_exposure: bool,
     core1: Option<detect::Core1Resources>,
     /// The result side of detection.
     work: Option<detect::Work>,
@@ -173,18 +173,12 @@ struct Shared {
     /// The sensor format the detection settings are for ([`DetectSettings::for_format`] at a
     /// start in the other format).
     detect_format: Format,
-    /// The automatic exposure is on (the applied `CameraSettings::auto_exposure`).
-    auto_exposure: bool,
     /// Exposure and gain in use (the capture task keeps it).
     exposure: Exposure,
-    /// The automatic exposure's cap in the running mode, lines (0: no mode running yet).
-    ae_cap: u16,
     /// A host turned the LEDs on.
     leds: bool,
     /// One turned them off since the last [`leds_wanted`].
     leds_cleared: bool,
-    /// The shortest exposure whose pulse they can be regulated in, in the running mode, lines.
-    led_min: u16,
     /// The run going on, for the encode task (`None`: no mode running).
     live: Option<jpeg::LiveRun>,
 }
@@ -270,15 +264,12 @@ static SHARED: Mutex<RefCell<Shared>> = Mutex::new(RefCell::new(Shared {
     detect_us: (0, 0, 0),
     detect_serial: 0,
     detect_format: DEFAULT_CAMERA.format,
-    auto_exposure: DEFAULT_CAMERA.auto_exposure,
     exposure: Exposure {
         lines: DEFAULT_CAMERA.exposure_lines,
         gain_sixteenths: DEFAULT_CAMERA.gain_sixteenths,
     },
-    ae_cap: 0,
     leds: false,
     leds_cleared: false,
-    led_min: 0,
     live: None,
 }));
 
@@ -327,13 +318,15 @@ enum Cmd {
     Apply {
         mode: Mode,
         controls: Controls,
+        auto_exposure: bool,
         layout_changed: bool,
     },
-    /// Exposure, gain, test pattern of the running mode. Answered on [`DONE`].
-    Controls(Controls),
-    /// Exposure and gain of the running mode from the automatic exposure (the detect task; no
-    /// answer).
-    Exposure(Exposure),
+    /// Exposure, gain, test pattern of the running mode, from which the automatic exposure goes on
+    /// if it is on. Answered on [`DONE`].
+    Controls {
+        controls: Controls,
+        auto_exposure: bool,
+    },
     /// The camera off for good. Answered on [`OFF`].
     Off,
 }
@@ -443,11 +436,11 @@ fn open(spawner: Spawner, stack: Stack<'static>, res: Resources) {
     spawner.spawn(jpeg::task(files).unwrap());
     spawner.spawn(
         capture::task(CaptureResources {
-            spawner,
             pins: res.pins,
             pool: frames::Pool::new(pool),
             mode,
             controls: check::controls(&applied),
+            auto_exposure: applied.auto_exposure,
             core1: Some(detect::Core1Resources {
                 cpu: res.cpu,
                 vdma1: res.vdma1,
@@ -510,16 +503,10 @@ async fn control_task(
         let result = match c.prepare(&req, meta.endpoint) {
             Step::Done(r) => r,
             Step::Camera { cmd, applied, mode } => {
-                // No automatic-exposure step is queued while the request runs: one queued
-                // after it would land on the sensor after the request's controls.
-                let ae = shared(|s| core::mem::replace(&mut s.auto_exposure, false));
                 CMDS.send(cmd).await;
                 let r = DONE.wait().await;
                 if r.is_ok() {
-                    c.set_applied(applied);
-                    c.mode = mode;
-                } else {
-                    shared(|s| s.auto_exposure = ae);
+                    (c.camera, c.mode) = (applied, mode);
                 }
                 r
             }
@@ -595,23 +582,25 @@ impl Control {
                         cmd: Cmd::Apply {
                             mode,
                             controls,
+                            auto_exposure: applied.auto_exposure,
                             layout_changed: check::layout(&applied) != check::layout(&self.camera),
                         },
                         applied,
                         mode,
                     }
                 } else if controls != self.controls_in_use()
-                    || (self.camera.auto_exposure && !applied.auto_exposure)
+                    || applied.auto_exposure != self.camera.auto_exposure
                 {
-                    // The second case: a step of the automatic exposure may be on its way to the
-                    // sensor, and these controls must come after it.
                     Step::Camera {
-                        cmd: Cmd::Controls(controls),
+                        cmd: Cmd::Controls {
+                            controls,
+                            auto_exposure: applied.auto_exposure,
+                        },
                         applied,
                         mode,
                     }
                 } else {
-                    self.set_applied(applied);
+                    self.camera = applied;
                     Step::Done(Ok(()))
                 }
             }
@@ -627,12 +616,6 @@ impl Control {
             gain: ov9281::Gain::from_sixteenths(e.gain_sixteenths),
             ..check::controls(&self.camera)
         }
-    }
-
-    /// The camera settings as applied, and whether the automatic exposure runs.
-    fn set_applied(&mut self, applied: CameraSettings) {
-        self.camera = applied;
-        shared(|s| s.auto_exposure = applied.auto_exposure);
     }
 
     /// The response: the state after the request, or the error.

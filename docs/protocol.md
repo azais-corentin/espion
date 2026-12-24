@@ -588,7 +588,7 @@ The fake camera, which detects whole frames, sends one strip of the frame's heig
   (`AUTO_EXPOSURE_PERIOD_MS`) the board takes one step of
   `cam::auto_exposure(now, peak, cap)`, shared with the fake camera. `peak` is the highest
   blob peak sent in the period (255 with a cut frame, which has more bright specks than the detector
-  can take; `None` without a blob). `cap` is `auto_exposure_cap(line_ns,
+  can take; `None` without a blob); `cam-p4` leaves out frames it still took with the exposure before. `cap` is `auto_exposure_cap(line_ns,
   max_exposure_lines)`: 0.5 ms (`AUTO_EXPOSURE_CAP_NS`, the product's LED pulse) in whole
   lines, within the mode's longest exposure. It holds with no blob or a peak within
   200..=240 (`AUTO_EXPOSURE_LOW`, `AUTO_EXPOSURE_HIGH`). Otherwise it aims lines × gain at
@@ -598,7 +598,8 @@ The fake camera, which detects whole frames, sends one strip of the frame's heig
   cap), and the gain makes up the rest, rounded up to a sixteenth (up to 15.5x). That lands
   within a sixteenth of the aim, finer than the band, so the step does not jump over the band
   even at exposures of a few lines, where one line is coarser than the band. Exposure and gain
-  go to the sensor without restarting the stream.
+  go to the sensor without restarting the stream, in `cam-p4` between two triggered frames: each
+  has one exposure, and `capture_ns` is the middle of that one.
 - **IR LEDs** (`Op::SetLeds`): lit with the triggered frames. A pulse starts with the exposure and ends
   4 lines before it, at most 0.5 ms long (`AUTO_EXPOSURE_CAP_NS`), so the light follows the exposure.
   With `k % 120 == 119` (`DARK_EVERY`) the frame is taken without them on every board and flagged
