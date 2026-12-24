@@ -32,10 +32,11 @@ use esp_hal::peripherals::{GPIO7, GPIO8, GPIO9, GPIO12, I2C1, VDMA_CH0};
 use esp_hal::ram;
 use esp_hal::rmt::{ChannelCreator, LoopMode, PulseCode, TxChannelConfig, TxChannelCreator};
 use esp32p4_csi::{Config as CsiConfig, Csi, LdoChannel, Stats, enable_ldo};
+use esp32p4_etm::ids::{EventId, gpio_event};
 use esp32p4_etm::{CaptureTimer, Divider, Edge, Etm, GpioEvent, TimerClock, TimerIndex, TimerTask};
 use ov9281::{Address, Exposure, Format, Mode, Ov9281, Readout, Strobe, Tolerance, limits};
 
-use crate::board::{self, CameraOff};
+use crate::board::{self, CameraOff, etm as channels};
 use crate::report::Verdict;
 use crate::{check, event};
 
@@ -70,18 +71,18 @@ pub const BUFFER_LEN: usize =
 /// PSRAM the capture passes take.
 pub const PSRAM_LEN: usize = BUFFERS * BUFFER_LEN;
 
-/// What the camera test takes from `main`.
-pub struct Resources {
-    pub i2c: I2C1<'static>,
-    pub vdma: VDMA_CH0<'static>,
+/// What the camera test needs; the I²C controller and the DMA channel are the stream's after it.
+pub struct Resources<'a> {
+    pub i2c: I2C1<'a>,
+    pub vdma: VDMA_CH0<'a>,
     pub strobe: GPIO12<'static>,
     pub xvs_rmt: ChannelCreator<'static, Blocking, 1>,
     pub psram: Option<&'static mut [u8]>,
 }
 
 /// The part of [`Resources`] the capture passes use.
-struct Capture {
-    vdma: VDMA_CH0<'static>,
+struct Capture<'a> {
+    vdma: VDMA_CH0<'a>,
     strobe: GPIO12<'static>,
     xvs_rmt: ChannelCreator<'static, Blocking, 1>,
     psram: Option<&'static mut [u8]>,
@@ -129,17 +130,13 @@ const STROBE_TICK_NS: u64 = 25;
 /// after it ended.
 const SAME_PULSE_US: u64 = 1000;
 
-/// The ETM channel of STROBE's rising edge.
-pub const ETM_STROBE_RISE: u8 = 1;
-pub const ETM_STROBE_FALL: u8 = 2;
-
 /// Times STROBE's pulses in hardware (FW-16): through ETM, the rising edge reloads TG1 timer 1
 /// with 0 and the falling edge captures it, so its latch holds the last pulse's width, however
-/// late the interrupt. GPIO ETM event channels 1 and 2, ETM channels 1 and 2.
+/// late the interrupt.
 ///
 /// # Safety
 ///
-/// At boot, before core 1 starts: those channels and TG1 timer 1 are this module's, and nothing
+/// At boot, before core 1 starts: STROBE's channels ([`board::etm`]) and TG1 timer 1 are this module's, and nothing
 /// else changes `HP_SYS_CLKRST` during the call (`CaptureTimer::new`).
 pub unsafe fn time_strobe(etm: Etm) {
     // SAFETY: as this function requires. The divider is in 2..=65536.
@@ -150,21 +147,20 @@ pub unsafe fn time_strobe(etm: Etm) {
                 TimerClock::PllF80m,
                 Divider::new(STROBE_DIVIDER).unwrap(),
             ),
-            GpioEvent::new(1, STROBE_GPIO, Edge::Rising),
-            GpioEvent::new(2, STROBE_GPIO, Edge::Falling),
+            GpioEvent::new(channels::EVENT_STROBE_RISE, STROBE_GPIO, Edge::Rising),
+            GpioEvent::new(channels::EVENT_STROBE_FALL, STROBE_GPIO, Edge::Falling),
         )
     };
-    etm.channel(ETM_STROBE_RISE)
+    etm.channel(channels::STROBE_RISE)
         .connect(rise.event(), timer.task(TimerTask::Reload));
-    etm.channel(ETM_STROBE_FALL)
+    etm.channel(channels::STROBE_FALL)
         .connect(fall.event(), timer.capture_task());
-    etm.channel(ETM_STROBE_RISE).enable();
-    etm.channel(ETM_STROBE_FALL).enable();
+    etm.channel(channels::STROBE_RISE).enable();
+    etm.channel(channels::STROBE_FALL).enable();
     critical_section::with(|cs| STROBE_TIMER.borrow_ref_mut(cs).replace(timer));
 }
 
 /// Whether STROBE is high now.
-#[cfg(not(feature = "boost-test"))]
 pub fn strobe_high() -> bool {
     // SAFETY: a read of the pads' levels.
     let gpio = unsafe { esp32p4::GPIO::steal() };
@@ -172,16 +168,16 @@ pub fn strobe_high() -> bool {
 }
 
 /// Gives up the timing of STROBE's width, after the boot checks: the timer, and the events of
-/// STROBE's rising and falling edge, whose ETM channels ([`ETM_STROBE_RISE`], [`ETM_STROBE_FALL`])
+/// STROBE's rising and falling edge, whose ETM channels ([`board::etm`])
 /// are off for their new use. STROBE's pad stays an input.
-#[cfg(not(feature = "boost-test"))]
-pub fn take_strobe_timer(etm: Etm) -> Option<(CaptureTimer, [esp32p4_etm::ids::EventId; 2])> {
+pub fn take_strobe_timer(etm: Etm) -> Option<(CaptureTimer, [EventId; 2])> {
     let timer = critical_section::with(|cs| STROBE_TIMER.borrow_ref_mut(cs).take())?;
-    etm.channel(ETM_STROBE_RISE).disable();
-    etm.channel(ETM_STROBE_FALL).disable();
-    // GPIO ETM event channels 1 and 2, as `time_strobe` bound them.
-    let event = esp32p4_etm::ids::gpio_event;
-    Some((timer, [event(1, Edge::Rising), event(2, Edge::Falling)]))
+    etm.channel(channels::STROBE_RISE).disable();
+    etm.channel(channels::STROBE_FALL).disable();
+    // As `time_strobe` bound them.
+    let rise = gpio_event(channels::EVENT_STROBE_RISE, Edge::Rising);
+    let fall = gpio_event(channels::EVENT_STROBE_FALL, Edge::Falling);
+    Some((timer, [rise, fall]))
 }
 
 /// Called by the GPIO interrupt handler ([`crate::power`] owns it) on every GPIO interrupt:
@@ -199,8 +195,6 @@ pub fn on_gpio(cs: CriticalSection<'_>) {
     let high = pin.is_high();
     let at = Instant::now();
     if high {
-        #[cfg(feature = "led-test")]
-        crate::led::on_rise(cs, at);
         return;
     }
     let now = at.as_micros();
@@ -224,8 +218,6 @@ pub fn on_gpio(cs: CriticalSection<'_>) {
     s.width_min_ns = s.width_min_ns.min(width_ns);
     s.width_max_ns = s.width_max_ns.max(width_ns);
     cell.set(s);
-    #[cfg(feature = "led-test")]
-    crate::led::on_end(cs, at, width_ns);
 }
 
 /// Counts STROBE's pulses from zero, in the GPIO interrupt, until [`unwatch_strobe`].
@@ -271,7 +263,6 @@ impl fmt::Display for Micros {
 
 /// Powers the module and finds the sensor, for a session after the boot checks. `None`: no
 /// answer; the caller turns the camera off ([`CameraOff::power_off`]) either way.
-#[cfg(any(feature = "led-test", not(feature = "boost-test")))]
 #[allow(
     clippy::large_stack_frames,
     reason = "awaited inside the service task's future, in static storage; the lint adds up its locals"
@@ -295,7 +286,7 @@ pub async fn power_on<'a>(i2c1: I2C1<'a>, pins: &'a mut CameraOff) -> Option<Cam
     clippy::large_stack_frames,
     reason = "once at boot, on the main task; the lint adds up locals that are never live together"
 )]
-pub async fn run(pins: &mut CameraOff, r: Resources) {
+pub async fn run(pins: &mut CameraOff, r: Resources<'_>) {
     let Resources {
         i2c: mut i2c1,
         vdma,
@@ -361,7 +352,7 @@ pub async fn run(pins: &mut CameraOff, r: Resources) {
     clippy::large_stack_frames,
     reason = "once at boot, on the main task; the lint adds up locals that are never live together"
 )]
-async fn capture(cam: &mut Cam<'_>, mut r: Capture, xvs: &mut GPIO7<'static>) {
+async fn capture(cam: &mut Cam<'_>, mut r: Capture<'_>, xvs: &mut GPIO7<'static>) {
     let Some(psram) = r.psram.take() else {
         check!(
             Verdict::Skip,

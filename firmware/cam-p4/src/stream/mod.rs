@@ -1,7 +1,6 @@
 //! The camera stream service: the protocol of `espion_proto::cam` on UDP [`CAM_PORT`]
 //! (`docs/protocol.md`, "Camera stream"). `firmware/poc-p4-stream/README.md` has the
-//! measurements behind this shape. Not in the `boost-test` and `led-test` builds, where the LED
-//! test owns the camera.
+//! measurements behind this shape. Not in the `boost-test` image.
 //!
 //! The port opens once the self-test is over and the image is confirmed ([`start`]). The camera
 //! and core 1 stay off until the first host asks, so a board nobody watches is in bring-up
@@ -11,7 +10,7 @@
 //! reads the camera's strips: it detects blobs on them, copies them into frame buffers in PSRAM
 //! and feeds the JPEG encoder. Tasks:
 //!
-//! - **control** ([`control_task`]): receives the requests, checks them ([`check`]), applies
+//! - **control** ([`control_task`]): receives the requests, checks them ([`settings`]), applies
 //!   them (a mode or controls through the capture task), and queues the answer.
 //! - **capture** ([`capture::task`]): the sensor and its automatic exposure, the receiver, core 1's
 //!   results and the watch over it.
@@ -19,12 +18,11 @@
 //! - **send** ([`send::task`]): the only sender: answers, `FrameBlobs`, then the frame in flight
 //!   within the host's bandwidth limit.
 //!
-//! **Flash** ([`stop`]): before the first flash write (an update, or going back to the previous
-//! image) the camera stops and core 1 goes idle, until the restart. `esp-storage` parks core 1
-//! during each write; parked in the middle of its work it could hold the cache lock.
+//! **Flash** ([`stop`], `crate::quiet`): before the first flash write (an update, or going back to the
+//! previous image) the camera stops and core 1 goes idle, until the restart.
 //!
 //! **Frames in step** (`sync`): a window the sensor can be triggered in at 120 Hz, asked for at
-//! exactly that rate, is triggered on the rig's schedule ([`check`]), and its `FrameBlobs` say
+//! exactly that rate, is triggered on the rig's schedule ([`settings`]), and its `FrameBlobs` say
 //! which frame of it they are. Any other runs free, without `sync`.
 //!
 //! Not there yet: gravity (`State::imu`: the board's axes against the camera's are not fixed yet,
@@ -32,7 +30,6 @@
 
 mod camera;
 mod capture;
-mod check;
 mod detect;
 mod frames;
 mod jpeg;
@@ -42,6 +39,7 @@ use core::cell::RefCell;
 use core::future::poll_fn;
 use core::sync::atomic::AtomicU32;
 
+use cam_logic::camera::{self as settings, DEFAULT as DEFAULT_CAMERA};
 use cam_logic::lamp::Host;
 use critical_section::Mutex;
 use embassy_executor::Spawner;
@@ -51,36 +49,20 @@ use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::Channel;
 use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Instant, Timer, with_timeout};
-use esp_hal::peripherals::{CPU_CTRL, VDMA_CH1};
+use esp_hal::peripherals::{CPU_CTRL, I2C1, VDMA_CH0, VDMA_CH1};
 use esp32p4_pie::Pie;
 use espion_proto::cam::{
     CAM_PORT, CamError, CameraSettings, Counters, DetectSettings, DetectState, EncodeSpan,
     EncoderState, Encoding, Exposure, Format, FrameTiming, LedSettings, LedState, MAX_DATAGRAM,
-    Message, Op, Readout, Reply, Request, Response, STREAM_TIMEOUT_MS, State, StreamSettings,
-    TestPattern,
+    Message, Op, Reply, Request, Response, STREAM_TIMEOUT_MS, State, StreamSettings,
 };
 use ov9281::Mode;
 use static_cell::{ConstStaticCell, StaticCell};
 
 use crate::board::CameraOff;
+use crate::sync::trigger;
 use crate::{chip, watchdog};
 use camera::{BUFFER_LEN, Controls};
-
-/// The camera settings at boot: the simulated boards' (`espion_sim::board::default_camera`), but an
-/// exposure that the window also allows when it is triggered.
-const DEFAULT_CAMERA: CameraSettings = CameraSettings {
-    format: Format::Raw8,
-    width: 1280,
-    height: 800,
-    readout: Readout::Crop,
-    origin: None,
-    rate_mhz: 120_000,
-    tolerance_mhz: 500,
-    exposure_lines: 50,
-    gain_sixteenths: 32,
-    test_pattern: TestPattern::Off,
-    auto_exposure: true,
-};
 
 /// The stream settings at boot (the simulated boards'): on, JPEG at quality 90 with the automatic
 /// quality, no limits.
@@ -122,20 +104,26 @@ static REQUEST_BUF: ConstStaticCell<[u8; MAX_DATAGRAM]> = ConstStaticCell::new([
 static SOCKET: StaticCell<RefCell<UdpSocket<'static>>> = StaticCell::new();
 static PIE: StaticCell<Pie> = StaticCell::new();
 
-/// What the service needs besides the stack. I2C1 and VDMA channel 0 it takes over from the
-/// boot's camera test.
+/// What the service needs besides the stack.
 pub struct Resources {
     /// The camera's lines, the module off.
     pub pins: CameraOff,
     /// PSRAM for the frame and file buffers, 128-byte aligned.
     pub psram: &'static mut [u8],
     pub cpu: CPU_CTRL<'static>,
+    /// The sensor's bus.
+    pub i2c1: I2C1<'static>,
+    /// The strips from the receiver.
+    pub vdma0: VDMA_CH0<'static>,
+    /// Core 1's copies.
     pub vdma1: VDMA_CH1<'static>,
 }
 
 /// What the capture task gets.
 struct CaptureResources {
     pins: CameraOff,
+    i2c1: I2C1<'static>,
+    vdma0: Option<VDMA_CH0<'static>>,
     pool: frames::Pool,
     mode: Mode,
     controls: Controls,
@@ -423,9 +411,13 @@ fn open(spawner: Spawner, stack: Stack<'static>, res: Resources) {
             return;
         }
     };
-    let mode = check::validate(&DEFAULT_CAMERA, DEFAULT_STREAM.encoding)
-        .expect("the default settings are valid");
-    let applied = check::applied(&DEFAULT_CAMERA, &mode);
+    let mode = settings::validate(
+        &DEFAULT_CAMERA,
+        DEFAULT_STREAM.encoding,
+        trigger::available(),
+    )
+    .expect("the default settings are valid");
+    let applied = settings::applied(&DEFAULT_CAMERA, &mode);
     let (pool, rest) = res.psram.split_at_mut(frames::BUFFERS * BUFFER_LEN);
     let (files, _) = rest.split_at_mut(jpeg::OUT_BUFFERS * jpeg::OUT_LEN);
     let mut sock = UdpSocket::new(
@@ -445,9 +437,11 @@ fn open(spawner: Spawner, stack: Stack<'static>, res: Resources) {
     spawner.spawn(
         capture::task(CaptureResources {
             pins: res.pins,
+            i2c1: res.i2c1,
+            vdma0: Some(res.vdma0),
             pool: frames::Pool::new(pool),
             mode,
-            controls: check::controls(&applied),
+            controls: Controls::from(&applied),
             auto_exposure: applied.auto_exposure,
             core1: Some(detect::Core1Resources {
                 cpu: res.cpu,
@@ -460,7 +454,7 @@ fn open(spawner: Spawner, stack: Stack<'static>, res: Resources) {
     log::info!("stream: camera stream on UDP {CAM_PORT}; the camera starts with the first host");
 }
 
-/// Stops the camera and core 1's work until the restart: before a flash write. Returns once
+/// Stops the camera and core 1's work until the restart. Returns once
 /// they are off (at most [`STOP_TIMEOUT`]); at once if they are already.
 pub async fn stop() {
     if set_phase(Phase::Stopped) != Phase::Running {
@@ -580,19 +574,24 @@ impl Control {
                 Err(CamError::NoLeds)
             }),
             Op::SetCamera(c) => {
-                let mode = match check::validate(c, shared(|s| s.stream.encoding)) {
+                let mode = match settings::validate(
+                    c,
+                    shared(|s| s.stream.encoding),
+                    trigger::available(),
+                ) {
                     Ok(m) => m,
                     Err(e) => return Step::Done(Err(e)),
                 };
-                let applied = check::applied(c, &mode);
-                let controls = check::controls(&applied);
+                let applied = settings::applied(c, &mode);
+                let controls = Controls::from(&applied);
                 if mode != self.mode {
                     Step::Camera {
                         cmd: Cmd::Apply {
                             mode,
                             controls,
                             auto_exposure: applied.auto_exposure,
-                            layout_changed: check::layout(&applied) != check::layout(&self.camera),
+                            layout_changed: settings::layout(&applied)
+                                != settings::layout(&self.camera),
                         },
                         applied,
                         mode,
@@ -623,7 +622,7 @@ impl Control {
         Controls {
             exposure_lines: e.lines,
             gain: ov9281::Gain::from_sixteenths(e.gain_sixteenths),
-            ..check::controls(&self.camera)
+            ..Controls::from(&self.camera)
         }
     }
 
@@ -718,7 +717,7 @@ impl Control {
         State {
             camera,
             stream,
-            mode: check::mode_info(&self.mode),
+            mode: settings::mode_info(&self.mode),
             generation,
             counters,
             encoder,

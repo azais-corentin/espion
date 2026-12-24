@@ -1,6 +1,6 @@
 //! espion-bringup: an espion-cam board from the host. The commands of its management service
 //! ([`manage`]: `update`, `logs`, `status` …), and checks of the hardware against its UDP echo
-//! service on port 7 and, in the `boost-test` build, its boost on port 5010.
+//! service on port 7 and, in the `boost-test` image, its boost on port 5010.
 //!
 //! - `find`: the boards on the link and their MACs.
 //! - `soak`: checked datagrams at a set rate for up to 30 s; PASS or FAIL.
@@ -86,7 +86,7 @@ enum Command {
         #[command(flatten)]
         sizes: SizesArg,
     },
-    /// Drive the LED boost of a board running cam-p4's `boost-test` build (UDP 5010), with an
+    /// Drive the LED boost of a board running cam-p4's `boost-test` image (UDP 5010), with an
     /// FNIRSI FNB48S/FNB48P on the board's USB input guarding the current. Commands on stdin,
     /// one per line: `duty <fraction>` (ramps up from the present duty), `start` (steady high
     /// from shutdown, FW-8), `off`, `quit`. The first 2 s, with the boost off, make the

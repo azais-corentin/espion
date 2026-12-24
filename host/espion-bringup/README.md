@@ -136,7 +136,7 @@ link or the host, a loss the board counted points at the board.
 ## The boost
 
 `espion-bringup boost --addr fe80::…%IF` drives the LED boost of a board running cam-p4's
-`boost-test` build (UDP 5010, `firmware/cam-p4/README.md`, "Boost test") with an FNIRSI
+`boost-test` image (UDP 5010, `firmware/cam-p4/README.md`, "Boost test") with an FNIRSI
 FNB48S/FNB48P (USB 2e3c:0049, read over Linux hidraw; `--meter PATH`, or `none` to run without a
 guard) between the board and its USB supply. Commands come from stdin, one per line:
 

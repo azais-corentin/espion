@@ -1,7 +1,6 @@
 //! One time for the whole rig, and frames started on it (docs/timing.md): PTP between the
 //! boards ([`port`]), the PTP clock tied to the capture timer by its PPS ([`cam_logic::servo`]), and
-//! the camera's trigger from that timer ([`trigger`]). Not in the `boost-test` and `led-test`
-//! builds.
+//! the camera's trigger from that timer ([`trigger`]). Not in the `boost-test` image.
 
 pub mod port;
 pub mod trigger;

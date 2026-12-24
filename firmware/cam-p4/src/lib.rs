@@ -1,15 +1,18 @@
 //! espion-cam firmware. It boots into **bring-up mode**, the safe default mode: every pin in
 //! its safe state, an automatic self-test of the board, every result logged over USB
-//! Serial/JTAG and shown on D1, then a status line every [`STATUS_PERIOD`]. After the self-test
-//! it serves the camera stream (`stream`), its frames started on the rig's common time (`sync`)
-//! and lit by the LEDs when the host wants them (`leds`). Tracking mode will be entered from here later. An image that arrived over Ethernet runs on trial until the host confirms it
-//! ([`update`], [`watchdog`]).
+//! Serial/JTAG and shown on D1, then a status line every [`STATUS_PERIOD`]. An image that arrived
+//! over Ethernet runs on trial until the host confirms it ([`update`], [`watchdog`]).
+//!
+//! Two images start alike and differ in what they do after the self-test:
+//! - [`product`] (`src/bin/cam-p4.rs`) serves the camera stream (`stream`), its frames started on
+//!   the rig's common time (`sync`) and lit by the LEDs when the host wants them (`leds`);
+//! - [`boost_test`] (`src/bin/boost-test.rs`) lets the host drive the boost, for the first-board
+//!   checks of its supply. It suspends FW-6 for `BST_EN`: never an image for the field.
 //!
 //! Log lines: `CHECK <id> PASS|FAIL|SKIP|INFO …`, `EVENT …`, `SUMMARY …` and `STATUS …`
 //! ([`report`]); `README.md` lists every check with the first-board checks it covers.
 
 #![no_std]
-#![no_main]
 #![deny(
     clippy::mem_forget,
     reason = "mem::forget is generally not safe to do with esp_hal types, especially those \
@@ -17,11 +20,14 @@
 )]
 #![deny(clippy::large_stack_frames)]
 
+use core::fmt::Display;
+
 use embassy_executor::Spawner;
 use embassy_futures::join::join4;
 use embassy_time::{Duration, Instant, Timer};
 use esp_hal::clock::CpuClock;
 use esp_hal::gpio::Io;
+use esp_hal::peripherals::{CPU_CTRL, I2C1, VDMA_CH0, VDMA_CH1};
 use esp_hal::rmt::Rmt;
 use esp_hal::rtc_cntl::Rtc;
 use esp_hal::time::Rate;
@@ -39,9 +45,6 @@ mod cpu;
 mod fault;
 mod imu;
 mod keep;
-#[cfg(feature = "led-test")]
-mod led;
-#[cfg(not(feature = "boost-test"))]
 mod leds;
 mod logs;
 mod net;
@@ -50,15 +53,12 @@ mod peek;
 mod phy;
 mod power;
 mod pps;
-#[cfg(not(feature = "boost-test"))]
 mod prefetch;
+mod quiet;
 mod report;
-#[cfg(not(feature = "boost-test"))]
 mod stack;
 mod status_led;
-#[cfg(not(feature = "boost-test"))]
 mod stream;
-#[cfg(not(feature = "boost-test"))]
 mod sync;
 mod temp;
 mod update;
@@ -66,14 +66,77 @@ mod watchdog;
 
 /// How often the status line is logged.
 const STATUS_PERIOD: Duration = Duration::from_secs(5);
+
+/// What runs after the self-test.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Image {
+    Product,
+    BoostTest,
+}
+
+/// The board after its self-test, for the image's own services.
+struct Board {
+    camera: board::CameraOff,
+    /// PSRAM the checks and the echo service leave.
+    psram: Option<&'static mut [u8]>,
+    emac: Option<net::EmacUp>,
+    pps: Option<pps::Pps>,
+    etm: Etm,
+    boost: Option<boost::Boost>,
+    cpu: CPU_CTRL<'static>,
+    i2c1: I2C1<'static>,
+    vdma0: VDMA_CH0<'static>,
+    vdma1: VDMA_CH1<'static>,
+}
+
+/// The product.
+#[allow(
+    clippy::large_stack_frames,
+    reason = "its future lives in the executor's static task storage; the lint adds up its locals"
+)]
+pub async fn product(spawner: Spawner) -> ! {
+    let b = boot(spawner, Image::Product).await;
+    if let (Some(emac), Some(psram)) = (b.emac.as_ref(), b.psram) {
+        // The stream's buffers stay aligned: they come first.
+        let (psram, ptp) = psram.split_at_mut(psram.len() - sync::PSRAM_LEN);
+        if let Some(pps) = b.pps {
+            sync::start(spawner, emac.stack(), pps, b.etm, ptp, b.boost);
+        }
+        let res = stream::Resources {
+            pins: b.camera,
+            psram,
+            cpu: b.cpu,
+            i2c1: b.i2c1,
+            vdma0: b.vdma0,
+            vdma1: b.vdma1,
+        };
+        spawner.spawn(stream::start(spawner, emac.stack(), res).unwrap());
+    }
+    // The LEDs have the ADC while they are on: `LED_K` is then what they measure between pulses.
+    let between_mv = || leds::report().map_or(0, |r| r.between_mv);
+    status(between_mv, || leds::Status, sync::status).await
+}
+
+/// The boost under host control ([`boost::test`]).
+#[allow(
+    clippy::large_stack_frames,
+    reason = "its future lives in the executor's static task storage; the lint adds up its locals"
+)]
+pub async fn boost_test(spawner: Spawner) -> ! {
+    let b = boot(spawner, Image::BoostTest).await;
+    if let (Some(emac), Some(boost)) = (b.emac.as_ref(), b.boost) {
+        boost::test::start(spawner, emac.stack(), boost);
+    }
+    status(|| 0, boost::status, || "").await
+}
+
+/// Starts the board and tests it.
 #[allow(
     clippy::large_stack_frames,
     reason = "once at boot: its future holds every check's"
 )]
-#[esp_rtos::main]
-async fn main(spawner: Spawner) -> ! {
+async fn boot(spawner: Spawner, image: Image) -> Board {
     let mut p = esp_hal::init(esp_hal::Config::default().with_cpu_clock(CpuClock::max()));
-    #[cfg(not(feature = "boost-test"))]
     stack::paint();
     let mut safe = board::hold_safe(board::SafePins {
         led_en: p.GPIO11,
@@ -133,11 +196,7 @@ async fn main(spawner: Spawner) -> ! {
 
     // The camera test's buffers, the echo service's, and the rest for the camera's user after the
     // checks.
-    #[cfg_attr(
-        all(feature = "boost-test", not(feature = "led-test")),
-        allow(unused_variables)
-    )]
-    let (camera_psram, echo_psram, later_psram) = match chip::psram(p.PSRAM) {
+    let (camera_psram, echo_psram, psram) = match chip::psram(p.PSRAM) {
         Some(p) => {
             let (camera, rest) = p.split_at_mut(camera::PSRAM_LEN);
             let (echo, later) = rest.split_at_mut(net::ECHO_PSRAM_LEN);
@@ -166,7 +225,7 @@ async fn main(spawner: Spawner) -> ! {
     if let Some(emac) = emac.as_ref()
         && !fault::is_mute()
     {
-        net::mgmt::start(spawner, emac.stack(), updater, chip::reset_text());
+        net::mgmt::start(spawner, emac.stack(), updater, chip::reset_text(), image);
     }
     // SAFETY: the one `Etm`, at boot: nothing else changes `HP_SYS_CLKRST` now (core 1 is not
     // started), nor during the call to `time_strobe`, whose timer and channels nothing else uses.
@@ -188,8 +247,8 @@ async fn main(spawner: Spawner) -> ! {
             camera::run(
                 &mut safe.camera,
                 camera::Resources {
-                    i2c: p.I2C1,
-                    vdma: p.VDMA_CH0,
+                    i2c: p.I2C1.reborrow(),
+                    vdma: p.VDMA_CH0.reborrow(),
                     strobe: p.GPIO12,
                     xvs_rmt,
                     psram: camera_psram,
@@ -210,41 +269,31 @@ async fn main(spawner: Spawner) -> ! {
     report::finish();
     fault::start(spawner);
 
-    #[cfg(feature = "led-test")]
-    if let Some(psram) = later_psram {
-        led::install(safe.camera, psram, timg0.wdt).await;
+    Board {
+        camera: safe.camera,
+        psram,
+        emac,
+        pps,
+        etm,
+        boost: rmt_bst.and_then(boost::Boost::new),
+        cpu: p.CPU_CTRL,
+        i2c1: p.I2C1,
+        vdma0: p.VDMA_CH0,
+        vdma1: p.VDMA_CH1,
     }
-    #[cfg(feature = "boost-test")]
-    if let (Some(emac), Some(ch)) = (emac.as_ref(), rmt_bst) {
-        boost::start(spawner, emac.stack(), ch);
-    }
-    #[cfg(feature = "boost-test")]
-    if let Some(pps) = pps {
-        pps::count(spawner, pps);
-    }
-    #[cfg(not(feature = "boost-test"))]
-    if let (Some(emac), Some(psram)) = (emac.as_ref(), later_psram) {
-        // The stream's buffers stay aligned: they come first.
-        let (psram, ptp) = psram.split_at_mut(psram.len() - sync::PSRAM_LEN);
-        if let Some(pps) = pps {
-            let boost = rmt_bst.and_then(boost::Boost::new);
-            sync::start(spawner, emac.stack(), pps, etm, ptp, boost);
-        }
-        let res = stream::Resources {
-            pins: safe.camera,
-            psram,
-            cpu: p.CPU_CTRL,
-            vdma1: p.VDMA_CH1,
-        };
-        spawner.spawn(stream::start(spawner, emac.stack(), res).unwrap());
-    }
+}
 
+/// The status line, for ever. `led_k_mv`: `LED_K` while the ADC is lent out.
+async fn status<L: Display, C: Display>(
+    led_k_mv: impl Fn() -> u32,
+    lamp: impl Fn() -> L,
+    clock: impl Fn() -> C,
+) -> ! {
     loop {
         Timer::after(STATUS_PERIOD).await;
         let k = match adc::LED_K.lock().await.as_mut() {
             Some(k) => k.read().await.led_k_mv,
-            // The LEDs have it, or there is no ADC.
-            None => leds_between_mv(),
+            None => led_k_mv(),
         };
         let [gx, gy, gz] = imu::gravity();
         log::info!(
@@ -253,38 +302,10 @@ async fn main(spawner: Spawner) -> ! {
             if power::on_poe() { "PoE" } else { "USB" },
             // -99: the sensor does not work.
             temp::milli_celsius().map_or(-99, |t| t / 1000),
-            BoostStatus,
+            lamp(),
             net::status(),
-            clock_status(),
+            clock(),
             report::any_failed(),
         );
-    }
-}
-
-/// `LED_K` between the LEDs' pulses, mV.
-fn leds_between_mv() -> u32 {
-    #[cfg(feature = "boost-test")]
-    return 0;
-    #[cfg(not(feature = "boost-test"))]
-    return leds::report().map_or(0, |r| r.between_mv);
-}
-
-/// The clock's fields of the status line.
-fn clock_status() -> impl core::fmt::Display {
-    #[cfg(feature = "boost-test")]
-    return pps::status();
-    #[cfg(not(feature = "boost-test"))]
-    return sync::status();
-}
-
-/// The LEDs' fields of the status line, or the boost's in the `boost-test` build.
-struct BoostStatus;
-
-impl core::fmt::Display for BoostStatus {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        #[cfg(feature = "boost-test")]
-        return write!(f, "{}", boost::status());
-        #[cfg(not(feature = "boost-test"))]
-        return write!(f, "{}", leds::Status);
     }
 }

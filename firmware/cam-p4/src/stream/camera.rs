@@ -3,9 +3,10 @@
 //! A triggered mode takes one frame per `XVS` edge (`sync::trigger`, started and stopped here with the
 //! sensor); else the sensor runs free and `XVS` stays low. Each frame arrives as strips in a ring in internal RAM
 //! ([`RING_BYTES`]); core 1 (`espion-core1`'s stream job) detects on each strip and copies it into
-//! a frame buffer in PSRAM. Each mode cuts the ring into the strips [`strip_plan`] chooses; a mode
+//! a frame buffer in PSRAM. Each mode cuts the ring into the strips [`cam_logic::camera::strip_plan`] chooses; a mode
 //! without a plan is refused. The receiver and core 1's reader are made afresh at each start.
 
+use cam_logic::camera::{RING_BYTES, STRIPS_MAX, StripPlan, line_step};
 use cam_logic::frames::Setting;
 use embassy_time::{Delay, Duration, Instant, Timer};
 use esp_hal::i2c::master::Error as I2cError;
@@ -14,6 +15,7 @@ use esp32p4_csi::{
     BURST_BYTES, Config, Csi, CsiStrips, MAX_STRIPS, StripControl, StripError, StripLink,
 };
 use espion_core1::{Core1, FrameBuffers, StreamRun};
+use espion_proto::cam::CameraSettings;
 use ov9281::{DeviceError, Exposure, Gain, Mode, TestPattern, limits};
 use static_cell::ConstStaticCell;
 
@@ -23,15 +25,6 @@ use crate::sync::trigger;
 /// Bytes per frame buffer: the largest frame, 1280x800 RAW10 (a multiple of the 128-byte
 /// cache line).
 pub const BUFFER_LEN: usize = Csi::buffer_len(&Config::raw10(1280, 800, limits::LANE_MBPS));
-/// Bytes of the strip ring in internal RAM: three 48-row strips of 1280-wide RAW8, the largest
-/// mode the product runs. 1280-wide RAW10 needs 307 200 B, which internal RAM does not have beside
-/// the management service and the log.
-const RING_BYTES: usize = 3 * 48 * 1280;
-/// The shortest strip [`strip_plan`] chooses, in sensor time: core 1's fixed work per strip
-/// (about 20 µs) stays a small part of it.
-const MIN_STRIP_NS: u64 = 200_000;
-/// Fewest strips in the ring: a strip may be held for (count - 1) strip periods.
-const MIN_STRIPS: usize = 3;
 /// How long a stop waits for core 1 to drop what its stream job holds.
 const CORE1_ABORT: Duration = Duration::from_millis(20);
 /// How long a start waits for core 1 to take the previous strip reader.
@@ -54,6 +47,16 @@ pub struct Controls {
     pub pattern: TestPattern,
 }
 
+impl From<&CameraSettings> for Controls {
+    fn from(c: &CameraSettings) -> Self {
+        Self {
+            exposure_lines: c.exposure_lines,
+            gain: Gain::from_sixteenths(c.gain_sixteenths),
+            pattern: cam_logic::camera::test_pattern(c.test_pattern),
+        }
+    }
+}
+
 /// Why [`Camera::start`] failed. The receiver is stopped again in every case.
 #[derive(Clone, Copy, Debug)]
 pub enum StartError {
@@ -69,50 +72,18 @@ pub enum StartError {
     NoFirstFrame,
 }
 
-/// How a mode's frames are cut ([`strip_plan`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct StripPlan {
-    /// Rows per strip (the last strip of a frame is shorter).
-    pub lines: u16,
-    /// Strips in the ring.
-    pub count: u8,
-    /// Bytes per strip.
-    pub bytes: usize,
-}
-
-/// The strips for `mode`, or `None` if they do not fit. The strip's rows are a multiple of the
-/// receiver's step (whole bridge bursts), below the frame's height, not a divisor of it (the
-/// short last strip marks the frame's end), and last at least [`MIN_STRIP_NS`] of sensor time;
-/// the shortest such strip is taken, and the ring holds as many as fit (at most `MAX_STRIPS`, at
-/// least [`MIN_STRIPS`]).
-pub const fn strip_plan(mode: &Mode) -> Option<StripPlan> {
-    let cfg = csi_config(mode);
-    let line = cfg.line_bytes();
-    let height = mode.height();
-    let step = CsiStrips::line_step(&cfg);
-    let line_ns = mode.line_ns() as u64;
-    let mut lines = step;
-    while lines < height {
-        let bytes = line * lines as usize;
-        if bytes == 0 || RING_BYTES / bytes < MIN_STRIPS {
-            return None;
-        }
-        if !height.is_multiple_of(lines)
-            && bytes / BURST_BYTES <= 0x1FFF
-            && lines as u64 * line_ns >= MIN_STRIP_NS
-        {
-            let fit = RING_BYTES / bytes;
-            let count = if fit < MAX_STRIPS { fit } else { MAX_STRIPS };
-            return Some(StripPlan {
-                lines,
-                count: count as u8,
-                bytes,
-            });
-        }
-        lines += step;
+// `cam-logic` knows the receiver's limits by itself: they are the driver's.
+const _: () = {
+    assert!(STRIPS_MAX == MAX_STRIPS && cam_logic::camera::BURST_BYTES == BURST_BYTES);
+    let mut width = 64;
+    while width <= 1280 {
+        let raw8 = Config::new(width, 800, limits::LANE_MBPS);
+        assert!(CsiStrips::line_step(&raw8) == line_step(raw8.line_bytes()));
+        let raw10 = Config::raw10(width, 800, limits::LANE_MBPS);
+        assert!(CsiStrips::line_step(&raw10) == line_step(raw10.line_bytes()));
+        width += 64;
     }
-    None
-}
+};
 
 #[repr(C, align(64))]
 struct Ring([u8; RING_BYTES]);
@@ -159,6 +130,7 @@ pub struct Camera<'d> {
     /// The receiver's control half (its reader is core 1's).
     control: Option<StripControl<'static>>,
     core1: &'static mut Core1,
+    vdma: VDMA_CH0<'static>,
     /// The ring's and the list items' addresses (statics taken once; each receiver gets them
     /// anew once the one before is dropped).
     ring: usize,
@@ -173,6 +145,7 @@ pub struct Camera<'d> {
 /// A [`Camera`] without its sensor.
 pub struct Parts {
     core1: &'static mut Core1,
+    vdma: VDMA_CH0<'static>,
     ring: usize,
     links: usize,
     frames: FrameBuffers,
@@ -181,9 +154,10 @@ pub struct Parts {
 
 impl Parts {
     /// Core 1's copies fill `frames`. Once: the ring is taken here.
-    pub fn new(core1: &'static mut Core1, frames: FrameBuffers) -> Self {
+    pub fn new(core1: &'static mut Core1, vdma: VDMA_CH0<'static>, frames: FrameBuffers) -> Self {
         Self {
             core1,
+            vdma,
             ring: RING.take().0.as_mut_ptr() as usize,
             links: LINKS.take().as_mut_ptr() as usize,
             frames,
@@ -197,6 +171,7 @@ impl<'d> Camera<'d> {
     pub fn new(sensor: Cam<'d>, parts: Parts) -> Self {
         let Parts {
             core1,
+            vdma,
             ring,
             links,
             frames,
@@ -206,6 +181,7 @@ impl<'d> Camera<'d> {
             sensor,
             control: None,
             core1,
+            vdma,
             ring,
             links,
             frames,
@@ -218,6 +194,7 @@ impl<'d> Camera<'d> {
     pub fn into_parts(self) -> Parts {
         Parts {
             core1: self.core1,
+            vdma: self.vdma,
             ring: self.ring,
             links: self.links,
             frames: self.frames,
@@ -290,9 +267,8 @@ impl<'d> Camera<'d> {
         }
         // SAFETY: as above, the list items.
         let links = unsafe { core::slice::from_raw_parts_mut(self.links as *mut StripLink, count) };
-        // SAFETY: VDMA channel 0 is this receiver's since the boot test ended, and only one
-        // receiver exists at a time.
-        let vdma = unsafe { VDMA_CH0::steal() };
+        // SAFETY: only one receiver exists at a time: the one before is dropped.
+        let vdma = unsafe { self.vdma.clone_unchecked() };
         let strips = CsiStrips::from_slices(vdma, &mut strips[..count], links, config, plan.lines)
             .map_err(StartError::Receiver)?;
         let mut control = self.core1.hand_over(strips).ok_or(StartError::Core1)?;
@@ -385,7 +361,6 @@ impl<'d> Camera<'d> {
             return;
         };
         control.stop();
-        self.core1.note_stop();
         let req = self.core1.abort_stream();
         let end = Instant::now() + CORE1_ABORT;
         while !self.core1.stream_idle(req) && Instant::now() < end {

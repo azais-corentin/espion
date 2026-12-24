@@ -1,5 +1,5 @@
 //! The boost converter (U10 TPS61170), which feeds the LEDs: its enable and set point on `BST_EN`.
-//! [`crate::leds`] runs it; in the `boost-test` build the host does ([`test`]).
+//! [`crate::leds`] runs it; in the `boost-test` image the host does ([`test`]).
 //!
 //! `BST_EN` (GPIO53, CTRL) carries a 50 kHz PWM from RMT channel 2 in loop mode: one pulse
 //! code of [`PERIOD`] ticks at 40 MHz, low first. V_FB = duty × 1.229 V (TI SLVS789D §8.4.2
@@ -18,7 +18,6 @@
 //! GPIO, driven high; below 1 it goes back to the RMT. Both moves are one write of the pad's
 //! GPIO-matrix routing, in a critical section with the `PWR_SRC` interrupt's power-down.
 //!
-#[cfg(feature = "boost-test")]
 use core::fmt;
 use core::ptr;
 use core::sync::atomic::{AtomicU16, AtomicU32, Ordering};
@@ -33,12 +32,9 @@ use esp_hal::rmt::{
 };
 
 use crate::power;
-use crate::power::{BST_EN_GPIO, SIGNAL_GPIO};
+use crate::power::{BST_EN_GPIO, LED_EN_GPIO, SIGNAL_GPIO};
 
-#[cfg(feature = "boost-test")]
-mod test;
-#[cfg(feature = "boost-test")]
-pub use test::start;
+pub mod test;
 
 /// RMT ticks per PWM period: 40 MHz / 50 kHz (FW-8).
 pub const PERIOD: u16 = 800;
@@ -48,7 +44,6 @@ const LOW_MIN: u16 = 2;
 /// level, so the bank does not charge at the current limit.
 pub const START_TICKS: u16 = 120;
 /// Time per duty tick while ramping up.
-#[cfg(feature = "boost-test")]
 pub const RAMP_STEP: embassy_time::Duration =
     embassy_time::Duration::from_micros(cam_logic::lamp::RAMP_STEP_US);
 
@@ -105,22 +100,25 @@ fn route(pad: Pad) -> bool {
 /// The duty the status line shows (0 = off).
 static DUTY: AtomicU16 = AtomicU16::new(0);
 
-/// Whether the boost is off, its RMT channel stopped. Changes only within one poll of the service.
-pub fn is_off() -> bool {
-    DUTY.load(Ordering::Relaxed) == 0
+/// Whether `LED_EN` and `BST_EN` are both off: a flash write then needs no [`power::force_off`]. A
+/// stopped boost leaves `BST_EN` routed to its RMT channel, which idles low.
+pub fn all_off() -> bool {
+    // SAFETY: reads only.
+    let gpio = unsafe { esp32p4::GPIO::steal() };
+    let routed = gpio.func_out_sel_cfg(BST_EN_GPIO).read().out_sel().bits() != SIGNAL_GPIO;
+    (!routed || DUTY.load(Ordering::Relaxed) == 0)
+        && gpio.out().read().bits() & (1 << LED_EN_GPIO) == 0
+        && gpio.out1().read().bits() & (1 << (BST_EN_GPIO - 32)) == 0
 }
 
 /// The boost's state for the status line.
-#[cfg(feature = "boost-test")]
 pub fn status() -> Status {
     Status(DUTY.load(Ordering::Relaxed))
 }
 
 /// `boost=off` or `boost=<ticks>/800`.
-#[cfg(feature = "boost-test")]
 pub struct Status(u16);
 
-#[cfg(feature = "boost-test")]
 impl fmt::Display for Status {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.0 {
@@ -144,7 +142,6 @@ enum Out {
     },
     On {
         tx: ContinuousTxTransaction<'static>,
-        #[cfg_attr(not(feature = "boost-test"), allow(dead_code))]
         since: Instant,
     },
 }
@@ -251,13 +248,11 @@ impl Boost {
         DUTY.store(0, Ordering::Relaxed);
     }
 
-    #[cfg(any(feature = "led-test", not(feature = "boost-test")))]
     pub fn duty(&self) -> u16 {
         self.duty
     }
 
     /// Moves a running boost to `ticks` at once, for the headroom loop's small steps.
-    #[cfg(any(feature = "led-test", not(feature = "boost-test")))]
     pub fn hold(&mut self, ticks: u16) {
         if self.is_on() {
             self.target = ticks;

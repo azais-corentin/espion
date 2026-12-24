@@ -210,7 +210,7 @@ pub struct Status<'a> {
     pub other: OtherSlot,
     /// Crash restarts in a row, each soon after its boot.
     pub crashes: u8,
-    /// The build compiled in the LED or boost test.
+    /// The image is `boost-test`, not the product.
     pub test_build: bool,
 }
 

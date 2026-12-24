@@ -10,9 +10,8 @@ Without a host the LEDs and the boost stay off. The self-test lets go of
 `BST_EN` once, for about 4 ms, to check that nothing else raises it (`led.bst_en_float`). There is no
 console input: the sequence runs on its own, and the checks that need a person (D1's colours,
 the gravity axes, a tap, BOOT held, RESET, a power cycle) are confirmed by watching the board
-and the log. The exceptions are two test builds, never product builds: `boost-test`
-([Boost test](#boost-test)) puts `BST_EN` under host control with `LED_EN` low, and `led-test`
-([LED test](#led-test)) adds counted LED pulses.
+and the log. The exception is a second image, never one for the field: `boost-test`
+([Boost test](#boost-test)) puts `BST_EN` under host control with `LED_EN` low.
 
 ## Developing over Ethernet
 
@@ -25,7 +24,7 @@ cargo run --release -- --board all       # the same on every board at once
 
 78:74 is the end of a board's MAC. Without `--board`, `ESPION_BOARDS` decides (set it in the
 untracked `.envrc.local`: `all`, or MAC endings), else the only board found. An update takes about
-7 s. Test builds go the same way: `cargo run --release --features boost-test -- --board 78:74`.
+7 s. The boost test's image goes the same way: `cargo run --release --bin boost-test -- --board 78:74`.
 
 The other commands (`logs`, `status`, `reboot`, `level`, `crash` …) are
 [espion-bringup](../../host/espion-bringup/README.md#boards-over-ethernet)'s.
@@ -110,12 +109,12 @@ cargo run -p espion-viewer --release      # from the repository root: every boar
   turned off and on (FW-20).
 - The host turns the [IR LEDs](#ir-leds) on and off; they are off at the start.
 - Not there yet: gravity (`State::imu`).
-- Not in the `boost-test` and `led-test` builds, where the LED test owns the camera.
+- Not in the `boost-test` image.
 
 ## Synchronisation
 
-How it works and what it reaches: [docs/timing.md](../../docs/timing.md). Not in the `boost-test` and
-`led-test` builds.
+How it works and what it reaches: [docs/timing.md](../../docs/timing.md). Not in the
+`boost-test` image.
 
 - `src/sync/port.rs`: PTP between the boards. They elect the one with the lowest MAC; a board that
   starts takes the others' time before it may be elected. No host is needed.
@@ -134,7 +133,7 @@ the common time), `gm=` (the leading board), `offset=` and `delay=` to it, `freq
 
 ## IR LEDs
 
-`src/leds.rs`, not in the `boost-test` and `led-test` builds. `espion-server` and `espion-viewer` turn them
+`src/leds.rs`, not in the `boost-test` image. `espion-server` and `espion-viewer` turn them
 on; they are infrared, so nothing is seen with the naked eye. Don't look into the ring from close by.
 
 - **With the frames:** each pulse starts with the exposure and ends 4 lines before it, 0.5 ms at most. The
@@ -174,8 +173,7 @@ The board's link-local address comes from its MAC (`chip.mac` in the log).
   `chip.crash` (the previous run ended in a crash).
 - `SUMMARY`: every check's verdict and the totals, `BOARD OK` or `BOARD FAILED`.
 - `STATUS t=… pwr=USB|PoE chip=…C ledk=…mV g=(x,y,z)mg leds=… link=… mdix=… pol=… rx= tx= err= echo= drop=
-  rate= ptp=… servo=… failed=…`: every 5 s ([Synchronisation](#synchronisation) has the fields from `ptp=` on;
-  the `boost-test` build has `pps= last=…ppb` there).
+  rate= ptp=… servo=… failed=…`: every 5 s ([Synchronisation](#synchronisation) has the fields from `ptp=` on).
 
 `covers` names the first-board checks of `docs/hardware/` the check answers, in whole or in
 part: `board N` is the list in `docs/hardware/README.md`; `MCU`, `eth`, `IMU`, `camera`, `LED`
@@ -241,9 +239,9 @@ cut) fails it and links later. The next restart clears it.
 
 ## Boost test
 
-`cargo build --release --features boost-test` adds a command service on UDP 5010
-(`src/boost/test.rs`) that drives `BST_EN` for the boost's first-board checks with the LEDs off. It
-suspends FW-6 on USB power alone, so it is never a product build. The boost stays off until a
+`cargo build --release --bin boost-test` builds an image whose command service on UDP 5010
+(`src/boost/test.rs`) drives `BST_EN` for the boost's first-board checks with the LEDs off. It
+suspends FW-6 on USB power alone, so it is never an image for the field; it has no camera stream and no LEDs. The boost stays off until a
 command arrives, and goes off after 3 s without one, on `off`, and for good after a `PWR_SRC`
 falling edge (the power-down routes the pad back to the GPIO, low, even while the RMT drives it).
 
@@ -265,51 +263,6 @@ echo "duty 0.25" >> /tmp/boost.cmd   # then duty 0.5 … 1.0, start, off, quit
 
 The output bank holds 0.35 J at 32 V and bleeds through R65 + R66 alone (τ ≈ 350 s): it stays
 charged for minutes after `off`.
-
-## LED test
-
-`cargo build --release --features led-test` adds LED pulses to the boost test's service
-(`src/led.rs`). Nothing lights until a
-`flash` or `loop` command, on PoE only, with the boost holding a duty.
-
-`flash <us> <count> <fps>` runs the camera at 1280×800, checks STROBE's width on six dark frames,
-lets two more pulses pass dark, then lights exactly `count` exposures: the STROBE interrupt raises
-and drops `LED_EN` between pulses. Limits in the firmware: one sensor line (9.1 µs) to 500 µs per
-pulse (FW-9), rounded down to whole lines, 10–120 fps, one second of pulses. The camera exposes 4
-lines longer than the pulse. TG1 timer 1 times each
-pulse through ETM (FW-16). Under 100 µs `LED_K` isn't judged in the pulse, only between pulses.
-A burst ends early when a pulse is more than 50 µs longer than asked, when `LED_K` doesn't fall
-by 1.5 V in the pulse (the sink isn't conducting), or from the eighth pulse on when Q1's power
-passes FW-22's 0.40 W, or when `LED_K` was read too late twelve pulses in a row; TIMG0's watchdog
-resets the chip if a burst hangs. The duty is the host's
-choice, and stays fixed.
-
-`loop <us> <count> <fps>` is the same burst with the headroom loop (FW-22, `cam_logic::headroom`): after
-each pulse it moves the duty to keep `LED_K` at 0.6–0.9 V, and the 0.40 W limit applies from the first
-pulse. `up` starts the boost low for it (FW-7). The duty stays for the next `loop`, so single
-pulses settle it too. Pulses under 100 µs keep the duty it last settled at, and are refused before it
-has settled once. A `loop` or a `dark` can last 10 minutes, for led.md's
-thermal test: the board answers any datagram with its progress, `off` stops it at once, and so do 3 s
-of silence from the host. The loop's logic has host tests with a model of the boost, the bank and the
-string ([firmware/cam-logic](../cam-logic/README.md)).
-
-`dark <us> <count> <fps>` is the same burst with `LED_EN` kept low, on any supply and with the
-boost on or off.
-
-The reply and `EVENT led` give the pulse set (`set`), the exposure around it (`exp`), the pulses
-lit, their width, `LED_K` at
-the first and last pulse's end (`in`) and between pulses (`between`), the duty the loop moved
-from and to (`loop`), Q1's
-power bound, and the mean pixel of the last dark
-frame and of a lit one. `tools/led_test.py` runs steps and turns the boost off at the end:
-
-```sh
-tools/led_test.py fe80::…%IF "duty 0.85" "flash 100 1 30" "save /tmp/first"
-tools/led_test.py fe80::…%IF "up" "single 500 30"   # the loop, one pulse at a time
-```
-
-The LEDs are infrared and look dark at full output: point the ring away from people and don't
-look into it from close by.
 
 ## Findings on the first board (2026-12-12)
 
@@ -537,7 +490,9 @@ pictures at 60 fps at most, 28 Mbit/s allowed each. Mbit/s received, headers inc
 - [firmware/cam-logic](../cam-logic/README.md): what the board decides, without the hardware and tested on the
   host: the frame's times and their relations (`budget`), the frame schedule on the PTP time (`servo`), the PTP
   clock's controller (`steering`), the headroom loop (`headroom`), the log's ring (`ring`).
-- `src/main.rs`: the sequence, the summary and the status line.
+- `src/lib.rs`: the start and the self-test, then the services of each image: `src/bin/cam-p4.rs`, the product,
+  and `src/bin/boost-test.rs`.
+- `src/quiet.rs`: the permit to write the flash: LEDs, boost, camera and core 1 off.
 - `src/update.rs`: the slot that runs, the trial, writing the other slot; `src/watchdog.rs`: the RTC
   watchdog and the trial's end; `src/net/mgmt.rs`: the management service; `src/peek.rs`: what it may
   read.
@@ -554,7 +509,6 @@ pictures at 60 fps at most, 28 Mbit/s allowed each. Mbit/s received, headers inc
   chunks straight into the EMAC's descriptors; `src/prefetch.rs`, `src/stack.rs`: the cache prefetch
   and how much of the stacks was ever used.
 - `src/leds.rs`: the IR LEDs with the frames; `src/boost.rs`: the PWM on `BST_EN`; `src/boost/test.rs`: the
-  `boost-test` build's command service on it.
-- `src/led.rs`: the `led-test` build's LED pulses; `tools/led_test.py`: their host side.
+  `boost-test` image's command service on it.
 - `dram_dma.x`: the internal-RAM range esp-hal's DMA buffer check accepts with the 128 KiB L2
   cache the bootloader sets; the Ethernet DMA rings live there.

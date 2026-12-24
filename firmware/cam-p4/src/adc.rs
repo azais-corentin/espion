@@ -132,13 +132,11 @@ impl LedKSense {
 
     /// One conversion, no rest before it: for a capture every few ms, where C48 has settled
     /// between conversions anyway.
-    #[cfg(feature = "boost-test")]
     pub fn read_one(&mut self) -> Reading {
         Reading::at_pin(u32::from(self.adc.read_blocking(&mut self.pin)))
     }
 
     /// Starts one conversion, for [`Self::end`]. A result nobody took is dropped.
-    #[cfg(not(feature = "boost-test"))]
     #[esp_hal::ram]
     pub fn begin(&mut self) {
         if self.adc.read_oneshot(&mut self.pin).is_ok() {
@@ -147,7 +145,6 @@ impl LedKSense {
     }
 
     /// The conversion [`Self::begin`] started, once it is over.
-    #[cfg(not(feature = "boost-test"))]
     pub fn end(&mut self) -> Option<Reading> {
         self.adc
             .read_oneshot(&mut self.pin)

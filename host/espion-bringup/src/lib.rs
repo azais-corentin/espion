@@ -16,7 +16,7 @@
 //!   ([`pattern`]), lost, corrupt, out-of-order and duplicate echoes counted, and the round-trip
 //!   times; PASS is 0 corrupt and 0 lost;
 //! - [`ramp`]: short soaks at rising rates up to the first loss;
-//! - [`boost`]: the LED boost of a `boost-test` build, driven over UDP while a [`meter`] on the
+//! - [`boost`]: the LED boost of a `boost-test` image, driven over UDP while a [`meter`] on the
 //!   board's USB input guards its current, with a live [`plot`] in a browser.
 //!
 //! [`responder`] is a local echo service with injectable faults, for the tests.

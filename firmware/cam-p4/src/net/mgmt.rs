@@ -23,7 +23,9 @@ use espion_proto::mgmt::{
 };
 use static_cell::ConstStaticCell;
 
-use crate::update::Updater;
+use crate::Image;
+use crate::quiet::quiet;
+use crate::update::{Begin, Updater};
 use crate::{chip, keep, logs, peek, power, report, status_led, update, watchdog};
 
 /// Datagrams buffered each way: a flash sector's chunks, and some.
@@ -74,6 +76,7 @@ struct Service {
     updater: Updater,
     boot: u32,
     reset: &'static str,
+    image: Image,
     subscribers: [Option<Subscriber>; SUBSCRIBERS],
 }
 
@@ -89,11 +92,18 @@ enum After {
     clippy::large_stack_frames,
     reason = "once at boot, on the main task; the lint adds up locals that are never live together"
 )]
-pub fn start(spawner: Spawner, stack: Stack<'static>, updater: Updater, reset: &'static str) {
+pub fn start(
+    spawner: Spawner,
+    stack: Stack<'static>,
+    updater: Updater,
+    reset: &'static str,
+    image: Image,
+) {
     let service = Service {
         updater,
         boot: esp_hal::rng::Rng::new().random(),
         reset,
+        image,
         subscribers: [None; SUBSCRIBERS],
     };
     spawner.spawn(task(stack, service).unwrap());
@@ -147,23 +157,6 @@ fn booted() -> bool {
 }
 
 impl Service {
-    /// Whether the request leads to flash writes, and is not refused before them: the camera
-    /// stream then stops until the restart, and core 1 with it. (An image on trial, which
-    /// `Confirm` and `Reject` write for, has no stream yet.)
-    #[cfg(not(feature = "boost-test"))]
-    fn writes_flash(&self, datagram: &[u8], from: IpEndpoint) -> bool {
-        match Request::decode(datagram).map(|r| r.op) {
-            Ok(Op::Begin { size, sha256 }) => {
-                booted() && self.updater.may_begin(from, size, &sha256).is_ok()
-            }
-            Ok(Op::Reboot {
-                boot,
-                previous: true,
-            }) => self.same_boot(boot).is_ok() && self.updater.may_go_back().is_ok(),
-            _ => false,
-        }
-    }
-
     /// Answers requests and sends the log, until a datagram is stuck in the socket: a host that
     /// does not answer neighbour solicitations (gone, or asleep on Wi-Fi) keeps back all behind
     /// it. What is dropped with the socket the hosts ask for again.
@@ -195,11 +188,7 @@ impl Service {
             else {
                 continue;
             };
-            #[cfg(not(feature = "boost-test"))]
-            if self.writes_flash(&b.request[..len], from.endpoint) {
-                crate::stream::stop().await;
-            }
-            let (reply, after) = self.answer(len, &from, b);
+            let (reply, after) = self.answer(len, &from, b).await;
             if let Some(len) = reply {
                 send(socket, &b.datagram[..len], from.endpoint);
             }
@@ -219,7 +208,7 @@ impl Service {
         clippy::large_stack_frames,
         reason = "on the main stack; the lint adds up locals that are never live together"
     )]
-    fn answer(
+    async fn answer(
         &mut self,
         len: usize,
         from: &UdpMetadata,
@@ -227,7 +216,7 @@ impl Service {
     ) -> (Option<usize>, After) {
         let datagram = &b.request[..len];
         let (seq, result) = match Request::decode(datagram) {
-            Ok(r) => (r.seq, self.run(r.op, from.endpoint, &mut b.body)),
+            Ok(r) => (r.seq, self.run(r.op, from.endpoint, &mut b.body).await),
             // An operation of a newer host; anything else is not for this service.
             Err(_) => match mgmt::sequence(datagram) {
                 Some(seq) => (seq, Err(Refusal::Unsupported)),
@@ -250,7 +239,7 @@ impl Service {
         clippy::large_stack_frames,
         reason = "on the main stack; the lint adds up locals that are never live together"
     )]
-    fn run<'b>(
+    async fn run<'b>(
         &mut self,
         op: Op<'_>,
         from: IpEndpoint,
@@ -263,9 +252,14 @@ impl Service {
                 if !booted() {
                     return Err(Refusal::NotReady);
                 }
-                Reply::Progress {
-                    next: self.updater.begin(from, size, &sha256)?,
-                }
+                let next = match self.updater.begin(from, size, &sha256)? {
+                    Begin::Resume(next) => next,
+                    Begin::Start(transfer) => {
+                        self.updater.start(from, transfer, quiet().await)?;
+                        0
+                    }
+                };
+                Reply::Progress { next }
             }
             Op::Data { offset, bytes } => match self.updater.data(from, offset, bytes)? {
                 Some(next) => Reply::Progress { next },
@@ -294,7 +288,8 @@ impl Service {
             Op::Reboot { boot, previous } => {
                 self.same_boot(boot)?;
                 if previous {
-                    self.updater.previous()?;
+                    self.updater.may_go_back()?;
+                    self.updater.previous(&quiet().await)?;
                 }
                 log::info!("mgmt: restart asked for by the host");
                 after = After::Restart;
@@ -306,7 +301,7 @@ impl Service {
                 done: report::sequence_done(),
                 other: self.updater.other(),
                 crashes: keep::crashes(),
-                test_build: cfg!(feature = "boost-test"),
+                test_build: self.image == Image::BoostTest,
             }),
             Op::Checks { first } => {
                 let (total, len) = checks(first, body);

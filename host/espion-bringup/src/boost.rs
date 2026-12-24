@@ -1,4 +1,4 @@
-//! The board's boost test (`cam-p4` built with `boost-test`): its command port, its replies, and
+//! The board's boost test (`cam-p4`'s `boost-test` image): its command port, its replies, and
 //! the guard that watches the board's input current while the boost runs.
 //!
 //! Commands, one ASCII datagram each to UDP [`PORT`]: `duty <ticks>` (1..=[`PERIOD`]),

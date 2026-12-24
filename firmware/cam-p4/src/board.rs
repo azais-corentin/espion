@@ -11,7 +11,7 @@
 //! | 7 | `XVS` | low until the camera answers on SCCB (FW-15) |
 //! | 8, 9 | `SCCB_SDA`, `SCCB_SCL` | held low while the camera is off (FW-17) |
 //! | 10 | `CAM_EN` | high, the module off, except while the camera test runs (FW-17) |
-//! | 11 | `LED_EN` | low ([`crate::power::LedPower`], FW-6, FW-7) except in a pulse of the LEDs (`crate::leds`, or a `led-test` burst) |
+//! | 11 | `LED_EN` | low ([`crate::power::LedPower`], FW-6, FW-7) except in a pulse of the LEDs (`crate::leds`) |
 //! | 12 | `STROBE` | input only, never an output (FW-16) |
 //! | 13 | `STATUS_LED` | RMT, D1 ([`crate::status_led`], FW-21) |
 //! | 22 | `PHY_RST_N` | push-pull, low from boot: the start of FW-11's pulse ([`crate::phy`]) |
@@ -23,11 +23,74 @@
 //! | 33 | `PPS_IN` | input only, ETM capture (FW-14) |
 //! | 51 | `IMU_INT1` | input, pull off (FW-19) |
 //! | 53 | `BST_EN` | low ([`crate::power::LedPower`], FW-8), the boost's PWM while the LEDs run ([`crate::boost`]) |
+//!
+//! The blocks with several channels, and who has each ([`etm`] has the Event Task Matrix's):
+//!
+//! | Block | Channel | Here |
+//! |---|---|---|
+//! | TIMG0 | timer 0 | `esp-rtos` |
+//! | TIMG1 | timer 0 | the PPS capture and `XVS`'s alarm ([`crate::pps`], `crate::sync`) |
+//! | TIMG1 | timer 1 | STROBE's width at boot ([`crate::camera`]), then `XVS` to STROBE (`crate::sync`) |
+//! | SYSTIMER | comparator 2 | when `LED_K` is read ([`crate::leds`]) |
+//! | RMT | 0, 1, 2 | D1, the boot check's `XVS`, `BST_EN` |
+//! | DW-GDMA | 0 | the camera's strips: the boot check's, then the stream's |
+//! | DW-GDMA | 1 | core 1's copies to PSRAM |
 
 use esp_hal::gpio::{DriveMode, Flex, Level, Output, OutputConfig, Pin, Pull};
 use esp_hal::peripherals::{GPIO7, GPIO8, GPIO9, GPIO10, GPIO11, GPIO22, GPIO53};
 
 use crate::power::LedPower;
+
+/// The Event Task Matrix: who has which channel. Two of the same do not compile.
+pub mod etm {
+    /// The PPS edge captures ([`crate::pps`]).
+    pub const PPS: u8 = 0;
+    /// STROBE's edges ([`crate::camera`] at boot, then `crate::sync`).
+    pub const STROBE_RISE: u8 = 1;
+    pub const STROBE_FALL: u8 = 2;
+    /// The alarm raises `XVS`, and restarts the timer of its latency (`crate::sync`).
+    pub const XVS: u8 = 3;
+    pub const LATENCY: u8 = 4;
+    /// The alarm raises `LED_EN` ([`crate::power::gate`]), STROBE's end drops it ([`crate::leds`]).
+    pub const LED_ON: u8 = 5;
+    pub const LED_OFF: u8 = 6;
+
+    /// GPIO event channels.
+    pub const EVENT_PPS: u8 = 0;
+    pub const EVENT_STROBE_RISE: u8 = 1;
+    pub const EVENT_STROBE_FALL: u8 = 2;
+
+    /// GPIO task channels.
+    pub const TASK_XVS: u8 = 0;
+    pub const TASK_LED: u8 = 1;
+
+    const fn distinct(channels: &[u8]) -> bool {
+        let mut taken = 0u64;
+        let mut i = 0;
+        while i < channels.len() {
+            let bit = 1 << channels[i];
+            if taken & bit != 0 {
+                return false;
+            }
+            taken |= bit;
+            i += 1;
+        }
+        true
+    }
+    const _: () = {
+        assert!(distinct(&[
+            PPS,
+            STROBE_RISE,
+            STROBE_FALL,
+            XVS,
+            LATENCY,
+            LED_ON,
+            LED_OFF
+        ]));
+        assert!(distinct(&[EVENT_PPS, EVENT_STROBE_RISE, EVENT_STROBE_FALL]));
+        assert!(distinct(&[TASK_XVS, TASK_LED]));
+    };
+}
 
 /// The pins whose state matters before anything else runs.
 pub struct SafePins {

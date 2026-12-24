@@ -44,8 +44,8 @@ use espion_vision::{
 use log::{debug, error, info};
 use static_cell::ConstStaticCell;
 
-use super::camera::StripPlan;
 use super::shared;
+use cam_logic::camera::StripPlan;
 
 /// `FrameBlobs` datagrams waiting for the send task.
 const BLOBS_QUEUE: usize = 4;

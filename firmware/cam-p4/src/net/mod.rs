@@ -17,13 +17,11 @@
 //! link comes up and at the end of each burst of echo traffic); `EVENT eth.link` on each link
 //! change; the status line's fields ([`status`]).
 
-#[cfg(not(feature = "boost-test"))]
 pub mod chunk;
 mod echo;
 mod eth;
 mod ip101;
 pub mod mgmt;
-#[cfg(not(feature = "boost-test"))]
 pub mod stamp;
 
 use core::fmt;
@@ -226,7 +224,6 @@ fn bring_up(p: Pins, ref_clk_high: u32) -> Option<(Stack<'static>, Runner<'stati
         opmode.before,
         opmode.after,
     );
-    #[cfg(not(feature = "boost-test"))]
     chunk::set_source(mac, address);
     let config = Config::ipv6_static(StaticConfigV6 {
         address: Ipv6Cidr::new(address, PREFIX_LEN),

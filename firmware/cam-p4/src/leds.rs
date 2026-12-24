@@ -1,6 +1,6 @@
 //! The IR LEDs in normal operation: lit with the triggered frames of the camera stream, while a
-//! host asks for it (`espion_proto::cam::LedSettings`). Not in the `boost-test` and `led-test`
-//! builds, where the host drives them. When they may light, how their supply is set and what stops
+//! host asks for it (`espion_proto::cam::LedSettings`). Not in the `boost-test`
+//! image. When they may light, how their supply is set and what stops
 //! them, [`cam_logic::lamp`] decides; this is their hardware.
 //!
 //! **Each pulse is made by hardware.** The sensor's STROBE times it: from the start of the exposure
@@ -35,15 +35,11 @@ use esp32p4_etm::{Comparator, Etm, GpioAction, GpioTask, SystimerCompare};
 use espion_proto::cam::LedStatus;
 
 use crate::adc::{self, LedKSense};
+use crate::board::etm as channels;
 use crate::boost::{self, Boost};
 use crate::{event, power, temp};
 
 const _: () = assert!(headroom::DUTY_MAX == boost::PERIOD);
-
-/// ETM channels: `XVS`'s alarm to `LED_EN` high ([`power::gate`] turns it on and off), STROBE's
-/// falling edge to `LED_EN` low; and the GPIO ETM task channel of `LED_EN`.
-const ETM_LED_OFF: u8 = 6;
-const LED_TASK: u8 = 1;
 
 /// The ADC while the LEDs run (the status line has it otherwise), and the timer that starts it.
 struct Sampler {
@@ -208,14 +204,14 @@ impl Leds {
     ///
     /// # Safety
     ///
-    /// Once, after the boot checks: ETM channels 5 and 6, GPIO ETM task channel 1 and SYSTIMER
+    /// Once, after the boot checks: the LEDs' channels ([`channels`]) and SYSTIMER
     /// comparator 2 are this module's.
     pub unsafe fn new(boost: Boost, etm: Etm, alarm: EventId, strobe_end: EventId) -> Self {
         // SAFETY: `LED_EN` is an output, low (`power::LedPower`), and this binds it only once.
-        let on = unsafe { GpioTask::new(LED_TASK, power::LED_EN_GPIO, GpioAction::Set) };
-        etm.channel(power::ETM_LED_ON).connect(alarm, on.task());
-        let off = etm.channel(ETM_LED_OFF);
-        off.connect(strobe_end, gpio_task(LED_TASK, GpioAction::Clear));
+        let on = unsafe { GpioTask::new(channels::TASK_LED, power::LED_EN_GPIO, GpioAction::Set) };
+        etm.channel(channels::LED_ON).connect(alarm, on.task());
+        let off = etm.channel(channels::LED_OFF);
+        off.connect(strobe_end, gpio_task(channels::TASK_LED, GpioAction::Clear));
         off.enable();
         power::gate_ready();
         // SAFETY: the comparator is this module's; esp-hal's SYSTIMER driver is not used.

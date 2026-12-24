@@ -16,8 +16,7 @@
 //!
 //! `pps.capture` runs at [`CHECK_HZ`], to be quick: PASS with [`CHECK_CAPTURES`] captures, each
 //! one period ± [`TOLERANCE_PPM`] after the one before. Then the clock and the capture go to
-//! `sync`, which has PPS0 fall on every 1/16 s of the PTP time ([`Pps::follow_boundaries`]). In the
-//! `boost-test` build PPS0 goes to its one pulse a second, counted for the status line.
+//! `sync`, which has PPS0 fall on every 1/16 s of the PTP time ([`Pps::follow_boundaries`]).
 
 use cam_logic::servo::TICKS_PER_SEC;
 use embassy_time::{Duration, Timer, with_timeout};
@@ -26,6 +25,7 @@ use esp_hal::peripherals::{GPIO32, GPIO33};
 use esp32p4_emac_ptp::{Clock, Config, Rollover, Snapshot, Source, Timestamp};
 use esp32p4_etm::{CaptureTimer, Divider, Edge, Etm, GpioEvent, TimerClock, TimerIndex, pad_input};
 
+use crate::board::etm as channels;
 use crate::check;
 use crate::net::EmacUp;
 use crate::report::Verdict;
@@ -39,11 +39,7 @@ pub const CONFIG: Config =
         events_only: false,
         master: false,
     });
-/// `PPSCTRL0`: one pulse a second.
-#[cfg(feature = "boost-test")]
-const CTRL: u8 = 0;
 /// `PPSCTRL0` for `sync`: 16 Hz.
-#[cfg(not(feature = "boost-test"))]
 pub const EDGE_CTRL: u8 = 4;
 /// `PPSCTRL0` during the check: n gives a square wave of 2ⁿ Hz in binary rollover.
 const CHECK_CTRL: u8 = 6;
@@ -55,9 +51,6 @@ const GPIO_IN: u8 = 33;
 /// The capture timer's clock: PLL_F80M / 2, 25 ns.
 const CLOCK: TimerClock = TimerClock::PllF80m;
 const DIVIDER: u32 = 2;
-/// ETM channel and GPIO ETM event channel of the capture.
-const ETM_CHANNEL: u8 = 0;
-const EVENT_CHANNEL: u8 = 0;
 /// Accepted spacing error.
 const TOLERANCE_PPM: u64 = 10;
 /// Captures the check waits for (so `CHECK_CAPTURES - 1` spacings).
@@ -66,8 +59,6 @@ const CHECK_CAPTURES: u32 = 6;
 const CHECK_TIMEOUT: Duration = Duration::from_millis(300);
 /// How often the latch is looked at, during the check and after.
 const CHECK_POLL: Duration = Duration::from_millis(2);
-#[cfg(feature = "boost-test")]
-const POLL: Duration = Duration::from_millis(50);
 
 /// The error of a spacing of `ticks` against a period of `period` ticks, in ppb.
 fn error_ppb(ticks: u64, period: u64) -> i64 {
@@ -135,17 +126,20 @@ pub async fn start(
     pad.set_output_enable(true);
     OutputSignal::EMAC_PTP_PPS.connect_to(&pad);
     let pps_in = Input::new(inp, InputConfig::default().with_pull(Pull::None));
-    // SAFETY: TG1 timer 0, ETM channel 0 and GPIO ETM event channel 0 belong to this module from
-    // here on (`camera::time_strobe` has timer 1 and channels 1 and 2), at boot as
+    // SAFETY: TG1 timer 0, the PPS's channels ([`channels`]) belong to this module from
+    // here on, at boot as
     // `CaptureTimer::new` requires. GPIO33's input is already on (`Input`); `pad_input` only
     // makes sure.
     let (timer, event) = unsafe {
         // `DIVIDER` is in 2..=65536.
         let timer = CaptureTimer::new(TimerIndex::T0, CLOCK, Divider::new(DIVIDER).unwrap());
         pad_input(GPIO_IN);
-        (timer, GpioEvent::new(EVENT_CHANNEL, GPIO_IN, Edge::Rising))
+        (
+            timer,
+            GpioEvent::new(channels::EVENT_PPS, GPIO_IN, Edge::Rising),
+        )
     };
-    let ch = etm.channel(ETM_CHANNEL);
+    let ch = etm.channel(channels::PPS);
     ch.connect(event.event(), timer.capture_task());
     ch.enable();
     log::info!(
@@ -234,7 +228,6 @@ impl Edges {
     }
 }
 
-#[cfg(not(feature = "boost-test"))]
 impl Pps {
     /// Has PPS0 fall on every 1/16 s of the PTP time and captures those falls; gives the clock
     /// out, once.
@@ -242,96 +235,13 @@ impl Pps {
         let mut clock = self.clock.take()?;
         // `EDGE_CTRL` is in range.
         let _ = clock.pps_fixed(EDGE_CTRL);
-        let ch = etm.channel(ETM_CHANNEL);
+        let ch = etm.channel(channels::PPS);
         ch.disable();
         // SAFETY: the event channel is this module's (`start`).
-        let event = unsafe { GpioEvent::new(EVENT_CHANNEL, GPIO_IN, Edge::Falling) };
+        let event = unsafe { GpioEvent::new(channels::EVENT_PPS, GPIO_IN, Edge::Falling) };
         ch.connect(event.event(), self.timer.capture_task());
         self._event = event;
         ch.enable();
         Some(clock)
-    }
-}
-
-#[cfg(feature = "boost-test")]
-pub use seconds::{count, status};
-
-/// One pulse a second, counted for the status line.
-#[cfg(feature = "boost-test")]
-mod seconds {
-    use core::cell::Cell;
-    use core::fmt;
-
-    use critical_section::Mutex;
-    use embassy_executor::Spawner;
-
-    use super::{CTRL, Edges, POLL, Pps, TICKS_PER_SEC, TOLERANCE_PPM, error_ppb};
-
-    #[derive(Clone, Copy)]
-    struct Stats {
-        captures: u32,
-        /// The last spacing's error against 1 s of TG1, in ppb.
-        last_ppb: i64,
-        /// Spacings outside the tolerance since boot.
-        off: u32,
-    }
-
-    static STATS: Mutex<Cell<Stats>> = Mutex::new(Cell::new(Stats {
-        captures: 0,
-        last_ppb: 0,
-        off: 0,
-    }));
-
-    /// Follows the seconds from here on.
-    pub fn count(spawner: Spawner, pps: Pps) {
-        spawner.spawn(task(pps).unwrap());
-    }
-
-    /// Holds the clock, the pads and the event so they stay set up.
-    #[embassy_executor::task]
-    async fn task(mut pps: Pps) -> ! {
-        if let Some(clock) = pps.clock.as_mut() {
-            // CTRL is in range.
-            let _ = clock.pps_fixed(CTRL);
-        }
-        let mut edges = Edges::new(&pps.timer);
-        // The first captures after the change end no whole second.
-        edges.next(&pps.timer, POLL).await;
-        edges.next(&pps.timer, POLL).await;
-        loop {
-            if let Some(ticks) = edges.next(&pps.timer, POLL).await {
-                add(error_ppb(ticks, TICKS_PER_SEC));
-            }
-        }
-    }
-
-    /// Counts a capture and its spacing's error.
-    fn add(ppb: i64) {
-        critical_section::with(|cs| {
-            let cell = STATS.borrow(cs);
-            let mut s = cell.get();
-            s.captures = s.captures.wrapping_add(1);
-            s.last_ppb = ppb;
-            if ppb.unsigned_abs() > TOLERANCE_PPM * 1000 {
-                s.off = s.off.wrapping_add(1);
-            }
-            cell.set(s);
-        });
-    }
-
-    /// The status line's PPS field: captures since boot, the last spacing's error and the
-    /// spacings out of tolerance.
-    pub fn status() -> Status {
-        Status(critical_section::with(|cs| STATS.borrow(cs).get()))
-    }
-
-    /// See [`status`].
-    pub struct Status(Stats);
-
-    impl fmt::Display for Status {
-        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            let s = &self.0;
-            write!(f, "pps={} last={}ppb off={}", s.captures, s.last_ppb, s.off)
-        }
     }
 }

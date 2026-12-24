@@ -6,6 +6,8 @@ edition      = "2024"
 rust-version = "1.99"
 license      = "MIT OR Apache-2.0"
 publish      = false
+# The product. `boost-test` (src/bin/boost-test.rs) is for the boost's first-board checks.
+default-run  = "cam-p4"
 
 [dependencies]
 # The decisions, without the hardware: the frame's times, the PPS servo, the PTP clock's steering,
@@ -73,14 +75,6 @@ static_cell      = "2.1.1"
 
 [build-dependencies]
 sha2 = { version = "0.11", default-features = false }
-
-[features]
-# The boost converter under host control over UDP (src/boost.rs), for its first-board checks
-# with the LEDs off. Suspends FW-6 for BST_EN on USB power alone: never in a product build.
-boost-test = []
-# Counted LED pulses over the same service (src/led.rs), on PoE only, for the LED driver's
-# first-board checks: never in a product build.
-led-test = ["boost-test"]
 
 [profile.dev]
 # The default debug profile is too slow and too big for the vision loop.

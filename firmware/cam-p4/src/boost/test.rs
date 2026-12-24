@@ -1,6 +1,6 @@
-//! The boost under host control, for its first-board checks with the LEDs off (feature
-//! `boost-test`): on USB power alone it suspends FW-6 for `BST_EN` (user decision 2026-12-12);
-//! `LED_EN` stays low, but in the `led-test` build's pulses.
+//! The boost under host control, for its first-board checks with the LEDs off (the `boost-test`
+//! image): on USB power alone it suspends FW-6 for `BST_EN` (user decision 2026-12-12); `LED_EN`
+//! stays low.
 //!
 //! Commands, one ASCII datagram each on UDP [`PORT`] (`host/espion-bringup boost`):
 //! - `duty <ticks>` (1..=800): from off, the PWM starts at [`START_TICKS`] (or the target if
@@ -18,28 +18,15 @@
 //!
 //! Every datagram is answered: `ok state=<off|ramp|on> duty=<ticks> target=<ticks>
 //! ledk=<mV> pin=<mV> ms=<ms in this state>`, or `err <reason>` and the same fields.
-//! Without a datagram for [`WATCHDOG`] the boost goes off, also in the middle of a long burst of
-//! the `led-test` build ([`attended`]). After a `PWR_SRC` falling edge
+//! Without a datagram for [`WATCHDOG`] the boost goes off. After a `PWR_SRC` falling edge
 //! (FW-6, FW-7) the interrupt handler has already forced `BST_EN` low; the boost then stays
 //! off until reset.
 
 use core::fmt::{self, Write as _};
-#[cfg(feature = "led-test")]
-use core::pin::pin;
-
-#[cfg(feature = "led-test")]
-use cam_logic::headroom;
 use embassy_executor::Spawner;
-#[cfg(feature = "led-test")]
-use embassy_futures::{
-    poll_once,
-    select::{Either, select},
-};
 use embassy_net::Stack;
 use embassy_net::udp::{PacketMetadata, UdpSocket};
 use embassy_time::{Duration, Instant, Timer, with_timeout};
-use esp_hal::Blocking;
-use esp_hal::rmt::ChannelCreator;
 use static_cell::ConstStaticCell;
 
 use super::{Boost, Out, PERIOD, RAMP_STEP, START_TICKS};
@@ -113,8 +100,8 @@ impl Boost {
     }
 }
 
-/// Room for a reply: the text, or a chunk of a frame in the `led-test` build.
-const REPLY_LEN: usize = if cfg!(feature = "led-test") { 968 } else { 192 };
+/// Room for a reply.
+const REPLY_LEN: usize = 192;
 
 /// A reply datagram.
 struct Reply {
@@ -139,15 +126,9 @@ impl fmt::Write for Reply {
     }
 }
 
-/// Spawns the command service on RMT channel 2.
-pub fn start(
-    spawner: Spawner,
-    stack: Stack<'static>,
-    creator: ChannelCreator<'static, Blocking, 2>,
-) {
-    if let Some(boost) = Boost::new(creator) {
-        spawner.spawn(service(stack, boost).unwrap());
-    }
+/// Spawns the command service.
+pub fn start(spawner: Spawner, stack: Stack<'static>, boost: Boost) {
+    spawner.spawn(service(stack, boost).unwrap());
 }
 
 static RX_META: ConstStaticCell<[PacketMetadata; 4]> =
@@ -175,12 +156,7 @@ async fn service(stack: Stack<'static>, mut boost: Boost) -> ! {
     }
     event!(
         "boost",
-        "boost-test build: BST_EN under host control on UDP {PORT} (FW-6 suspended on USB), LED_EN {}; watchdog {} s",
-        if cfg!(feature = "led-test") {
-            "high only in a `flash` (led-test)"
-        } else {
-            "low"
-        },
+        "boost-test image: BST_EN under host control on UDP {PORT} (FW-6 suspended on USB), LED_EN low; watchdog {} s",
         WATCHDOG.as_secs()
     );
     let mut last_cmd = Instant::now();
@@ -192,44 +168,26 @@ async fn service(stack: Stack<'static>, mut boost: Boost) -> ! {
             Duration::from_millis(100)
         };
         if let Ok(Ok((n, meta))) = with_timeout(wait, socket.recv_from(&mut datagram)).await {
-            last_cmd = Instant::now();
             let cmd = core::str::from_utf8(&datagram[..n]).unwrap_or("").trim();
             let mut reply = Reply::EMPTY;
-            #[cfg(feature = "led-test")]
-            let chunk = crate::led::frame_chunk(cmd, &mut reply.buf).await;
-            #[cfg(not(feature = "led-test"))]
-            let chunk = None;
-            if let Some(len) = chunk {
-                reply.len = len;
-            } else {
-                #[cfg(feature = "led-test")]
-                let (result, off) = attended(run(&mut boost, cmd), &socket).await;
-                #[cfg(not(feature = "led-test"))]
-                let (result, off) = (run(&mut boost, cmd).await, false);
-                if off && boost.is_on() {
-                    boost.off();
-                    event!("boost", "off (host)");
-                }
-                // A long command must not count as the host's silence.
-                last_cmd = Instant::now();
-                let reading = read_led_k().await;
-                let _ = match result {
-                    Ok(()) => reply.write_str("ok"),
-                    Err(why) => write!(reply, "err {why}"),
-                };
-                let _ = write!(
-                    reply,
-                    " state={} duty={} target={} ledk={} pin={} ms={}",
-                    boost.state(),
-                    boost.duty,
-                    boost.target,
-                    reading.led_k_mv,
-                    reading.pin_mv,
-                    boost.since().elapsed().as_millis()
-                );
-                #[cfg(feature = "led-test")]
-                let _ = write!(reply, "{}", crate::led::status());
-            }
+            let result = run(&mut boost, cmd).await;
+            // A long command must not count as the host's silence.
+            last_cmd = Instant::now();
+            let reading = read_led_k().await;
+            let _ = match result {
+                Ok(()) => reply.write_str("ok"),
+                Err(why) => write!(reply, "err {why}"),
+            };
+            let _ = write!(
+                reply,
+                " state={} duty={} target={} ledk={} pin={} ms={}",
+                boost.state(),
+                boost.duty,
+                boost.target,
+                reading.led_k_mv,
+                reading.pin_mv,
+                boost.since().elapsed().as_millis()
+            );
             if let Err(e) = socket.send_to(&reply.buf[..reply.len], meta.endpoint).await {
                 log::warn!("boost: reply: {e:?}");
             }
@@ -250,41 +208,6 @@ async fn service(stack: Stack<'static>, mut boost: Boost) -> ! {
             );
         }
         boost.step();
-    }
-}
-
-/// Runs a command to its end while answering the host with the progress of its burst. On `off`,
-/// or after [`WATCHDOG`] without a datagram, the LEDs go off at once and the second value is
-/// true: the boost is to go off too.
-#[cfg(feature = "led-test")]
-#[allow(
-    clippy::large_stack_frames,
-    reason = "awaited inside the service task's future, in static storage; the lint adds up its locals"
-)]
-async fn attended<R>(work: impl Future<Output = R>, socket: &UdpSocket<'_>) -> (R, bool) {
-    let mut work = pin!(work);
-    let mut off = false;
-    let mut datagram = [0u8; 64];
-    loop {
-        let host = with_timeout(WATCHDOG, socket.recv_from(&mut datagram));
-        match select(work.as_mut(), host).await {
-            Either::First(result) => return (result, off),
-            Either::Second(Ok(Ok((n, meta)))) => {
-                if datagram[..n].trim_ascii() == b"off" {
-                    crate::led::stop("stopped by the host");
-                    off = true;
-                }
-                let mut reply = Reply::EMPTY;
-                let _ = crate::led::progress(&mut reply);
-                // Polled once: a full transmit buffer must not hold up `work`.
-                let _ = poll_once(socket.send_to(&reply.buf[..reply.len], meta.endpoint));
-            }
-            Either::Second(Ok(Err(_))) => {}
-            Either::Second(Err(_)) => {
-                crate::led::stop("the host is silent");
-                off = true;
-            }
-        }
     }
 }
 
@@ -327,60 +250,7 @@ async fn run(boost: &mut Boost, cmd: &str) -> Result<(), &'static str> {
             capture_start().await;
             Ok(())
         }
-        #[cfg(feature = "led-test")]
-        (Some("up"), None) => {
-            power_up(boost).await?;
-            event!(
-                "boost",
-                "up for the headroom loop at duty {}/{PERIOD}",
-                boost.duty
-            );
-            Ok(())
-        }
-        #[cfg(feature = "led-test")]
-        (Some(word @ ("flash" | "dark" | "loop")), Some(us)) => {
-            let number = |w: Option<&str>| {
-                w.and_then(|w| w.parse::<u32>().ok())
-                    .ok_or("flash, loop or dark <us> <count> <fps>")
-            };
-            let (us, count, fps) = (
-                number(Some(us))?,
-                number(words.next())?,
-                number(words.next())?,
-            );
-            let steady = boost.is_on() && boost.duty == boost.target;
-            let regulated = (word == "loop").then_some(boost);
-            crate::led::flash(us, count, fps, word == "dark", steady, regulated).await
-        }
         _ => Err("unknown command"),
-    }
-}
-
-/// `up`: the low start of the headroom loop (FW-7, FW-22). Ramps one tick per [`RAMP_STEP`]
-/// from the idle level until `LED_K` reaches [`headroom::START_MV`], at
-/// [`headroom::DUTY_MIN`] or above. A bank still charged from before may read that at once.
-#[cfg(feature = "led-test")]
-async fn power_up(boost: &mut Boost) -> Result<(), &'static str> {
-    let mut slot = adc::LED_K.lock().await;
-    let k = slot.as_mut().ok_or("up: no ADC")?;
-    if !boost.is_on() {
-        boost.target = START_TICKS;
-        boost.begin(START_TICKS)?;
-    }
-    boost.hold(boost.duty);
-    loop {
-        if power::boost_locked() {
-            return Err("locked off until reset: PoE was lost, or a firmware update ran");
-        }
-        if boost.duty >= headroom::DUTY_MIN && k.read_one().led_k_mv >= headroom::START_MV {
-            return Ok(());
-        }
-        if boost.duty >= headroom::DUTY_MAX {
-            boost.off();
-            return Err("up: LED_K under 3 V at duty 1: boost dead or string open (FW-7)");
-        }
-        Timer::after(RAMP_STEP).await;
-        boost.hold(boost.duty + 1);
     }
 }
 

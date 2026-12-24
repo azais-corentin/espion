@@ -35,19 +35,15 @@ use esp32p4_etm::ids::EventId;
 use esp32p4_etm::{CaptureTimer, Etm, GpioAction, GpioTask, TimerTask};
 use espion_proto::cam::FrameSync;
 
+use crate::board::etm as channels;
 use crate::boost::Boost;
 use crate::leds::Leds;
 use crate::{camera, pps::Pps, stream};
 
 /// How often the task looks at the timers.
 const TICK: Duration = Duration::from_micros(LOOK_NS as u64 / 1000);
-/// `XVS`'s pad and the GPIO ETM task channel that sets it.
+/// `XVS`'s pad.
 const XVS_GPIO: u8 = 7;
-const XVS_TASK: u8 = 0;
-/// ETM channels: the alarm to `XVS`, the alarm to timer 1's reload. (0 is the PPS's, 1 and 2
-/// `STROBE`'s.)
-const ETM_XVS: u8 = 3;
-const ETM_LATENCY: u8 = 4;
 /// The timers and the way from the alarm to `XVS`.
 pub struct Hardware {
     pps: Pps,
@@ -116,7 +112,7 @@ impl Hardware {
     ///
     /// # Safety
     ///
-    /// ETM channels 3 and 4 and GPIO ETM task channel 0 are this module's, and the camera's boot
+    /// this module's channels ([`channels`]) are used by nothing else, and the camera's boot
     /// test is over.
     pub unsafe fn new(pps: Pps, etm: Etm, reader: Reader) -> Option<Self> {
         let (latency, [strobe, strobe_end]) = camera::take_strobe_timer(etm)?;
@@ -125,14 +121,14 @@ impl Hardware {
             pps.timer.now() as i64 - Instant::now().as_micros() as i64 * 1000 / TICK_NS
         });
         let alarm = pps.timer.alarm_event();
-        etm.channel(ETM_LATENCY)
+        etm.channel(channels::LATENCY)
             .connect(alarm, latency.task(TimerTask::Reload));
-        etm.channel(camera::ETM_STROBE_RISE)
+        etm.channel(channels::STROBE_RISE)
             .connect(strobe, latency.capture_task());
-        etm.channel(camera::ETM_STROBE_FALL)
+        etm.channel(channels::STROBE_FALL)
             .connect(strobe_end, latency.capture_task());
-        etm.channel(ETM_LATENCY).enable();
-        etm.channel(camera::ETM_STROBE_RISE).enable();
+        etm.channel(channels::LATENCY).enable();
+        etm.channel(channels::STROBE_RISE).enable();
         // Now and not in the task: the camera stream, started next, asks [`available`] first.
         critical_section::with(|cs| {
             STATE.borrow_ref_mut(cs).replace(State {
@@ -214,8 +210,8 @@ impl FrameHw for Board<'_> {
 
     fn take(&mut self, edge: Edge, end: u64) -> bool {
         let (on, off) = match edge {
-            Edge::Start => (camera::ETM_STROBE_RISE, camera::ETM_STROBE_FALL),
-            Edge::End => (camera::ETM_STROBE_FALL, camera::ETM_STROBE_RISE),
+            Edge::Start => (channels::STROBE_RISE, channels::STROBE_FALL),
+            Edge::End => (channels::STROBE_FALL, channels::STROBE_RISE),
         };
         before(self.hw.instant(end), || {
             self.hw.etm.channel(off).disable();
@@ -368,8 +364,8 @@ pub async fn task(hw: Hardware, boost: Option<Boost>) -> ! {
                     OutputConfig::default(),
                 );
                 // SAFETY: the pad is a low output (above) and nobody else uses its task.
-                let task = unsafe { GpioTask::new(XVS_TASK, XVS_GPIO, GpioAction::Set) };
-                let ch = hw.etm.channel(ETM_XVS);
+                let task = unsafe { GpioTask::new(channels::TASK_XVS, XVS_GPIO, GpioAction::Set) };
+                let ch = hw.etm.channel(channels::XVS);
                 ch.connect(hw.pps.timer.alarm_event(), task.task());
                 ch.enable();
                 set = Some(task);
@@ -377,7 +373,7 @@ pub async fn task(hw: Hardware, boost: Option<Boost>) -> ! {
             }
             (false, Some(task)) => {
                 hw.pps.timer.disable_alarm();
-                hw.etm.channel(ETM_XVS).disable();
+                hw.etm.channel(channels::XVS).disable();
                 task.release();
                 xvs.set_low();
                 frames.restart();

@@ -348,7 +348,7 @@ fn status(b: &Board, list: bool) -> Result<(String, bool), Fault> {
                     OtherSlot::Dropped => "given up",
                 },
                 if d.test_build {
-                    ", TEST BUILD (boost or LEDs)"
+                    ", BOOST TEST IMAGE"
                 } else {
                     ""
                 },

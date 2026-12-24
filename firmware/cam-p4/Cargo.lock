@@ -123,6 +123,7 @@ name = "cam-logic"
 version = "0.1.0"
 dependencies = [
  "espion-proto",
+ "ov9281",
 ]
 
 [[package]]
@@ -1108,7 +1109,6 @@ dependencies = [
 name = "espion-core1"
 version = "0.1.0"
 dependencies = [
- "embassy-futures",
  "embassy-time",
  "esp-hal",
  "esp32p4-cache",

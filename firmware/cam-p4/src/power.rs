@@ -5,7 +5,7 @@
 //! - `LED_EN` (GPIO11) and `BST_EN` (GPIO53) are owned by [`LedPower`]. The boot checks only
 //!   drive them low, and let go of `BST_EN` once for a few ms to check its float level. `BST_EN` carries the boost's PWM
 //!   ([`crate::boost`]) through the RMT, which the power-down takes the pad back from. `LED_EN` goes high through ETM only,
-//!   for one pulse at a time (`crate::leds`, [`gate`]), or in the `led-test` build ([`crate::led`], [`set_led_en`]).
+//!   for one pulse at a time (`crate::leds`, [`gate`]).
 //! - Every `PWR_SRC` edge interrupts. On a falling edge (PoE lost) the interrupt handler runs
 //!   FW-7's PoE-loss power-down at once, `LED_EN` low then `BST_EN` low, before anything else;
 //!   [`monitor`] then logs the edge.
@@ -23,6 +23,7 @@ use esp_hal::peripherals::{GPIO2, GPIO11, GPIO53};
 use esp_hal::ram;
 use esp_hal::time::Instant;
 
+use crate::board::etm as channels;
 use crate::report::Verdict;
 use crate::{check, cpu, event};
 
@@ -36,15 +37,13 @@ pub struct LedPower {
 /// (esp-metadata-generated 0.5.3, esp32p4 `OutputSignal::GPIO`).
 pub(crate) const SIGNAL_GPIO: u16 = 256;
 /// `PWR_SRC`'s GPIO.
-#[cfg(not(feature = "boost-test"))]
 const PWR_SRC_GPIO: u8 = 2;
 /// `LED_EN`'s GPIO.
 pub(crate) const LED_EN_GPIO: u8 = 11;
 /// `BST_EN`'s GPIO.
 pub(crate) const BST_EN_GPIO: usize = 53;
 
-/// The ETM channel that raises `LED_EN` with `XVS` (`crate::leds`), and whether it is set up.
-pub(crate) const ETM_LED_ON: u8 = 5;
+/// Whether `LED_EN`'s ETM channel is set up.
 static GATE_READY: AtomicBool = AtomicBool::new(false);
 
 /// Set by the power-down and by [`force_off`]: the boost stays off until reset.
@@ -99,14 +98,12 @@ pub fn force_off() {
 }
 
 /// `LED_EN`'s ETM channel exists from now on, off.
-#[cfg(not(feature = "boost-test"))]
 pub fn gate_ready() {
     GATE_READY.store(true, Ordering::Relaxed);
 }
 
 /// Lets the next `XVS` raise `LED_EN`, or not: on PoE only, and with no power-down since reset
 /// (FW-6, FW-7). Returns whether it will. A pulse going on keeps its `LED_EN`.
-#[cfg(not(feature = "boost-test"))]
 pub fn gate(open: bool) -> bool {
     critical_section::with(|_| {
         // SAFETY: a read of the pads' levels; write-1 registers of one channel, this module's.
@@ -115,17 +112,16 @@ pub fn gate(open: bool) -> bool {
         let open = open && poe && !boost_locked();
         if open {
             etm.ch_ena_ad0_set()
-                .write(|w| unsafe { w.bits(1 << ETM_LED_ON) });
+                .write(|w| unsafe { w.bits(1 << channels::LED_ON) });
         } else {
             etm.ch_ena_ad0_clr()
-                .write(|w| unsafe { w.bits(1 << ETM_LED_ON) });
+                .write(|w| unsafe { w.bits(1 << channels::LED_ON) });
         }
         open
     })
 }
 
 /// `LED_EN` low now; the next `XVS` may raise it as [`gate`] said.
-#[cfg(not(feature = "boost-test"))]
 pub fn drop_led_en() {
     // SAFETY: a write-1 register, and only this module's pad.
     unsafe { esp32p4::GPIO::steal() }
@@ -143,38 +139,10 @@ pub fn close_gate() {
     unsafe {
         esp32p4::SOC_ETM::steal()
             .ch_ena_ad0_clr()
-            .write(|w| w.bits(1 << ETM_LED_ON));
+            .write(|w| w.bits(1 << channels::LED_ON));
         esp32p4::GPIO::steal()
             .out_w1tc()
             .write(|w| w.bits(1 << LED_EN_GPIO));
-    }
-}
-
-/// Whether `LED_EN` and `BST_EN` are both off: a flash write then needs no [`force_off`]. The
-/// boost leaves `BST_EN` routed to its RMT channel, which idles low.
-pub fn is_off() -> bool {
-    // SAFETY: reads only.
-    let gpio = unsafe { esp32p4::GPIO::steal() };
-    let idle = gpio.func_out_sel_cfg(BST_EN_GPIO).read().out_sel().bits() == SIGNAL_GPIO;
-    let idle = idle || crate::boost::is_off();
-    idle && gpio.out().read().bits() & (1 << LED_EN_GPIO) == 0
-        && gpio.out1().read().bits() & (1 << (BST_EN_GPIO - 32)) == 0
-}
-
-/// Drives `LED_EN` for [`crate::led`]. High only on PoE and with no power-down since reset
-/// (FW-6, FW-7); returns whether the pin took the level.
-#[cfg(feature = "led-test")]
-#[ram]
-pub fn set_led_en(cs: critical_section::CriticalSection<'_>, high: bool) -> bool {
-    if high && (boost_locked() || !on_poe()) {
-        return false;
-    }
-    match LED_POWER.borrow_ref_mut(cs).as_mut() {
-        Some(led) => {
-            led.led_en.set_level(high.into());
-            true
-        }
-        None => false,
     }
 }
 

@@ -60,9 +60,7 @@ use esp_hal::interrupt::{self, Priority};
 use esp_hal::peripherals::Interrupt;
 
 use super::ip101::Ip101;
-#[cfg(not(feature = "boost-test"))]
 use super::stamp::{self, Key};
-#[cfg(not(feature = "boost-test"))]
 use esp32p4_emac_ptp::Timestamp;
 
 /// TX descriptors, each with a [`BUF_LEN`]-byte buffer.
@@ -86,7 +84,6 @@ const TDES0_OWN: u32 = 1 << 31;
 /// Transmit timestamp enable: the DMA writes the frame's PTP time into `TDES6/7`.
 const TDES0_TTSE: u32 = 1 << 25;
 /// Transmit timestamp status: `TDES6/7` hold the frame's PTP time (written back).
-#[cfg(not(feature = "boost-test"))]
 const TDES0_TTSS: u32 = 1 << 17;
 const TDES0_IC: u32 = 1 << 30;
 const TDES0_LS: u32 = 1 << 29;
@@ -107,7 +104,6 @@ const RDES0_ES: u32 = 1 << 15;
 /// Length error: the length/type field does not match the frame.
 const RDES0_LE: u32 = 1 << 12;
 /// Timestamp available in `RDES6/7` (32-byte descriptors).
-#[cfg(not(feature = "boost-test"))]
 const RDES0_TS: u32 = 1 << 7;
 /// Overflow error: the RX FIFO overflowed while this frame was written to the buffer.
 const RDES0_OE: u32 = 1 << 11;
@@ -307,17 +303,14 @@ pub(super) fn tx_room(n: usize) -> bool {
 /// The PTP event frame each TX descriptor carries, until its stamp is harvested. Set after the
 /// descriptor is queued: until it is reused (which harvests it first) the descriptor keeps the
 /// frame's status and stamp.
-#[cfg(not(feature = "boost-test"))]
 static TX_PENDING: Mutex<Cell<[Option<Key>; TX_DESCRIPTORS]>> =
     Mutex::new(Cell::new([None; TX_DESCRIPTORS]));
 /// Entries of [`TX_PENDING`] that are `Some`.
-#[cfg(not(feature = "boost-test"))]
 static TX_PENDING_COUNT: AtomicU32 = AtomicU32::new(0);
 
 /// Files the stamps of the PTP event frames the DMA finished with ([`stamp::tx_done`]). Runs
 /// in the EMAC handler on a completion interrupt (every event frame asks for one), when a
 /// descriptor is taken again, and from the PTP task; free when none is pending.
-#[cfg(not(feature = "boost-test"))]
 pub fn harvest_tx() {
     if TX_PENDING_COUNT.load(Ordering::Relaxed) == 0 {
         return;
@@ -348,7 +341,6 @@ pub fn harvest_tx() {
 /// hands the frame over before its next await.
 pub(super) fn tx_take() -> (usize, bool) {
     // A stamp still pending on the descriptor about to be reused is filed first.
-    #[cfg(not(feature = "boost-test"))]
     harvest_tx();
     critical_section::with(|cs| {
         let mut s = TX.borrow(cs).get();
@@ -487,7 +479,6 @@ fn eth_isr() {
     if status & (STATUS_RI | STATUS_TI) != 0 {
         RUNNER.wake();
     }
-    #[cfg(not(feature = "boost-test"))]
     if status & STATUS_TI != 0 {
         harvest_tx();
         super::chunk::ROOM.wake();
@@ -734,7 +725,6 @@ impl RxToken for Rx<'_> {
         // SAFETY: the CPU owns this RX buffer (its descriptor's OWN is clear) until
         // `rx_recycle`; no other reference to it exists.
         let buf = unsafe { core::slice::from_raw_parts_mut(addr as *mut u8, self.len) };
-        #[cfg(not(feature = "boost-test"))]
         {
             super::chunk::learn(buf);
             if let Some(key) = stamp::event_key(buf) {
@@ -771,9 +761,6 @@ impl TxToken for Tx {
         let buf = unsafe { core::slice::from_raw_parts_mut(addr as *mut u8, len) };
         let r = f(buf);
         esp32p4_cache::write_back(addr, len);
-        #[cfg(feature = "boost-test")]
-        tx_queue(i, addr, len, ic, false);
-        #[cfg(not(feature = "boost-test"))]
         {
             let key = stamp::event_key(buf);
             tx_queue(i, addr, len, ic || key.is_some(), key.is_some());

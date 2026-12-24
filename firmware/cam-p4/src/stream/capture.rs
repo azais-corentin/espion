@@ -9,9 +9,9 @@
 //! `AUTO_EXPOSURE_PERIOD_MS`: nobody else writes the sensor. When frames stop, a capture error is counted and the
 //! camera restarted. The task also runs the mode changes, and ends for good with [`Cmd::Off`].
 
+use cam_logic::camera::strip_plan;
 use embassy_futures::select::{Either, select};
 use embassy_time::{Duration, Instant, Timer};
-use esp_hal::peripherals::I2C1;
 use esp32p4_csi::{LdoChannel, enable_ldo};
 use espion_core1::{NO_BUFFER, StreamDetect, give_frame};
 use espion_proto::cam::{self, AUTO_EXPOSURE_PERIOD_MS, CamError, Encoding, Exposure};
@@ -80,12 +80,14 @@ async fn run(res: &mut CaptureResources) {
         shared(|s| s.detect.fault = true);
         return refuse(CamError::Receiver).await;
     };
-    let Some(work) = res.work.take() else { return };
+    let (Some(work), Some(vdma0)) = (res.work.take(), res.vdma0.take()) else {
+        return;
+    };
     let watch = detect::Watch::new(core1);
     let mut kept = Kept {
         watch,
         auto_exposure: res.auto_exposure,
-        parts: camera::Parts::new(core1, res.pool.buffers()),
+        parts: camera::Parts::new(core1, vdma0, res.pool.buffers()),
         mode: res.mode,
         controls: res.controls,
         work,
@@ -93,9 +95,7 @@ async fn run(res: &mut CaptureResources) {
     let mut silent = false;
     // Once per power cycle of the module (FW-20), until [`Cmd::Off`].
     loop {
-        // SAFETY: the boot's camera test is over and gave I2C1 up; nothing else uses it, and the
-        // sensor of the turn before is dropped.
-        let i2c = unsafe { I2C1::steal() };
+        let i2c = res.i2c1.reborrow();
         if let Some(sensor) = crate::camera::power_on(i2c, &mut res.pins).await {
             silent = false;
             // FW-18: the module's MIPI PHY runs from LDO VO3.
@@ -313,7 +313,7 @@ impl Capture<'_> {
     )]
     async fn start(&mut self) -> Result<(), StartError> {
         self.stop().await;
-        let Some(plan) = camera::strip_plan(&self.mode) else {
+        let Some(plan) = strip_plan(&self.mode) else {
             // `check` lets no such mode through.
             return Err(StartError::Core1);
         };

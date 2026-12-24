@@ -15,7 +15,7 @@ real time.
 | **Hardware (`espion-cam`)** | 4-layer 64 × 64 mm KiCad schematic and PCB complete; first boards fabricated and in bring-up (PSRAM, 60 Mbit/s Ethernet soak, IMU, PPS loop-back, OV9281 1280×800 @ 120 fps CSI-2, and boost converter verified on the bench; LED ring and PoE checks next). |
 | **Enclosure** | Support-free 3D-printed PLA front/rear shells and a two-part screw-together 850 nm filter holder modelled in SolidCraft (`hardware/enclosure/`). |
 | **Host software** | Tracking pipeline (`espion-server`), wand calibration and online refinement (`espion-calib`), simulated multi-camera rig (`espion-sim`), live/replay/sim 3D GUI (`espion-viewer`), and board update and bring-up CLI (`espion-bringup`) are implemented and tested. `espion-sync` is still a stub. |
-| **Firmware (`cam-p4`)** | Runs board bring-up mode (safe pin state, automated self-test, log over Ethernet and USB, RGB status LED, IPv6 link-local UDP echo, optional `boost-test` and `led-test`), with firmware updates over Ethernet that roll back by themselves. Then it serves the camera stream: JPEG video and the blobs of the 120 fps detector on the second core, every board's frames triggered at the same instant on PTP time and lit by the IR LEDs on request. |
+| **Firmware (`cam-p4`)** | Runs board bring-up mode (safe pin state, automated self-test, log over Ethernet and USB, RGB status LED, IPv6 link-local UDP echo, a `boost-test` image for the boost's supply), with firmware updates over Ethernet that roll back by themselves. Then it serves the camera stream: JPEG video and the blobs of the 120 fps detector on the second core, every board's frames triggered at the same instant on PTP time and lit by the IR LEDs on request. |
 
 ## Try it without hardware
 
@@ -167,7 +167,7 @@ cargo run --release -- --board all
 ```
 
 See [firmware/cam-p4/README.md](firmware/cam-p4/README.md) for updates and their rollback, the bring-up
-check sequence, D1 status LED codes, `boost-test` and `led-test` builds and Ethernet soak tests with
+check sequence, D1 status LED codes, the `boost-test` image and Ethernet soak tests with
 `espion-bringup`.
 
 ### Hardware & enclosure
