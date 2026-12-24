@@ -3,7 +3,9 @@
 //!
 //! Erasing or writing a flash sector masks interrupts for up to 40 ms, which would hold up the
 //! power-down on PoE loss (FW-7): the LEDs and the boost go off, until the next restart, before
-//! the first one (`docs/hardware/firmware-rules.md`, FW-23).
+//! the first one (`docs/hardware/firmware-rules.md`, FW-23). So does the camera stream, before
+//! `begin` and `previous` run ([`crate::net::mgmt`]): core 1 then only idles, and `esp-storage`
+//! can park it during each erase and write.
 
 use embassy_net::IpEndpoint;
 use embassy_time::{Duration, Instant};
@@ -56,6 +58,9 @@ struct Active {
 pub struct Updater {
     nor: Nor,
     running: usize,
+    /// What the other slot holds, read at boot and after each change: a status request reads no
+    /// flash while core 1 works.
+    other: OtherSlot,
     updatable: bool,
     active: Option<Active>,
     sector: &'static mut Sector,
@@ -95,8 +100,9 @@ impl Updater {
     )]
     pub fn boot(flash: esp_hal::peripherals::FLASH<'static>, kept: &keep::Boot) -> Self {
         let mut u = Self {
-            nor: Nor(FlashStorage::new(flash)),
+            nor: Nor(FlashStorage::new(flash).multicore_auto_park()),
             running: 0,
+            other: OtherSlot::Empty,
             updatable: false,
             active: None,
             sector: SECTOR.take(),
@@ -152,6 +158,7 @@ impl Updater {
                 }
             }
         }
+        u.look();
         u
     }
 
@@ -186,16 +193,21 @@ impl Updater {
         self.updatable
     }
 
-    /// What the other slot holds. Selected but not running: the bootloader found it damaged.
-    pub fn other(&mut self) -> OtherSlot {
-        match OtaData::read(&mut self.nor)
+    /// What the other slot holds.
+    pub fn other(&self) -> OtherSlot {
+        self.other
+    }
+
+    /// Reads what the other slot holds. Selected but not running: the bootloader found it damaged.
+    fn look(&mut self) {
+        self.other = match OtaData::read(&mut self.nor)
             .ok()
             .and_then(|d| d.state_of(1 - self.running))
         {
             Some(State::Valid | State::Undefined) => OtherSlot::Confirmed,
             Some(_) => OtherSlot::Dropped,
             None => OtherSlot::Empty,
-        }
+        };
     }
 
     /// Starts an update, or goes on with it when `from` sends the same image again.
@@ -228,7 +240,9 @@ impl Updater {
         power::force_off();
         #[cfg(feature = "led-test")]
         crate::led::stop("a firmware update started");
-        otadata::prepare(&mut self.nor, self.running).map_err(ota_refusal)?;
+        let prepared = otadata::prepare(&mut self.nor, self.running);
+        self.look();
+        prepared.map_err(ota_refusal)?;
         log::info!(
             "ota: update of slot {} started, {size} bytes; LEDs and boost off until the restart",
             1 - self.running
@@ -301,7 +315,9 @@ impl Updater {
         if !power::is_off() {
             power::force_off();
         }
-        otadata::confirm(&mut self.nor, self.running).map_err(ota_refusal)?;
+        let confirmed = otadata::confirm(&mut self.nor, self.running);
+        self.look();
+        confirmed.map_err(ota_refusal)?;
         watchdog::end_trial();
         log::info!("ota: slot {} confirmed", self.running);
         Ok(())
@@ -326,7 +342,7 @@ impl Updater {
         if watchdog::trial_left().is_some() {
             return Err(Refusal::Unconfirmed);
         }
-        if self.other() != OtherSlot::Confirmed {
+        if self.other != OtherSlot::Confirmed {
             return Err(Refusal::NoPrevious);
         }
         power::force_off();

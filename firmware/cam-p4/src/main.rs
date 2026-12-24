@@ -1,8 +1,9 @@
 //! espion-cam firmware. It boots into **bring-up mode**, the safe default mode: every pin in
 //! its safe state, an automatic self-test of the board, every result logged over USB
-//! Serial/JTAG and shown on D1, then a status line every [`STATUS_PERIOD`]. Tracking mode
-//! will be entered from here later. An image that arrived over Ethernet runs on trial until the
-//! host confirms it ([`update`], [`watchdog`]).
+//! Serial/JTAG and shown on D1, then a status line every [`STATUS_PERIOD`]. After the self-test
+//! it serves the camera stream (`stream`), the LEDs still off. Tracking mode will be entered from
+//! here later. An image that arrived over Ethernet runs on trial until the host confirms it
+//! ([`update`], [`watchdog`]).
 //!
 //! Log lines: `CHECK <id> PASS|FAIL|SKIP|INFO …`, `EVENT …`, `SUMMARY …` and `STATUS …`
 //! ([`report`]); `README.md` lists every check with the first-board checks it covers.
@@ -50,9 +51,15 @@ mod peek;
 mod phy;
 mod power;
 mod pps;
+#[cfg(not(feature = "boost-test"))]
+mod prefetch;
 mod report;
 mod ring;
+#[cfg(not(feature = "boost-test"))]
+mod stack;
 mod status_led;
+#[cfg(not(feature = "boost-test"))]
+mod stream;
 mod update;
 mod watchdog;
 
@@ -65,6 +72,8 @@ const STATUS_PERIOD: Duration = Duration::from_secs(5);
 #[esp_rtos::main]
 async fn main(spawner: Spawner) -> ! {
     let mut p = esp_hal::init(esp_hal::Config::default().with_cpu_clock(CpuClock::max()));
+    #[cfg(not(feature = "boost-test"))]
+    stack::paint();
     let mut safe = board::hold_safe(board::SafePins {
         led_en: p.GPIO11,
         bst_en: p.GPIO53,
@@ -122,7 +131,20 @@ async fn main(spawner: Spawner) -> ! {
     phy::reset(&mut safe.phy_rst_n, p.GPIO28.reborrow()).await;
     phy::check_mdio(p.GPIO31.reborrow(), p.GPIO52.reborrow());
 
-    let psram = chip::psram(p.PSRAM);
+    // The camera test's buffers, the echo service's, and the rest for the camera's user after the
+    // checks.
+    #[cfg_attr(
+        all(feature = "boost-test", not(feature = "led-test")),
+        allow(unused_variables)
+    )]
+    let (camera_psram, echo_psram, later_psram) = match chip::psram(p.PSRAM) {
+        Some(p) => {
+            let (camera, rest) = p.split_at_mut(camera::PSRAM_LEN);
+            let (echo, later) = rest.split_at_mut(net::ECHO_PSRAM_LEN);
+            (Some(camera), Some(echo), Some(later))
+        }
+        None => (None, None, None),
+    };
     let emac = net::start(
         spawner,
         net::Pins {
@@ -137,6 +159,7 @@ async fn main(spawner: Spawner) -> ! {
             mdc: p.GPIO31,
             mdio: p.GPIO52,
         },
+        echo_psram,
     )
     .await;
     // Before the checks: an image whose checks hang can still be replaced.
@@ -145,14 +168,6 @@ async fn main(spawner: Spawner) -> ! {
     {
         net::mgmt::start(spawner, emac.stack(), updater, chip::reset_text());
     }
-    #[cfg(feature = "led-test")]
-    let (psram, led_psram) = match psram {
-        Some(p) if p.len() >= camera::PSRAM_LEN + led::PSRAM_LEN => {
-            let (camera, led) = p.split_at_mut(camera::PSRAM_LEN);
-            (Some(camera), Some(led))
-        }
-        p => (p, None),
-    };
     // SAFETY: the one `Etm`, at boot: nothing else changes `HP_SYS_CLKRST` now (core 1 is not
     // started), nor during the call to `time_strobe`, whose timer and channels nothing else uses.
     let etm = unsafe { Etm::new() };
@@ -175,7 +190,7 @@ async fn main(spawner: Spawner) -> ! {
                     vdma: p.VDMA_CH0,
                     strobe: p.GPIO12,
                     xvs_rmt,
-                    psram,
+                    psram: camera_psram,
                 },
             )
             .await;
@@ -194,12 +209,22 @@ async fn main(spawner: Spawner) -> ! {
     fault::start(spawner);
 
     #[cfg(feature = "led-test")]
-    if let Some(psram) = led_psram {
+    if let Some(psram) = later_psram {
         led::install(safe.camera, psram, timg0.wdt).await;
     }
     #[cfg(feature = "boost-test")]
     if let (Some(emac), Some(ch)) = (emac.as_ref(), rmt_bst) {
         boost::start(spawner, emac.stack(), ch);
+    }
+    #[cfg(not(feature = "boost-test"))]
+    if let (Some(emac), Some(psram)) = (emac.as_ref(), later_psram) {
+        let res = stream::Resources {
+            pins: safe.camera,
+            psram,
+            cpu: p.CPU_CTRL,
+            vdma1: p.VDMA_CH1,
+        };
+        spawner.spawn(stream::start(spawner, emac.stack(), res).unwrap());
     }
 
     loop {

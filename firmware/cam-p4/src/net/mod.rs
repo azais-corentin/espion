@@ -1,7 +1,8 @@
 //! Ethernet and IPv6 for bring-up: the EMAC (brought up by esp-hal's `ethernet` driver, RMII,
 //! its DMA then run by this crate's rings in [`eth`]) with the IP101G PHY ([`ip101`]),
 //! embassy-net with the link-local address of the board's MAC, smoltcp's automatic ICMPv6
-//! echo reply (ping), and the UDP echo service ([`echo`]). Ported from `poc-p4-stream`'s
+//! echo reply (ping), the UDP echo service ([`echo`]) and the camera stream's way past smoltcp
+//! (`chunk`). Ported from `poc-p4-stream`'s
 //! `src/net/`, whose README ("The Ethernet driver", items 1–4 and 7) explains the workarounds
 //! kept here: TX threshold mode with software checksums, the `.dram_dma` section, the slow PHY
 //! poll and the socket metadata slots.
@@ -17,6 +18,8 @@
 //! link comes up and at the end of each burst of echo traffic); `EVENT eth.link` on each link
 //! change; the status line's fields ([`status`]).
 
+#[cfg(not(feature = "boost-test"))]
+pub mod chunk;
 mod echo;
 mod eth;
 mod ip101;
@@ -46,9 +49,9 @@ use ip101::{LINK_POLL, Report, report as phy_report};
 
 /// Prefix length of the link-local address.
 const PREFIX_LEN: u8 = 64;
-/// Socket slots of the stack: the echo service's, the management service's, and the boost
-/// test's commands.
-const SOCKETS: usize = if cfg!(feature = "boost-test") { 3 } else { 2 };
+/// Socket slots of the stack: the echo service's, the management service's, and the camera
+/// stream's or the boost test's commands.
+const SOCKETS: usize = 3;
 /// How long after the EMAC's start the link may take (`eth.link`).
 const LINK_TIMEOUT: Duration = Duration::from_secs(10);
 /// GPIO50 reads taken before the EMAC starts: a running 50 MHz REF_CLK reads both levels.
@@ -118,16 +121,23 @@ static EMAC_RUNNING: AtomicBool = AtomicBool::new(false);
 
 /// The driver embassy-net runs.
 type Driver = eth::Eth;
+/// PSRAM the echo service takes.
+pub const ECHO_PSRAM_LEN: usize = echo::PSRAM_LEN;
 
 /// Checks REF_CLK, brings up the EMAC and the stack (`eth.emac`), spawns the runner, the link
 /// task (which judges `eth.link`: the auto-negotiation outlasts the other checks) and the echo
-/// service on `spawner`. `None` if the EMAC did not come up.
+/// service on `spawner` (its buffers in `echo_psram`, [`ECHO_PSRAM_LEN`] bytes; without it, no
+/// echo). `None` if the EMAC did not come up.
 #[allow(
     clippy::large_stack_frames,
     reason = "once at boot, in `main`'s future on the main stack; the runner (with esp-hal's \
     `Ethernet` inside) passes through it on its way to its task"
 )]
-pub async fn start(spawner: Spawner, mut pins: Pins) -> Option<EmacUp> {
+pub async fn start(
+    spawner: Spawner,
+    mut pins: Pins,
+    echo_psram: Option<&'static mut [u8]>,
+) -> Option<EmacUp> {
     let high = ref_clk_highs(pins.ref_clk.reborrow());
     if high == 0 || high == REF_CLK_SAMPLES {
         check!(
@@ -144,7 +154,10 @@ pub async fn start(spawner: Spawner, mut pins: Pins) -> Option<EmacUp> {
     EMAC_RUNNING.store(true, Ordering::Relaxed);
     spawner.spawn(net_task(runner).unwrap());
     spawner.spawn(link_task().unwrap());
-    echo::start(spawner, stack);
+    match echo_psram {
+        Some(m) => echo::start(spawner, stack, m),
+        None => log::error!("eth.echo: no PSRAM for its buffers, no echo service"),
+    }
     Some(EmacUp { stack })
 }
 
@@ -211,6 +224,8 @@ fn bring_up(p: Pins, ref_clk_high: u32) -> Option<(Stack<'static>, Runner<'stati
         opmode.before,
         opmode.after,
     );
+    #[cfg(not(feature = "boost-test"))]
+    chunk::set_source(mac, address);
     let config = Config::ipv6_static(StaticConfigV6 {
         address: Ipv6Cidr::new(address, PREFIX_LEN),
         gateway: None,

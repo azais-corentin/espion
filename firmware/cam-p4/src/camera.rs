@@ -67,7 +67,6 @@ const BUFFERS: usize = 3;
 pub const BUFFER_LEN: usize =
     Csi::buffer_len(&CsiConfig::new(1280, 800, limits::LANE_MBPS)).next_multiple_of(128);
 /// PSRAM the capture passes take.
-#[cfg(feature = "led-test")]
 pub const PSRAM_LEN: usize = BUFFERS * BUFFER_LEN;
 
 /// What the camera test takes from `main`.
@@ -245,7 +244,7 @@ impl fmt::Display for Micros {
 
 /// Powers the module and finds the sensor, for a session after the boot checks. `None`: no
 /// answer; the caller turns the camera off ([`CameraOff::power_off`]) either way.
-#[cfg(feature = "led-test")]
+#[cfg(any(feature = "led-test", not(feature = "boost-test")))]
 #[allow(
     clippy::large_stack_frames,
     reason = "awaited inside the service task's future, in static storage; the lint adds up its locals"

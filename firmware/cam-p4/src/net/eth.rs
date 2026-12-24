@@ -1,5 +1,5 @@
 //! The EMAC's DMA rings and the `embassy-net-driver` driver, in place of esp-hal's (from
-//! `poc-p4-stream`, `src/net/eth.rs`, without its PTP stamps and its direct datagram path).
+//! `poc-p4-stream`, `src/net/eth.rs`, without its PTP stamps).
 //!
 //! esp-hal 1.2.2 still brings the EMAC up (`Ethernet::new` in blocking mode: clocks, the RMII
 //! pads, the DMA soft reset and bus mode, the MAC configuration and address, the PHY over
@@ -32,6 +32,10 @@
 //!
 //! Every frame the driver drops, and every TX frame the DMA reports with an error, is counted
 //! ([`counters`]) for the `eth.counters` check and the status line.
+//!
+//! The TX ring has two users: the runner's TX tokens (smoltcp) and `net::chunk` (the camera
+//! stream's datagrams, sent beside smoltcp). Both run in core 0's thread-mode executor and take,
+//! fill and hand over a frame's descriptor in one poll, so frames are handed over in ring order.
 
 use core::cell::{Cell, UnsafeCell};
 use core::mem::offset_of;
@@ -52,14 +56,10 @@ use super::ip101::Ip101;
 
 /// TX descriptors, each with a [`BUF_LEN`]-byte buffer.
 pub const TX_DESCRIPTORS: usize = 16;
-/// RX descriptors, each with a [`BUF_LEN`]-byte buffer. The ring must hold every frame that
-/// arrives while the executor stalls: a log line over USB Serial/JTAG blocks it (esp-println
-/// writes in critical sections, waiting for the host to empty the FIFO). A status line stalled
-/// it about 4.4 ms (round trips measured by `espion-bringup soak`, 2026-12-12); with 16
-/// descriptors a 20 Mbit/s soak lost frames to the DMA's missed-frame counter at the status
-/// lines. 64 hold 7.9 ms of full-size frames at the wire rate, 4.5 ms of the host tool's mean
-/// size (758 bytes of payload).
-pub const RX_DESCRIPTORS: usize = 64;
+/// RX descriptors, each with a [`BUF_LEN`]-byte buffer: 4 ms of full-size frames at the wire
+/// rate, for the executor's longest stall. (It was 64 while the log blocked the executor on USB
+/// Serial/JTAG; the camera stream needs the RAM. With 16, 60 Mbit/s of echo missed frames.)
+pub const RX_DESCRIPTORS: usize = 32;
 /// Bytes of each DMA buffer: a whole frame (1514 bytes and the 4-byte FCS the RX DMA writes),
 /// rounded up to whole 64-byte cache lines.
 pub const BUF_LEN: usize = 1536;
@@ -155,7 +155,7 @@ fn rx_desc_addr(i: usize) -> usize {
 }
 
 /// Address of TX buffer `i`.
-fn tx_buf_addr(i: usize) -> usize {
+pub(super) fn tx_buf_addr(i: usize) -> usize {
     base() + offset_of!(Storage, tx_buf) + BUF_LEN * i
 }
 
@@ -279,16 +279,16 @@ fn count(f: impl FnOnce(&mut Counters)) {
     });
 }
 
-/// `true` when the descriptor at the head is the CPU's (the DMA finished with it).
-fn tx_room() -> bool {
+/// `true` when the `n` descriptors from the head are the CPU's (the DMA finished with them).
+pub(super) fn tx_room(n: usize) -> bool {
     let head = critical_section::with(|cs| TX.borrow(cs).get().head);
-    Desc::tx(head).read(0) & TDES0_OWN == 0
+    (0..n).all(|k| Desc::tx((head + k) % TX_DESCRIPTORS).read(0) & TDES0_OWN == 0)
 }
 
 /// Takes the descriptor at the head for one frame: returns its index and whether the frame
 /// asks for the completion interrupt. The caller checked [`tx_room`] in the same poll, and
 /// hands the frame over before its next await.
-fn tx_take() -> (usize, bool) {
+pub(super) fn tx_take() -> (usize, bool) {
     critical_section::with(|cs| {
         let mut s = TX.borrow(cs).get();
         let i = s.head;
@@ -314,7 +314,7 @@ fn tx_take() -> (usize, bool) {
 
 /// Hands a one-descriptor frame of `len` bytes at DMA address `buf` to the DMA through
 /// descriptor `i`, and wakes the TX DMA. The buffer is already written back.
-fn tx_queue(i: usize, buf: usize, len: usize, ic: bool) {
+pub(super) fn tx_queue(i: usize, buf: usize, len: usize, ic: bool) {
     let d = Desc::tx(i);
     d.write(2, buf as u32);
     d.write(1, len as u32);
@@ -382,6 +382,10 @@ fn eth_isr() {
     dma().dmastatus().write(|w| unsafe { w.bits(status) });
     if status & (STATUS_RI | STATUS_TI) != 0 {
         RUNNER.wake();
+    }
+    #[cfg(not(feature = "boost-test"))]
+    if status & STATUS_TI != 0 {
+        super::chunk::ROOM.wake();
     }
 }
 
@@ -559,7 +563,7 @@ impl Driver for Eth {
     fn receive(&mut self, cx: &mut Context<'_>) -> Option<(Self::RxToken<'_>, Self::TxToken<'_>)> {
         // Check, and only on failure register and check again: no lock on the way that
         // succeeds, and no wake lost between the check and the registration.
-        let ready = |e: &mut Self| e.rx_ready().filter(|_| tx_room());
+        let ready = |e: &mut Self| e.rx_ready().filter(|_| tx_room(1));
         let len = match ready(self) {
             Some(len) => len,
             None => {
@@ -577,11 +581,11 @@ impl Driver for Eth {
     }
 
     fn transmit(&mut self, cx: &mut Context<'_>) -> Option<Self::TxToken<'_>> {
-        if tx_room() {
+        if tx_room(1) {
             return Some(Tx);
         }
         RUNNER.register(cx.waker());
-        tx_room().then_some(Tx)
+        tx_room(1).then_some(Tx)
     }
 
     fn link_state(&mut self, cx: &mut Context<'_>) -> LinkState {
@@ -623,6 +627,8 @@ impl RxToken for Rx<'_> {
         // SAFETY: the CPU owns this RX buffer (its descriptor's OWN is clear) until
         // `rx_recycle`; no other reference to it exists.
         let buf = unsafe { core::slice::from_raw_parts_mut(addr as *mut u8, self.len) };
+        #[cfg(not(feature = "boost-test"))]
+        super::chunk::learn(buf);
         let r = f(buf);
         // Drop the lines the stack read (or wrote), so none is cached while the DMA owns the
         // buffer again.

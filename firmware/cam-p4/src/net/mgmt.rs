@@ -146,6 +146,14 @@ fn booted() -> bool {
     report::sequence_done() || Instant::now().as_ticks() > BOOT_MAX.as_ticks()
 }
 
+/// Whether the request leads to flash writes: the camera stream then stops until the restart, and
+/// core 1 with it. (An image on trial, which `Confirm` and `Reject` write for, has no stream yet.)
+#[cfg(not(feature = "boost-test"))]
+fn writes_flash(datagram: &[u8]) -> bool {
+    Request::decode(datagram)
+        .is_ok_and(|r| matches!(r.op, Op::Begin { .. } | Op::Reboot { previous: true, .. }))
+}
+
 impl Service {
     /// Answers requests and sends the log, until a datagram is stuck in the socket: a host that
     /// does not answer neighbour solicitations (gone, or asleep on Wi-Fi) keeps back all behind
@@ -178,6 +186,10 @@ impl Service {
             else {
                 continue;
             };
+            #[cfg(not(feature = "boost-test"))]
+            if writes_flash(&b.request[..len]) {
+                crate::stream::stop().await;
+            }
             let (reply, after) = self.answer(len, &from, b);
             if let Some(len) = reply {
                 send(socket, &b.datagram[..len], from.endpoint);

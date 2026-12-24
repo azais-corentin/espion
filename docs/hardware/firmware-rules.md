@@ -378,7 +378,9 @@ there can latch fibre mode, so GPIO28 keeps its internal pulls off (FW-11). Deta
   for up to 40 ms per sector, and the PoE-loss power-down (FW-7) is an interrupt. `LED_EN` low, then
   `BST_EN` low before the first one, and both stay off until the next restart. A single write with
   both already off (confirming an update) needs no lock-out, as long as nothing can turn them on
-  during it.
+  during it. The camera and core 1 stop before the first erase too, until the restart: the flash
+  driver parks core 1 for each one, and parked in the middle of its work it could hold the cache
+  lock.
 
 ## GPIO changes in this revision
 

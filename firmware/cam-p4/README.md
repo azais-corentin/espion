@@ -2,8 +2,9 @@
 
 The ESP32-P4 firmware of espion-cam. It boots into **bring-up mode**, the safe default mode
 the product keeps: every pin in its safe state, an automatic self-test of the board, every
-result logged over Ethernet and USB Serial/JTAG and shown on D1, then a status line every 5 s. Tracking mode
-will start from here later.
+result logged over Ethernet and USB Serial/JTAG and shown on D1, then a status line every 5 s. Then it
+serves the [camera stream](#camera-stream): blobs and live pictures. Tracking mode (triggered
+frames, LEDs, PTP) will start from here later.
 
 Bring-up mode never raises `LED_EN` or `BST_EN`: the LEDs and the boost stay off. It lets go of
 `BST_EN` once, for about 4 ms, to check that nothing else raises it (`led.bst_en_float`). There is no
@@ -89,6 +90,27 @@ Test images that fail on purpose: build with `CAM_P4_FAULT=panic`, `hang`, `mute
 - The executor may not be blocked for 5 s.
 - The management service has to stay in every build. An image without it is never confirmed.
 
+## Camera stream
+
+UDP 5009, the camera stream of `espion-proto` ([docs/protocol.md](../../docs/protocol.md#camera-stream)),
+for `espion-viewer` and `espion-server`:
+
+```sh
+cargo run -p espion-viewer --release      # from the repository root: every board found, live
+```
+
+- The port opens once the self-test is over and the image is confirmed. The camera and core 1 start
+  with the first host that asks; a board nobody watches stays in bring-up mode's quiet state.
+- Core 1 detects the blobs on the camera's strips (`espion-core1`); the hardware encoder makes the JPEG
+  pictures. Only modes the detector can take in strips are accepted, the others refused as `Receiver`.
+- The pictures keep to the bandwidth the host sets (`max_kbps`).
+- An update, or going back to the previous image, stops the camera and core 1 until the restart. If an
+  update is ever refused while a viewer is open: close it, `espion-bringup reboot`, update.
+- The LEDs and the boost stay off, so blobs come from ambient infrared and lamps only.
+- Not there yet: PTP (`FrameBlobs::sync` is `None`, so the host can't match the boards' frames), the
+  XVS trigger (the sensor free-runs) and gravity (`State::imu`).
+- Not in the `boost-test` and `led-test` builds, where the LED test owns the camera.
+
 ## Ethernet checks
 
 From the host, on the interface the board's Ethernet is on (`host/espion-bringup`):
@@ -157,7 +179,10 @@ come after, and the summary is then printed again.
 | `cam.off` | camera 3 | XVS low, sensor in standby, SCCB low, `CAM_EN` off (high) |
 
 The Ethernet side stays up after the sequence: ICMPv6 echo, UDP echo (RFC 862) on port 7 and the
-management service on port 5011, both for `espion-bringup`.
+management service on port 5011, both for `espion-bringup`, and the camera stream on port 5009.
+
+`eth.link` allows 10 s: a board that gets its power back before the switch is up (both on one power
+cut) fails it and links later. The next restart clears it.
 
 ## D1
 
@@ -264,8 +289,8 @@ look into it from close by.
   reversed at 100 Mbit/s (FW-13's intended wiring). Highest clean UDP echo rate 60 Mbit/s
   (`ramp`), a 30 s soak at 60 Mbit/s with 0 lost and 0 corrupt; at 70 Mbit/s the board can't
   keep up: each datagram is copied four times and checksummed in software. Each `STATUS`
-  line stalls the executor for a few ms (esp-println over USB Serial/JTAG), hence 64 RX
-  descriptors.
+  line stalled the executor for a few ms (esp-println over USB Serial/JTAG), hence 64 RX
+  descriptors then; 32 now that the log no longer does (below).
 - **Re-link:** after RESET the host's pings came back after 7.9 s, after a USB power cycle
   (about 5 s off) after 14.5 s. A 25 s soak at 40 Mbit/s with BOOT held: 0 lost, 0 corrupt.
 - **PPS loop-back:** 0 ppb between TG1 and the PTP clock, both clocked from PLL_F80M.
@@ -403,6 +428,29 @@ MAC e8:f6:0a:eb:78:62, in the enclosure, on PoE and USB. Every check of that day
   voltages were right on a meter afterwards, and it has not come back since. Unexplained;
   `pwr.stable` watches for it.
 
+## Camera stream on three boards (2026-12-24)
+
+78:65, 78:74 and 78:e7 on PoE, one switch, a 100 Mbit/s link to the computer; 640×400 binned at 120 Hz,
+pictures at 60 fps at most, 28 Mbit/s allowed each. Mbit/s received, headers included, over 15 s each
+(`cargo test -p espion-server --release --test video -- --ignored --nocapture`):
+
+| Pictures | 78:65 | 78:74 | 78:e7 | Together |
+|---|---|---|---|---|
+| The room | 12.04 | 13.17 | 12.03 | 37.25 |
+| 78:65 sends noise | 25.87 | 13.05 | 11.88 | 50.80 |
+| All send noise | 25.87 | 25.96 | 25.91 | 77.74 |
+
+60 pictures a second from every board in all three, none lost.
+
+- **Receive ring:** with 16 RX descriptors the EMAC missed 71 of 98 784 datagrams of a 10 s echo soak at
+  60 Mbit/s with the camera off; with 32, none in two runs. The main stack keeps 70 KB, of which it
+  uses 6.
+- **With the camera running** and 16 descriptors, the echo lost 0.04 % at 40 Mbit/s and 42 % at 60.
+  Not measured again with 32.
+- **Blobs with the room's exposure:** a bright area whose level is at the threshold makes so many
+  specks that the detector stops part-way (`frames_cut`): 13 to 19 % of 78:74's frames, with daylight
+  on a wall at 8.1 ms and 15.5×. None with the board's own exposure (0.5 ms at most).
+
 ## Not covered yet
 
 - The LEDs: led.md check 1 in full (30 minutes, the temperatures of the LEDs' cases, C46, Y1 and Q1;
@@ -430,6 +478,9 @@ MAC e8:f6:0a:eb:78:62, in the enclosure, on PoE and USB. Every check of that day
 - `src/report.rs`: `check!`, `event!`, the summary.
 - `src/chip.rs`, `src/power.rs`, `src/adc.rs`, `src/phy.rs`, `src/imu.rs`,
   `src/status_led.rs`, `src/camera.rs`, `src/pps.rs`, `src/net/`: one block of the board each.
+- `src/stream/`: the camera stream (its `mod.rs` says which task does what); `src/net/chunk.rs`: frame
+  chunks straight into the EMAC's descriptors; `src/prefetch.rs`, `src/stack.rs`: the cache prefetch
+  and how much of the stacks was ever used.
 - `src/boost.rs`: the `boost-test` build's command service on `BST_EN`.
 - `src/led.rs`: the `led-test` build's LED pulses; `src/headroom.rs`: the headroom loop;
   `tools/led_test.py`: their host side.

@@ -428,6 +428,7 @@ impl fmt::Display for Status {
 /// Takes what the test needs once the boot checks have released the camera. `psram`:
 /// [`PSRAM_LEN`] bytes, aligned to 128.
 pub async fn install(pins: CameraOff, psram: &'static mut [u8], wdt: Wdt<TIMG0<'static>>) {
+    assert!(psram.len() >= PSRAM_LEN);
     LED.lock().await.replace(Led {
         pins,
         psram,

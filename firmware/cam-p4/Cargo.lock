@@ -127,8 +127,12 @@ dependencies = [
  "esp32p4-csi",
  "esp32p4-emac-ptp",
  "esp32p4-etm",
+ "esp32p4-jpeg",
+ "esp32p4-pie",
+ "espion-core1",
  "espion-ota",
  "espion-proto",
+ "espion-vision",
  "log",
  "msa3s02",
  "ov9281",
@@ -1024,6 +1028,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "esp32p4-jpeg"
+version = "0.1.0"
+dependencies = [
+ "critical-section",
+ "esp-hal",
+ "esp32p4",
+ "esp32p4-cache",
+]
+
+[[package]]
+name = "esp32p4-perf"
+version = "0.1.0"
+
+[[package]]
+name = "esp32p4-pie"
+version = "0.1.0"
+dependencies = [
+ "esp32p4",
+]
+
+[[package]]
 name = "esp32s2"
 version = "0.32.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1052,6 +1077,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "espion-core1"
+version = "0.1.0"
+dependencies = [
+ "embassy-futures",
+ "embassy-time",
+ "esp-hal",
+ "esp32p4-cache",
+ "esp32p4-csi",
+ "esp32p4-jpeg",
+ "esp32p4-perf",
+ "esp32p4-pie",
+ "espion-vision",
+ "log",
+ "static_cell",
+]
+
+[[package]]
 name = "espion-ota"
 version = "0.1.0"
 dependencies = [
@@ -1064,6 +1106,13 @@ version = "0.1.0"
 dependencies = [
  "postcard",
  "serde",
+]
+
+[[package]]
+name = "espion-vision"
+version = "0.1.0"
+dependencies = [
+ "esp32p4-pie",
 ]
 
 [[package]]

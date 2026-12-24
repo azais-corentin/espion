@@ -1,6 +1,6 @@
 [package]
 name         = "cam-p4"
-description  = "espion-cam firmware: bring-up mode (board self-test), later OV9281 capture, blob detection, XVS trigger, LED strobe, Ethernet, PTP"
+description  = "espion-cam firmware: board self-test, camera stream with blob detection, updates over Ethernet; later XVS trigger, LED strobe, PTP"
 version      = "0.1.0"
 edition      = "2024"
 rust-version = "1.99"
@@ -10,6 +10,12 @@ publish      = false
 [dependencies]
 esp32p4-cache = { path = "../esp32p4-cache" }
 esp32p4-csi   = { path = "../esp32p4-csi" }
+# The camera stream (src/stream): the hardware JPEG encoder, PIE for the copies and checksums, the
+# blob detector on a bare core 1.
+esp32p4-jpeg  = { path = "../esp32p4-jpeg" }
+esp32p4-pie   = { path = "../esp32p4-pie" }
+espion-core1  = { path = "../espion-core1" }
+espion-vision = { path = "../espion-vision" }
 msa3s02       = { path = "../msa3s02" }
 ov9281        = { path = "../ov9281" }
 espion-proto  = { path = "../../crates/espion-proto" }

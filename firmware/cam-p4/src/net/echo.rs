@@ -28,8 +28,10 @@ use crate::event;
 pub const PORT: u16 = 7;
 /// Largest payload: a 1500-byte IPv6 packet (40 bytes of IPv6 and 8 of UDP header).
 pub const MAX_PAYLOAD: usize = 1452;
-/// Bytes of each socket buffer (RX and TX).
+/// Bytes of each socket buffer (RX and TX), in PSRAM: internal RAM is the camera stream's.
 const BUF_BYTES: usize = 32 * 1024;
+/// PSRAM both buffers take.
+pub const PSRAM_LEN: usize = 2 * BUF_BYTES;
 /// Datagram slots of each socket buffer: a full buffer of 256-byte datagrams. With smaller
 /// ones the slots run out first, and a datagram is dropped (counted on TX). smoltcp 0.13.1's
 /// `send_to_with` panics when ring-wrap padding takes the last slot (poc-p4-stream README,
@@ -43,8 +45,6 @@ static RX_META: ConstStaticCell<[PacketMetadata; META]> =
     ConstStaticCell::new([PacketMetadata::EMPTY; META]);
 static TX_META: ConstStaticCell<[PacketMetadata; META]> =
     ConstStaticCell::new([PacketMetadata::EMPTY; META]);
-static RX_BUF: ConstStaticCell<[u8; BUF_BYTES]> = ConstStaticCell::new([0; BUF_BYTES]);
-static TX_BUF: ConstStaticCell<[u8; BUF_BYTES]> = ConstStaticCell::new([0; BUF_BYTES]);
 static DATAGRAM: ConstStaticCell<[u8; MAX_PAYLOAD]> = ConstStaticCell::new([0; MAX_PAYLOAD]);
 
 /// Echo counts since boot.
@@ -133,15 +133,10 @@ impl fmt::Display for Rates {
     }
 }
 
-/// Spawns the echo service on `stack`. Once.
-pub fn start(spawner: Spawner, stack: Stack<'static>) {
-    let mut socket = UdpSocket::new(
-        stack,
-        RX_META.take(),
-        RX_BUF.take(),
-        TX_META.take(),
-        TX_BUF.take(),
-    );
+/// Spawns the echo service on `stack`, its buffers in `psram` ([`PSRAM_LEN`] bytes). Once.
+pub fn start(spawner: Spawner, stack: Stack<'static>, psram: &'static mut [u8]) {
+    let (rx, tx) = psram.split_at_mut(BUF_BYTES);
+    let mut socket = UdpSocket::new(stack, RX_META.take(), rx, TX_META.take(), tx);
     match socket.bind(PORT) {
         Ok(()) => spawner.spawn(task(socket).unwrap()),
         Err(e) => log::error!("eth.echo: bind to port {PORT} failed: {e:?}"),
