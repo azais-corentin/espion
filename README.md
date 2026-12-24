@@ -111,6 +111,7 @@ Explore the schematic, PCB layout and 3D board online at
 |---|---|
 | `hardware/espion-cam/` | KiCad 10 project for the camera board (schematic, PCB, custom DRC rules, `Order` BOM preset) |
 | `hardware/enclosure/` | 3D-printed enclosure and full board+camera assembly scripts in SolidCraft |
+| `hardware/wand/` | 3D-printed 10 cm calibration wand ([README](hardware/wand/README.md)) |
 | `hardware/lib/` | Project-local KLC-checked KiCad symbols, footprints and SolidCraft 3D models |
 | `docs/` | [architecture](docs/architecture.md), [protocol](docs/protocol.md), [timing](docs/timing.md), [board design](docs/hardware/README.md) |
 
