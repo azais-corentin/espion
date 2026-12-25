@@ -94,7 +94,7 @@ seed and its indices, so a run is a pure function of its configuration
   (±1.9, ±1.9, 2.4) m aimed at (0, 0, 1.25) m, a fifth on the floor at (0, 0, 0.05) m looking
   up; OV9281 640 × 400 binned (default) or 1280 × 800. Each camera's true calibration is the
   nominal lens plus a seeded perturbation (f ±3 %, principal point ±8 px at full resolution,
-  k1 ±0.01, k2 ±0.02, k3 ±0.02, p1 and p2 ±5·10⁻⁴; mounting ±2 cm, ±1° per axis). Each board
+  k1 ±0.01, k2 ±0.02, k3 ±0.02, k4 ±0.02, p1 and p2 ±5·10⁻⁴; mounting ±2 cm, ±1° per axis). Each board
   has a distinct locally administered MAC (`02:45:…`), an accelerometer misaligned against
   the camera's axes (σ 0.5° per axis) with 300 µg of noise, and bumps on demand (1°, 5 mm;
   the true pose jumps and the bump counter moves).
@@ -140,10 +140,8 @@ lock flag, the LED ring's own falloff with temperature, reflections, and the hos
 
 ### Optics: the measured lens
 
-The nominal lens is the one measured on the dev board (2026-12-01): f = 979 px at
-1280 × 800 (489.5 px binned), ±2 %, the principal point assumed at the centre. Its radial
-distortion was measured in the screen model `r(1 + a q² + b q⁴)` with q = r / 754.7 px:
-a ≈ +0.055, b ≈ −0.065, i.e. Brown-Conrady k1 ≈ +0.093, k2 ≈ −0.18 on normalized coordinates.
+The nominal lens is the cameras' own (`espion_calib::camera::LENS`, [measured](../espion-calib/README.md#the-lens)): f = 969.4 px at
+1280 × 800 (484.7 px binned), four radial terms, the principal point at the centre.
 
 ### Live boards and the CLI
 

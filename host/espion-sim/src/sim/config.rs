@@ -4,6 +4,7 @@
 
 use std::fmt;
 
+use espion_calib::camera::{LENS, LENS_F_PX};
 use serde::{Deserialize, Serialize};
 
 /// The whole simulation.
@@ -141,7 +142,7 @@ pub struct Placement {
     pub target: [f64; 3],
 }
 
-/// The nominal lens at 1280 × 800 (measured on the dev board, 2026-12-01).
+/// The nominal lens at 1280 × 800: the cameras' (`espion_calib::camera::LENS`).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct LensConfig {
@@ -150,14 +151,18 @@ pub struct LensConfig {
     /// Radial Brown-Conrady coefficients on normalized coordinates.
     pub k1: f64,
     pub k2: f64,
+    pub k3: f64,
+    pub k4: f64,
 }
 
 impl Default for LensConfig {
     fn default() -> Self {
         Self {
-            f_px: 979.0,
-            k1: 0.093,
-            k2: -0.18,
+            f_px: LENS_F_PX,
+            k1: LENS.k1,
+            k2: LENS.k2,
+            k3: LENS.k3,
+            k4: LENS.k4,
         }
     }
 }
@@ -171,10 +176,11 @@ pub struct SpreadConfig {
     pub focal_pct: f64,
     /// Principal point from the window's centre, px at full resolution.
     pub principal_px: f64,
-    /// Added to k1, k2 and k3.
+    /// Added to k1, k2, k3 and k4.
     pub k1: f64,
     pub k2: f64,
     pub k3: f64,
+    pub k4: f64,
     /// p1 and p2.
     pub tangential: f64,
     /// The camera's centre from its placement, m per axis.
@@ -191,6 +197,7 @@ impl Default for SpreadConfig {
             k1: 0.01,
             k2: 0.02,
             k3: 0.02,
+            k4: 0.02,
             tangential: 5e-4,
             position_m: 0.02,
             rotation_deg: 1.0,

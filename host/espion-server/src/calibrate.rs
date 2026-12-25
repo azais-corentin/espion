@@ -13,7 +13,8 @@
 use std::collections::VecDeque;
 
 use espion_calib::{
-    Camera, Distortion, Intrinsics, Mac, Rig, Wand,
+    Camera, Intrinsics, Mac, Rig, Wand,
+    camera::{LENS, LENS_F_PX},
     drift::{Drift, DriftOptions, Status},
     refine::{self, RefineError, RefineOptions, RefineReport, Sighting},
     session::{CameraSetup, FindStats, Session, Solution, SolveError, SolveOptions, Spot},
@@ -23,11 +24,6 @@ use nalgebra::{Point2, Vector3};
 
 use crate::pipeline::{Pipeline, TrackedFrame};
 
-/// The measured lens (contracts, 2026-12-01) at 1280 × 800: focal length, px.
-pub const LENS_F_PX: f64 = 979.0;
-/// Its radial distortion on normalized coordinates.
-pub const LENS_K1: f64 = 0.093;
-pub const LENS_K2: f64 = -0.18;
 /// The sensor's full array.
 const SENSOR: (f64, f64) = (1280.0, 800.0);
 
@@ -53,11 +49,7 @@ pub fn nominal_intrinsics(camera: &CameraSettings) -> Intrinsics {
         fy: LENS_F_PX / bin,
         cx: to_window((SENSOR.0 - 1.0) / 2.0 - ox),
         cy: to_window((SENSOR.1 - 1.0) / 2.0 - oy),
-        distortion: Distortion {
-            k1: LENS_K1,
-            k2: LENS_K2,
-            ..Distortion::default()
-        },
+        distortion: LENS,
     }
 }
 
@@ -578,9 +570,9 @@ mod tests {
     #[test]
     fn the_nominal_lens_follows_the_window() {
         let b = nominal_intrinsics(&settings(640, 400, Readout::Binned, None));
-        assert_eq!((b.fx, b.cx, b.cy), (489.5, 319.5, 199.5));
+        assert_eq!((b.fx, b.cx, b.cy), (LENS_F_PX / 2.0, 319.5, 199.5));
         let f = nominal_intrinsics(&settings(1280, 800, Readout::Crop, None));
-        assert_eq!((f.fx, f.cx, f.cy), (979.0, 639.5, 399.5));
+        assert_eq!((f.fx, f.cx, f.cy), (LENS_F_PX, 639.5, 399.5));
         let c = nominal_intrinsics(&settings(
             640,
             400,

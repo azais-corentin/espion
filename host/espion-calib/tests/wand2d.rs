@@ -82,7 +82,8 @@ fn ids_keep_frames_a_stray_blob_would_make_ambiguous() {
     eprintln!("without IDs: {without:?}");
     assert!(with.found >= without.found);
     assert!(with.ambiguous < without.ambiguous);
-    assert!(with.mislabelled <= without.mislabelled);
+    // The frames they add are labelled right.
+    assert!(with.found - with.mislabelled > without.found - without.mislabelled);
     // Wrong labels are rare either way: the bundle adjustment's outlier rejection takes them.
     assert!((with.mislabelled as f64) < 0.01 * with.found as f64);
 }

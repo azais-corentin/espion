@@ -7,6 +7,7 @@
 
 use espion_calib::{
     Camera, Distortion, Intrinsics, Mac, Wand,
+    camera::{LENS, LENS_F_PX},
     geom::SplitMix,
     session::{CameraSetup, Session, Spot},
 };
@@ -14,16 +15,11 @@ use nalgebra::{
     Isometry3, Matrix3, Point2, Point3, Rotation3, Translation3, UnitQuaternion, Vector3,
 };
 
-/// The nominal lens at 640 × 400 binned (contracts: f = 979 px at 1280 × 800, k1 ≈ +0.093,
-/// k2 ≈ −0.18).
+/// The nominal lens at 640 × 400 binned.
 pub fn nominal() -> Intrinsics {
     Intrinsics {
-        distortion: Distortion {
-            k1: 0.093,
-            k2: -0.18,
-            ..Distortion::default()
-        },
-        ..Intrinsics::pinhole(640, 400, 489.5)
+        distortion: LENS,
+        ..Intrinsics::pinhole(640, 400, LENS_F_PX / 2.0)
     }
 }
 
@@ -65,7 +61,7 @@ pub fn rig(seed: u64) -> Vec<Camera> {
             } else {
                 centre
             };
-            let f = 489.5 * (1.0 + 0.03 * u());
+            let f = LENS_F_PX / 2.0 * (1.0 + 0.03 * u());
             Camera {
                 mac: Mac([0x02, 0xe5, 0x00, 0x00, 0x00, i as u8]),
                 intrinsics: Intrinsics {
@@ -76,9 +72,10 @@ pub fn rig(seed: u64) -> Vec<Camera> {
                     cx: 319.5 + 8.0 * u(),
                     cy: 199.5 + 8.0 * u(),
                     distortion: Distortion {
-                        k1: 0.093 + 0.02 * u(),
-                        k2: -0.18 + 0.03 * u(),
-                        k3: 0.0,
+                        k1: LENS.k1 + 0.02 * u(),
+                        k2: LENS.k2 + 0.03 * u(),
+                        k3: LENS.k3,
+                        k4: LENS.k4,
                         p1: 0.001 * u(),
                         p2: 0.001 * u(),
                     },
@@ -337,6 +334,8 @@ pub struct CameraError {
     /// Largest error of the distortion alone over the whole window, pixels (the true pinhole
     /// applied to both distortions of the same undistorted point).
     pub distortion: f64,
+    /// The error 99 % of the window stays within.
+    pub distortion_99: f64,
     /// The same over the coverage cells the wand visited.
     pub distortion_visited: f64,
     /// Largest error of the whole intrinsic mapping over the window, pixels.
@@ -366,6 +365,7 @@ pub fn intrinsic_error(got: &Intrinsics, truth: &Intrinsics, visited: Visited) -
             .take_while(move |&v| v < n - 1.0)
             .chain([n - 1.0])
     };
+    let mut all = Vec::new();
     for y in steps(h) {
         for x in steps(w) {
             let p = Point2::new(x, y);
@@ -377,7 +377,7 @@ pub fn intrinsic_error(got: &Intrinsics, truth: &Intrinsics, visited: Visited) -
             let d = Point2::new(truth.fx * (dg.x - dt.x), truth.fy * (dg.y - dt.y))
                 .coords
                 .norm();
-            e.distortion = e.distortion.max(d);
+            all.push(d);
             let cell = ((y + 0.5) / h * rows as f64) as usize * cols
                 + ((x + 0.5) / w * cols as f64) as usize;
             if cells[cell] > 0 {
@@ -386,6 +386,9 @@ pub fn intrinsic_error(got: &Intrinsics, truth: &Intrinsics, visited: Visited) -
             e.mapping = e.mapping.max((got.pixel(n) - p).norm());
         }
     }
+    all.sort_by(f64::total_cmp);
+    e.distortion = all[all.len() - 1];
+    e.distortion_99 = all[all.len() * 99 / 100];
     e
 }
 

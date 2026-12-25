@@ -2,7 +2,7 @@
 //! intrinsics of the window they were solved in, the Brown-Conrady distortion and the pose.
 //!
 //! ```toml
-//! version = 1
+//! version = 2
 //!
 //! [camera."80:f1:b2:da:e4:67"]
 //! width = 640
@@ -11,7 +11,7 @@
 //! fy = 489.5
 //! cx = 319.5
 //! cy = 199.5
-//! distortion = { k1 = 0.09, k2 = -0.18, k3 = 0.0, p1 = 0.0, p2 = 0.0 }
+//! distortion = { k1 = 0.27, k2 = -1.48, k3 = 3.39, k4 = -2.74, p1 = 0.0, p2 = 0.0 }
 //! # World from camera: unit quaternion [w, x, y, z], the camera's centre in metres.
 //! rotation = [1.0, 0.0, 0.0, 0.0]
 //! position = [0.0, 0.0, 2.4]
@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 use crate::camera::{Camera, Distortion, Intrinsics, Mac};
 
 /// The file format's version; a reader refuses any other.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 /// The rig: every camera's calibration, in MAC order.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -185,7 +185,8 @@ mod tests {
                     distortion: Distortion {
                         k1: 0.09 + f64::from(i) * 0.01,
                         k2: -0.18,
-                        k3: 0.0,
+                        k3: 0.02,
+                        k4: -0.03,
                         p1: 1e-3,
                         p2: -2e-4,
                     },
@@ -219,8 +220,8 @@ mod tests {
     #[test]
     fn other_versions_and_bad_rotations_are_refused() {
         let text = rig().to_toml().unwrap();
-        let v2 = text.replacen("version = 1", "version = 2", 1);
-        assert!(matches!(Rig::from_toml(&v2), Err(Error::Version(2))));
+        let v1 = text.replacen("version = 2", "version = 1", 1);
+        assert!(matches!(Rig::from_toml(&v1), Err(Error::Version(1))));
         let r = Rig {
             cameras: rig().cameras[..1].to_vec(),
         };

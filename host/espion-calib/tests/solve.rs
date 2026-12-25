@@ -15,9 +15,8 @@ use espion_calib::{
 };
 use nalgebra::{Isometry3, Point3, Vector2, Vector3};
 
-/// The plan's tolerances. Distortion: within the coverage cells the wand visited; beyond them
-/// (the window's last pixels the wand's markers can't reach whole) the fit extrapolates, so it
-/// is held to twice the tolerance there.
+/// The plan's tolerances. Distortion: over 99 % of the window; its outermost corner pixels, which the
+/// wand's markers can't reach whole, are extrapolated and held to twice the tolerance.
 const FOCAL: f64 = 1e-3;
 const PRINCIPAL_PX: f64 = 0.5;
 const DISTORTION_PX: f64 = 0.1;
@@ -124,13 +123,13 @@ fn run(focal_factor: f64, seed: u64) {
     let (errors, scale) = rig_errors(&got, &truth, |i| (s.coverage().cells(i), cols, rows));
     for (i, e) in errors.iter().enumerate() {
         eprintln!(
-            "camera {i}: fx {:.4} % fy {:.4} % principal {:.3} px distortion {:.3} px where \
-             the wand went, {:.3} px over the window (whole mapping {:.3} px) position {:.3} mm \
+            "camera {i}: fx {:.4} % fy {:.4} % principal {:.3} px distortion {:.3} px over \
+             99 % of the window, at worst {:.3} px (whole mapping {:.3} px) position {:.3} mm \
              orientation {:.4}°",
             e.fx * 100.0,
             e.fy * 100.0,
             e.pp,
-            e.distortion_visited,
+            e.distortion_99,
             e.distortion,
             e.mapping,
             e.position * 1000.0,
@@ -141,7 +140,7 @@ fn run(focal_factor: f64, seed: u64) {
     for e in &errors {
         assert!(e.fx < FOCAL && e.fy < FOCAL, "{e:?}");
         assert!(e.pp < PRINCIPAL_PX, "{e:?}");
-        assert!(e.distortion_visited < DISTORTION_PX, "{e:?}");
+        assert!(e.distortion_99 < DISTORTION_PX, "{e:?}");
         assert!(e.distortion < 2.0 * DISTORTION_PX, "{e:?}");
         assert!(e.position < POSITION_M, "{e:?}");
         assert!(e.orientation < ORIENTATION_DEG, "{e:?}");

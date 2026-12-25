@@ -1,5 +1,5 @@
 //! The camera model every espion host crate shares: a pinhole with Brown-Conrady distortion
-//! (OpenCV's convention: radial k1, k2, k3, tangential p1, p2), and the camera's pose in the
+//! (OpenCV's convention: radial k1 to k4, tangential p1, p2), and the camera's pose in the
 //! world.
 //!
 //! Conventions:
@@ -77,22 +77,41 @@ impl<'de> Deserialize<'de> for Mac {
     }
 }
 
-/// Brown-Conrady distortion of normalized coordinates (OpenCV's model and names).
+/// The cameras' lens at 1280 × 800: the mean of three measured by `espion-lens` (2026-12-25, visible
+/// light, no protective film). Focal length, px: each within 0.3 % of it.
+pub const LENS_F_PX: f64 = 969.4;
+/// Its radial distortion. The four terms belong together: dropping one spoils the others.
+pub const LENS: Distortion = Distortion {
+    k1: 0.2746,
+    k2: -1.4760,
+    k3: 3.3863,
+    k4: -2.7445,
+    p1: 0.0,
+    p2: 0.0,
+};
+
+/// Brown-Conrady distortion of normalized coordinates (OpenCV's model and names, but its k4 is the
+/// next term of the same polynomial here, not the rational model's).
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
 pub struct Distortion {
     pub k1: f64,
     pub k2: f64,
     pub k3: f64,
+    pub k4: f64,
     pub p1: f64,
     pub p2: f64,
 }
 
 impl Distortion {
+    fn radial(&self, r2: f64) -> f64 {
+        1.0 + r2 * (self.k1 + r2 * (self.k2 + r2 * (self.k3 + r2 * self.k4)))
+    }
+
     /// The distorted point of normalized point `n`.
     pub fn apply(&self, n: Vector2<f64>) -> Vector2<f64> {
         let (x, y) = (n.x, n.y);
         let r2 = x * x + y * y;
-        let radial = 1.0 + r2 * (self.k1 + r2 * (self.k2 + r2 * self.k3));
+        let radial = self.radial(r2);
         Vector2::new(
             x * radial + 2.0 * self.p1 * x * y + self.p2 * (r2 + 2.0 * x * x),
             y * radial + self.p1 * (r2 + 2.0 * y * y) + 2.0 * self.p2 * x * y,
@@ -104,9 +123,9 @@ impl Distortion {
     pub fn jacobian(&self, n: Vector2<f64>) -> [[f64; 2]; 2] {
         let (x, y) = (n.x, n.y);
         let r2 = x * x + y * y;
-        let radial = 1.0 + r2 * (self.k1 + r2 * (self.k2 + r2 * self.k3));
+        let radial = self.radial(r2);
         // d(radial)/d(r2)
-        let dr = self.k1 + r2 * (2.0 * self.k2 + 3.0 * self.k3 * r2);
+        let dr = self.k1 + r2 * (2.0 * self.k2 + r2 * (3.0 * self.k3 + r2 * 4.0 * self.k4));
         [
             [
                 radial + 2.0 * x * x * dr + 2.0 * self.p1 * y + 6.0 * self.p2 * x,
@@ -143,11 +162,14 @@ impl Distortion {
     }
 
     /// The squared normalized radius up to which the radial distortion is monotonic: where
-    /// `d(r · radial)/dr = 1 + 3 k1 r² + 5 k2 r⁴ + 7 k3 r⁶` first reaches 0 (searched up to
+    /// `d(r · radial)/dr = 1 + 3 k1 r² + 5 k2 r⁴ + 7 k3 r⁶ + 9 k4 r⁸` first reaches 0 (searched up to
     /// r² = 4, about 63° off the axis); infinite when it stays positive. Beyond it the model
     /// folds points back towards the centre, so they have no pixel.
     pub fn max_r2(&self) -> f64 {
-        let slope = |u: f64| 1.0 + u * (3.0 * self.k1 + u * (5.0 * self.k2 + u * 7.0 * self.k3));
+        let slope = |u: f64| {
+            let high = 7.0 * self.k3 + u * 9.0 * self.k4;
+            1.0 + u * (3.0 * self.k1 + u * (5.0 * self.k2 + u * high))
+        };
         const STEP: f64 = 0.05;
         let mut lo = 0.0;
         while lo < 4.0 {
@@ -291,15 +313,13 @@ mod tests {
     fn lens() -> Intrinsics {
         Intrinsics {
             distortion: Distortion {
-                k1: 0.09,
-                k2: -0.18,
-                k3: 0.02,
                 p1: 0.001,
                 p2: -0.0007,
+                ..LENS
             },
             cx: 641.3,
             cy: 398.2,
-            ..Intrinsics::pinhole(1280, 800, 979.0)
+            ..Intrinsics::pinhole(1280, 800, LENS_F_PX)
         }
     }
 
@@ -325,7 +345,7 @@ mod tests {
 
     #[test]
     fn points_beyond_the_monotonic_range_have_no_pixel() {
-        // The measured lens has no k3: its limit solves 1 + 3 k1 u + 5 k2 u² = 0.
+        // Two radial terms: the limit solves 1 + 3 k1 u + 5 k2 u² = 0.
         let (k1, k2) = (0.093, -0.18);
         let k = Intrinsics {
             distortion: Distortion {

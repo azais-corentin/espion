@@ -1,12 +1,12 @@
-//! The bundle adjustment of a wand session: every camera's intrinsics (fx, fy, cx, cy, k1,
-//! k2, k3, p1, p2) and pose, and one 6-DoF pose per wand frame, against the wand markers'
+//! The bundle adjustment of a wand session: every camera's intrinsics (fx, fy, cx, cy, k1
+//! to k4, p1, p2) and pose, and one 6-DoF pose per wand frame, against the wand markers'
 //! pixels. The wand is rigid with known geometry, which fixes the scale; one camera's pose is
 //! held (the gauge), so the solution sits in that camera's frame until [`crate::world`] sets
 //! the world.
 //!
 //! Levenberg-Marquardt on nalgebra with analytic Jacobians and the Schur complement of the
 //! wand poses: each residual involves one camera and one frame, so the wand block is 6 × 6 per
-//! frame and the reduced camera system is dense but small (15 per camera). The loss is Huber
+//! frame and the reduced camera system is dense but small (16 per camera). The loss is Huber
 //! on each marker's pixel error (iteratively reweighted). Why our own solver: see the crate's
 //! README (solver comparison).
 
@@ -21,9 +21,9 @@ use crate::{
     wand::Wand,
 };
 
-/// Parameters per camera: fx, fy, cx, cy, k1, k2, k3, p1, p2, then the pose's rotation (3)
+/// Parameters per camera: fx, fy, cx, cy, k1 to k4, p1, p2, then the pose's rotation (3)
 /// and translation (3).
-pub const CAMERA_PARAMS: usize = 15;
+pub const CAMERA_PARAMS: usize = 16;
 /// Parameters per wand frame: rotation (3) and translation (3).
 pub const WAND_PARAMS: usize = 6;
 
@@ -43,6 +43,7 @@ pub struct Fixed {
     pub k1: bool,
     pub k2: bool,
     pub k3: bool,
+    pub k4: bool,
     /// p1 and p2.
     pub tangential: bool,
 }
@@ -56,6 +57,7 @@ impl Fixed {
         k1: false,
         k2: false,
         k3: false,
+        k4: false,
         tangential: false,
     };
 
@@ -67,6 +69,7 @@ impl Fixed {
         k1: true,
         k2: true,
         k3: true,
+        k4: true,
         tangential: true,
     };
 
@@ -80,6 +83,7 @@ impl Fixed {
             !self.k1,
             !self.k2,
             !self.k3,
+            !self.k4,
             !self.tangential,
             !self.tangential,
             !gauge,
@@ -202,18 +206,19 @@ fn project_jac(
     jc[(1, 1)] = d.y;
     jc[(0, 2)] = 1.0;
     jc[(1, 3)] = 1.0;
-    let radial = [r2, r2 * r2, r2 * r2 * r2];
+    let r4 = r2 * r2;
+    let radial = [r2, r4, r4 * r2, r4 * r4];
     for (i, r) in radial.iter().enumerate() {
         jc[(0, 4 + i)] = k.fx * x * r;
         jc[(1, 4 + i)] = k.fy * y * r;
     }
-    jc[(0, 7)] = k.fx * 2.0 * x * y;
-    jc[(1, 7)] = k.fy * (r2 + 2.0 * y * y);
-    jc[(0, 8)] = k.fx * (r2 + 2.0 * x * x);
-    jc[(1, 8)] = k.fy * 2.0 * x * y;
-    jc.fixed_view_mut::<2, 3>(0, 9)
+    jc[(0, 8)] = k.fx * 2.0 * x * y;
+    jc[(1, 8)] = k.fy * (r2 + 2.0 * y * y);
+    jc[(0, 9)] = k.fx * (r2 + 2.0 * x * x);
+    jc[(1, 9)] = k.fy * 2.0 * x * y;
+    jc.fixed_view_mut::<2, 3>(0, 10)
         .copy_from(&(dp_dxc * -skew(&pc)));
-    jc.fixed_view_mut::<2, 3>(0, 12).copy_from(&dp_dxc);
+    jc.fixed_view_mut::<2, 3>(0, 13).copy_from(&dp_dxc);
     let dp_dxw = dp_dxc * rc;
     let mut jf = WandJ::zeros();
     jf.fixed_view_mut::<2, 3>(0, 0)
@@ -463,12 +468,13 @@ pub fn adjust(
                 k.distortion.k1 += x[4];
                 k.distortion.k2 += x[5];
                 k.distortion.k3 += x[6];
-                k.distortion.p1 += x[7];
-                k.distortion.p2 += x[8];
+                k.distortion.k4 += x[7];
+                k.distortion.p1 += x[8];
+                k.distortion.p2 += x[9];
                 t.camera_from_rig = perturb(
                     &t.camera_from_rig,
-                    &Vector3::new(x[9], x[10], x[11]),
-                    &Vector3::new(x[12], x[13], x[14]),
+                    &Vector3::new(x[10], x[11], x[12]),
+                    &Vector3::new(x[13], x[14], x[15]),
                 );
             }
             trial_w.copy_from_slice(wands);
@@ -587,6 +593,7 @@ mod tests {
                     k1: 0.09,
                     k2: -0.17,
                     k3: 0.03,
+                    k4: -0.02,
                     p1: 0.001,
                     p2: -0.0008,
                 },
@@ -623,12 +630,13 @@ mod tests {
             i.distortion.k1 += x[4];
             i.distortion.k2 += x[5];
             i.distortion.k3 += x[6];
-            i.distortion.p1 += x[7];
-            i.distortion.p2 += x[8];
+            i.distortion.k4 += x[7];
+            i.distortion.p1 += x[8];
+            i.distortion.p2 += x[9];
             c.camera_from_rig = perturb(
                 &c.camera_from_rig,
-                &Vector3::new(x[9], x[10], x[11]),
-                &Vector3::new(x[12], x[13], x[14]),
+                &Vector3::new(x[10], x[11], x[12]),
+                &Vector3::new(x[13], x[14], x[15]),
             );
             let fd = (project(&c, &pose, &m).unwrap() - q) / h;
             let col = jc.column(k);

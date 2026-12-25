@@ -82,7 +82,8 @@ impl SimRig {
                     distortion: Distortion {
                         k1: lens.k1 + s.k1 * r(3),
                         k2: lens.k2 + s.k2 * r(4),
-                        k3: s.k3 * r(5),
+                        k3: lens.k3 + s.k3 * r(5),
+                        k4: lens.k4 + s.k4 * r(8),
                         p1: s.tangential * r(6),
                         p2: s.tangential * r(7),
                     },
@@ -133,7 +134,7 @@ impl SimRig {
     }
 
     /// What is known before any calibration, as a calibration file: each board's MAC with
-    /// the nominal lens of `cfg` (focal length, k1, k2, the principal point at the window's
+    /// the nominal lens of `cfg` (focal length, k1 to k4, the principal point at the window's
     /// centre) and the pose its placement asks for (no mounting error), in the streamed
     /// window.
     pub fn nominal(&self, cfg: &RigConfig) -> Rig {
@@ -142,6 +143,8 @@ impl SimRig {
             distortion: Distortion {
                 k1: lens.k1,
                 k2: lens.k2,
+                k3: lens.k3,
+                k4: lens.k4,
                 ..Distortion::default()
             },
             ..Intrinsics::pinhole(1280, 800, lens.f_px)

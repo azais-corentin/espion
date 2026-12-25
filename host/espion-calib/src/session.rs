@@ -92,9 +92,10 @@ pub struct SolveOptions {
     /// Focal lengths tried for the first estimate, as multiples of the nominal one; the one
     /// with the smallest reprojection error starts the bundle adjustment.
     pub focal_scales: Vec<f64>,
-    /// Intrinsics held in the final adjustment; none by default. Holding k3 suits a lens with
-    /// two radial terms, but leaves a third one's whole effect in the corners (1.5 px for
-    /// k3 = 0.02); freed, k3 needs the wand in the image's corners (README, "Measured").
+    /// Intrinsics held in the final adjustment: by default k4, at the nominal lens's. The cameras'
+    /// k4 are alike, and k1 to k3 take up the difference (README, "The lens"); free, a corner the wand
+    /// did not reach can end 1 px off. k3 needs the wand in the image's corners too, but held it
+    /// leaves its whole effect there (1.5 px for 0.02).
     pub fixed: Fixed,
     /// Views whose worst marker error exceeds this many robust standard deviations (and
     /// [`SolveOptions::outlier_floor_px`]) are dropped.
@@ -111,7 +112,10 @@ impl Default for SolveOptions {
             select: SelectOptions::default(),
             init: InitOptions::default(),
             focal_scales: vec![0.8, 1.0, 1.25],
-            fixed: Fixed::NONE,
+            fixed: Fixed {
+                k4: true,
+                ..Fixed::NONE
+            },
             outlier_sigmas: 6.0,
             outlier_floor_px: 0.3,
             max_disagreement_deg: 1.0,
@@ -523,10 +527,11 @@ pub fn solve(
         }));
     }
 
-    // Coarse: square pixels, no k3 or tangential terms, a wide Huber threshold.
+    // Coarse: square pixels, k3 and k4 as they are, no tangential terms, a wide Huber threshold.
     let coarse = Fixed {
         square: true,
         k3: true,
+        k4: true,
         tangential: true,
         ..opts.fixed
     };

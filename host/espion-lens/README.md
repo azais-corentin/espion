@@ -2,8 +2,8 @@
 
 Measures a camera's lens in about a minute, by hand: hold the camera in front of this computer's screen, move it
 slowly, and follow the hints on your phone. The result is the focal lengths, the optical centre and the distortion of
-the whole picture, up to its corners. It is **saved and shown only**: neither the rig's calibration file nor
-the wand calibration uses it.
+the whole picture, up to its corners. It is **saved and shown only**: the wand calibration doesn't read it. It starts from
+the mean of three such measurements (`espion_calib::camera::LENS`).
 
 ## Use
 
@@ -38,8 +38,8 @@ end with it. The page is reachable on the tailnet only, never from the internet.
 ## The result
 
 One TOML file a measurement: the camera's MAC, the lens at 1280×800 and in the binned 640×400 picture, and the error on
-frames left out of the fit. The model is `espion-calib`'s (pinhole, Brown-Conrady), but with as many radial terms as the
-lens needs, three to five: a fourth or fifth is used only if it lowers the error on the frames left out by 2 %. The terms belong
+frames left out of the fit. The model is `espion-calib`'s (pinhole, Brown-Conrady, there with four radial terms), with as many
+radial terms as the lens needs, three to five: a fourth or fifth is used only if it lowers the error on the frames left out by 2 %. The terms belong
 together: dropping the last one of four doesn't give the best three.
 
 It is measured in visible light. At the 850 nm of the tracking the focal length can differ slightly.

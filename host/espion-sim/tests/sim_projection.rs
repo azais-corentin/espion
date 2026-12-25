@@ -1,6 +1,7 @@
 //! The simulated cameras project as the closed form of a pinhole with radial distortion says,
 //! and the analytic blobs land on the projections within their noise.
 
+use espion_calib::camera::{LENS, LENS_F_PX};
 use espion_proto::cam::Message;
 use espion_sim::sim::{
     Config, Simulation,
@@ -9,13 +10,15 @@ use espion_sim::sim::{
 use nalgebra::Point3;
 
 /// The floor camera with no perturbation: at (0, 0, 0.05) looking straight up, its x along
-/// the world's x and its y along the world's y, f = 979 / 2 px, the principal point at the
-/// window's centre, k1 and k2 the nominal lens's.
+/// the world's x and its y along the world's y, f = `LENS_F_PX` / 2, the principal point at the
+/// window's centre, the radial terms the nominal lens's.
 fn floor_pixel(p: [f64; 3]) -> [f64; 2] {
     let (x, y) = (p[0] / (p[2] - 0.05), p[1] / (p[2] - 0.05));
     let r2 = x * x + y * y;
-    let radial = 1.0 + 0.093 * r2 - 0.18 * r2 * r2;
-    [489.5 * x * radial + 319.5, 489.5 * y * radial + 199.5]
+    let radial =
+        1.0 + LENS.k1 * r2 + LENS.k2 * r2.powi(2) + LENS.k3 * r2.powi(3) + LENS.k4 * r2.powi(4);
+    let f = LENS_F_PX / 2.0;
+    [f * x * radial + 319.5, f * y * radial + 199.5]
 }
 
 #[test]
@@ -29,6 +32,7 @@ fn the_floor_camera_projects_as_the_closed_form() {
                 k1: 0.0,
                 k2: 0.0,
                 k3: 0.0,
+                k4: 0.0,
                 tangential: 0.0,
                 position_m: 0.0,
                 rotation_deg: 0.0,
