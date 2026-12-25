@@ -2,7 +2,7 @@
 
 use espion_lens::{
     board::Board,
-    detect::Detector,
+    detect::{Corner, Detector},
     lens::Lens,
     sim::{self, Camera, Hold, Random},
     solve::{self, Screen, Sight},
@@ -10,6 +10,16 @@ use espion_lens::{
 use nalgebra::Vector2;
 
 const BOARD: Board = Board::new(1920, 1080);
+
+fn sights(corners: &[Corner]) -> Vec<Sight> {
+    corners
+        .iter()
+        .map(|c| Sight {
+            screen: BOARD.corner(c.id.0, c.id.1),
+            pixel: c.pixel,
+        })
+        .collect()
+}
 
 /// Where a hand holds the camera over a minute: looking from every side, near and far, turned.
 fn holds(n: usize) -> Vec<Hold> {
@@ -35,7 +45,16 @@ fn a_lens_comes_back_from_noisy_corners_and_needs_its_fourth_term() {
     let mut r = Random(1);
     let frames: Vec<Vec<Sight>> = holds(75)
         .iter()
-        .map(|h| sim::corners(&BOARD, &truth, &screen, &h.pose(), 0.15, &mut r))
+        .map(|h| {
+            sights(&sim::corners(
+                &BOARD,
+                &truth,
+                &screen,
+                &h.pose(),
+                0.15,
+                &mut r,
+            ))
+        })
         .collect();
     let (fitted, left) = frames.split_at(60);
     let start = Lens::pinhole(1280, 800, 979.0);
@@ -75,14 +94,7 @@ fn a_lens_comes_back_from_pictures_with_dark_corners() {
         let picture = camera.picture(&pose, 200.0, 1.0, &mut r);
         let seen = detector.corners(&picture, 1280, 800);
         assert!(seen.len() > 60, "{h:?}: {} corners", seen.len());
-        frames.push(
-            seen.iter()
-                .map(|c| Sight {
-                    screen: BOARD.corner(c.id.0, c.id.1),
-                    pixel: c.pixel,
-                })
-                .collect::<Vec<_>>(),
-        );
+        frames.push(sights(&seen));
         off.extend(seen.iter().map(|c| {
             let at = BOARD.corner(c.id.0, c.id.1);
             (solve::project(&truth, &screen, &pose, at).expect("in front") - c.pixel).norm()

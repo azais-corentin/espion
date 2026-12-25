@@ -5,8 +5,9 @@ use nalgebra::{Isometry3, Rotation3, Translation3, UnitQuaternion, Vector2, Vect
 
 use crate::{
     board::Board,
+    detect::Corner,
     lens::Lens,
-    solve::{Screen, Sight, project},
+    solve::{Screen, project},
 };
 
 /// Small random numbers that are the same every run (SplitMix64).
@@ -97,7 +98,7 @@ pub fn corners(
     pose: &Isometry3<f64>,
     noise: f64,
     random: &mut Random,
-) -> Vec<Sight> {
+) -> Vec<Corner> {
     let (w, h) = (f64::from(lens.width), f64::from(lens.height));
     board
         .corners()
@@ -110,8 +111,8 @@ pub fn corners(
                 return None;
             }
             let p = project(lens, screen, pose, screen_point)?;
-            (p.x > 8.0 && p.y > 8.0 && p.x < w - 9.0 && p.y < h - 9.0).then(|| Sight {
-                screen: screen_point,
+            (p.x > 8.0 && p.y > 8.0 && p.x < w - 9.0 && p.y < h - 9.0).then(|| Corner {
+                id: (c, r),
                 pixel: p + Vector2::new(random.normal(), random.normal()) * noise,
             })
         })
