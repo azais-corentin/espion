@@ -3,6 +3,7 @@
 //! triangulates the markers with the rig's calibration and tracks them in 3D.
 //!
 //! - [`link`]: board addresses, interfaces and discovery.
+//! - [`client`]: one board's camera stream, for a program that shows or measures its pictures.
 //! - [`record`]: recordings of every datagram with its arrival time.
 //! - [`pipeline`]: datagrams in, tracked markers out, with each board's health.
 //! - [`ambient`]: each camera's ambient IR spots, learnt from its dark frames and masked.
@@ -21,6 +22,7 @@
 
 pub mod ambient;
 pub mod calibrate;
+pub mod client;
 pub mod clock;
 pub mod group;
 pub mod jpeg;

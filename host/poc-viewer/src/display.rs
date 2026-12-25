@@ -20,7 +20,7 @@ use eframe::{
     egui_wgpu::{self, wgpu},
 };
 use espion_proto::cam::Encoding;
-use poc_viewer::net::Frame;
+use espion_server::client::Frame;
 
 const SHADER: &str = r"
 struct U {

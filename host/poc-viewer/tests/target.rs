@@ -9,10 +9,10 @@ use std::{
 };
 
 use espion_proto::cam::{Encoding, StreamSettings};
+use espion_server::client::{BlobFrame, Client};
 use espion_sim::board;
 use poc_viewer::{
     fake::{FakeCamera, FakeConfig},
-    net::{BlobFrame, Client},
     screen_target::{
         Target,
         check::Report,

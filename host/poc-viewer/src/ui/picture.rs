@@ -13,9 +13,9 @@ use eframe::egui::{
     pos2, vec2,
 };
 use espion_proto::cam::Encoding;
+use espion_server::client::{BlobFrame, Frame};
 use poc_viewer::{
     blobs::{TrailPoint, px},
-    net::{BlobFrame, Frame},
     screen_target::check::{FrameMatch, Place},
 };
 

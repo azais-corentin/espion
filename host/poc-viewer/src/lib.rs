@@ -3,12 +3,11 @@
 //!
 //! The library holds everything but the window, so the tests run it without one:
 //!
-//! - [`net`]: the network thread: requests with retry, polling, chunk reassembly, the newest
-//!   complete frame, statistics.
+//! The camera's client (requests, whole frames, statistics) is `espion_server::client`.
+//!
 //! - [`fake`]: a fake camera that speaks the protocol (`--fake`, the `poc-fake-cam` binary,
 //!   the tests): the board engine of `espion_sim::board` seeing this crate's scenes. The
 //!   camera settings' checks with the `ov9281` driver are `espion_sim::board::camera`.
-//! - [`jpeg`]: JPEG frames: the header check and decoding to RAW8.
 //! - [`decode`]: the decoding stage between the network thread and the window (JPEG decoded
 //!   off the UI thread, only what can be shown).
 //! - [`stream`]: the stream settings as the window edits them: the JPEG quality set by hand,
@@ -21,15 +20,11 @@
 //!   board makes itself.
 //! - [`screen_target`]: the screen target: a page that draws simulated markers on a screen in front
 //!   of the camera, the calibration of that screen on the sensor and the check of the blobs.
-//! - [`ptp`]: the board's PTP figures over its last states (the offset from the master, the
-//!   PPS capture spacing).
 
 pub mod blobs;
 pub mod decode;
 pub mod echo;
 pub mod fake;
-pub mod net;
-pub mod ptp;
 pub mod screen_target;
 pub mod stream;
 pub mod timing;

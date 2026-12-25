@@ -14,6 +14,8 @@ use espion_proto::cam::{
     JPEG_QUALITY_MAX, JPEG_QUALITY_MIN, Op, Origin, PpsMode, PtpPort, PtpRollover, PtpSource,
     PtpTransport, Readout, TestPattern,
 };
+use espion_server::client::ptp::PTP_STATES;
+use espion_server::client::{BlobFrame, Client, Command, RETRY_INTERVAL, Stats};
 use espion_server::link::addr;
 use espion_sim::board::{self, camera};
 use poc_viewer::{
@@ -21,8 +23,6 @@ use poc_viewer::{
     decode::{DecodeStats, Decoder, Picture},
     echo::Echoes,
     fake::FakeCamera,
-    net::{BlobFrame, Client, Command, RETRY_INTERVAL, Stats},
-    ptp::PTP_STATES,
     screen_target::{
         Target,
         check::Report,
@@ -299,7 +299,7 @@ impl App {
             client.camera(),
             client.local_addr(),
             client.rcvbuf(),
-            poc_viewer::net::RCVBUF_REQUEST
+            espion_server::client::RCVBUF_REQUEST
         );
         let adopt = setup.init_camera.is_none();
         if let Some(c) = setup.init_camera {

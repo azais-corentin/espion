@@ -1,11 +1,11 @@
 //! The board's PTP state over its last states ([`State::ptp`], one per answered request, so
 //! one per poll at rest): the offset from the master and the PPS capture spacing, which one
-//! state alone shows only as its last value. The network thread feeds it, the window shows
+//! state alone shows only as its last value. The client feeds it, a window shows
 //! its [`PtpSummary`].
 
 use espion_proto::cam::PtpState;
 
-/// States the summary covers: 30 s of polls (`net::POLL_INTERVAL`, 250 ms).
+/// States the summary covers: 30 s of polls ([`POLL_INTERVAL`](super::POLL_INTERVAL), 250 ms).
 pub const PTP_STATES: usize = 120;
 
 /// The offset from the master over the states that carried one.

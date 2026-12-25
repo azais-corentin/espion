@@ -47,7 +47,7 @@ use std::{
 
 use espion_proto::cam::{DetectTiming, State};
 
-use crate::net::{BlobFrame, BoardFrame};
+use espion_server::client::{BlobFrame, BoardFrame};
 
 /// Samples older than this are forgotten.
 pub const WINDOW: Duration = Duration::from_secs(2);

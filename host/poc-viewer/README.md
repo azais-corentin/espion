@@ -21,11 +21,11 @@ trails and their statistics, and serves a **screen target** page (simulated mark
 held in front of the camera) to check the detection against a known answer (below). Not part of
 the product.
 
-- `src/net.rs`: the network thread: one request in flight, repeated every 200 ms until answered,
-  a poll every 250 ms (which keeps the board's stream alive), chunk reassembly into the newest
-  complete frame, the last 1024 blob frames, statistics.
-- `src/ptp.rs`: the board's PTP figures over its last 120 states (30 s of polls): the offset
-  from the master (min, max, mean) and the PPS capture spacing.
+- The camera's client is `espion-server`'s `client` module: one request in flight, repeated every
+  200 ms until answered, a poll every 250 ms (which keeps the board's stream alive), chunk
+  reassembly into the newest complete frame, the last 1024 blob frames, statistics, and the
+  board's PTP figures over its last 120 states (30 s of polls): the offset from the master
+  (min, max, mean) and the PPS capture spacing.
 - `src/blobs.rs`: the markers as the window shows them: the blob frames of the last seconds,
   the statistics of one marker (mean, spread, detection rate) and the trails.
 - `src/camera.rs`: the board's checks of a `SetCamera`, run here as the user edits, so the

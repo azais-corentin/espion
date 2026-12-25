@@ -9,7 +9,8 @@ use std::{
 
 use anyhow::{Context, Result};
 use eframe::egui;
-use poc_viewer::{blobs::MarkerStats, decode::DecodeStats, net::Stats, timing::Snapshot};
+use espion_server::client::Stats;
+use poc_viewer::{blobs::MarkerStats, decode::DecodeStats, timing::Snapshot};
 
 use crate::{
     display::{Shown, UploadTiming},

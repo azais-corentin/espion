@@ -53,6 +53,7 @@ as the true rig `espion-sim record --rig-out` writes.
 |---|---|
 | `link` | Addresses, interfaces, discovery (ICMPv6 echo to `ff02::1` every 300 ms for 0.9 s, then the camera port of every node that answered; a node on several networks once, by a wired one if there is one) |
 | `session` | The live session: one socket for every board, one request in flight per board, repeated every 200 ms, a poll every 250 ms; each board set up from its state (frames off, the calibrated window or 640 × 400 binned at 120 Hz, detection on), a refused change or another protocol version reported. With `set_video`, the pictures too (below) |
+| `client` | One board's camera stream for a program that shows or measures its pictures (`poc-viewer`, `espion-lens`), apart from the tracking session: its own socket and thread, one request in flight, the newest whole frame, the last blob frames, statistics with the board's PTP figures |
 | `video`, `jpeg` | The pictures put back together from their chunks, each with its own frame's blobs, the newest kept; bandwidth, pictures whole and cut; the JPEG decoder |
 | `pipeline` | Datagrams in, tracked frames out: boards known by MAC, their health, the rig's camera per board |
 | `clock` | Network time placed on the host's clock: the smallest (arrival − send) over 2 s, the send time being the capture plus the frame's end plus the board's `queued_us` |

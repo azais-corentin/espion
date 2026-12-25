@@ -3,7 +3,7 @@
 //!
 //! Only what can be shown is decoded. The stage holds at most one picture ready for the
 //! window; while it waits there, nothing is decoded and the network thread keeps only the
-//! newest complete frame (replacing older ones, [`Stats::frames_replaced`](crate::net::Stats)).
+//! newest complete frame (replacing older ones, [`Stats::frames_replaced`](espion_server::client::Stats)).
 //! When the window takes the picture, the stage takes the newest frame and decodes it, so the
 //! next picture is the newest frame that arrived, and frames replaced meanwhile are never
 //! decoded. A frame that fails to decode is counted and dropped. The network thread never
@@ -21,7 +21,7 @@ use std::{
 use espion_proto::cam::Encoding;
 use espion_server::jpeg;
 
-use crate::net::{Client, Frame};
+use espion_server::client::{Client, Frame};
 
 /// A frame ready to show: RAW8 or RAW10 as the display takes them.
 #[derive(Debug)]

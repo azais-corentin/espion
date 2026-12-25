@@ -13,13 +13,13 @@ use espion_proto::cam::{
     JPEG_QUALITY_MAX, JPEG_QUALITY_MIN, JpegRefusal, MAX_DATAGRAM, Message, Op, Readout, Request,
     STREAM_TIMEOUT_MS, State, StreamSettings, TestPattern, auto_exposure_cap,
 };
+use espion_server::client::{BlobFrame, Client, Command, Frame, Stats};
 use espion_sim::board::{self, camera};
 use espion_vision::auto;
 use poc_viewer::{
     blobs::px,
     decode::Decoder,
     fake::{self, FakeCamera, FakeConfig},
-    net::{BlobFrame, Client, Command, Frame, Stats},
 };
 
 const WAIT: Duration = Duration::from_secs(10);

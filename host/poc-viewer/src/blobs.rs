@@ -9,7 +9,7 @@ use std::collections::VecDeque;
 
 use espion_proto::cam::SUBPIXEL;
 
-use crate::net::BlobFrame;
+use espion_server::client::BlobFrame;
 
 /// Most blob frames held: a minute at the sensor's fastest rate.
 pub const MAX_FRAMES: usize = 40_000;

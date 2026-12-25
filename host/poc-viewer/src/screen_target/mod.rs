@@ -31,12 +31,10 @@ use std::{
 
 use espion_proto::cam::{CameraSettings, DetectSettings, Encoding, Format, State};
 
-use crate::{
-    blobs::px,
-    net::{BlobFrame, Command, Frame},
-};
+use crate::blobs::px;
 use calib::{Action, Calibration, Fit, Poll};
 use check::{Check, Seen};
+use espion_server::client::{BlobFrame, Command, Frame};
 use link::{Content, FromPage, Scene, ToPage};
 use server::{Hub, PageEvent, PageEventKind, Server};
 

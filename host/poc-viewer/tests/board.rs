@@ -1,4 +1,4 @@
-//! The viewer's network layer ([`poc_viewer::net::Client`]) against a real board. Ignored by
+//! The viewer's network layer ([`espion_server::client::Client`]) against a real board. Ignored by
 //! default: run them with the board on this computer's own port or on its network, found on
 //! whichever interface it answers (`POC_CAMERA` overrides the address, default the discovery
 //! group `[ff02::1]:5009`: the first board that answers). Written for the proof of concept
@@ -83,13 +83,13 @@ use espion_proto::cam::{
     Message, Op, Origin, PpsMode, PtpPort, PtpState, Readout, Reply, Request, STREAM_TIMEOUT_MS,
     State, StreamSettings, TestPattern, auto_exposure_cap, chunk_count,
 };
+use espion_server::client::{BlobFrame, Client, Command, Frame, Stats};
 use espion_server::jpeg;
 use espion_server::link::addr;
 use espion_sim::board::camera;
 use poc_viewer::{
     blobs::Markers,
     decode::Decoder,
-    net::{BlobFrame, Client, Command, Frame, Stats},
     screen_target::{
         Target,
         ids::{self, Identities},

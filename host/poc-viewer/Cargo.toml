@@ -27,7 +27,6 @@ ov9281.workspace  = true
 png.workspace     = true
 serde             = { workspace = true, features = ["std"] }
 serde_json.workspace = true
-socket2.workspace = true
 tokio             = { workspace = true, features = ["rt", "sync"] }
 
 [dev-dependencies]

@@ -1,5 +1,6 @@
-//! The viewer's network thread: requests with retry, polling, chunk reassembly, the newest
-//! complete frame, statistics.
+//! The camera stream of one board, for a program that shows or measures its pictures: requests
+//! with retry, polling, chunk reassembly, the newest complete frame, statistics. The tracking
+//! session ([`crate::session`]) has its own link to the boards.
 //!
 //! One thread owns the socket (std, blocking with a short timeout). It sends one request at a
 //! time and repeats it every [`RETRY_INTERVAL`] until the matching response arrives; requests
@@ -39,15 +40,17 @@ use std::{
     time::{Duration, Instant},
 };
 
+use crate::link::{addr, find::Finder};
 use espion_proto::cam::{
     Blob, CamError, CameraSettings, DetectSettings, DetectTiming, Encoding, Format, FrameBlobs,
     FrameChunk, FrameTiming, MAX_DATAGRAM, Message, Op, Reply, Request, Response, State,
     StreamSettings, chunk_count,
 };
-use espion_server::link::{addr, find::Finder};
 use socket2::{Domain, Protocol, Socket, Type};
 
-use crate::ptp::{PtpHistory, PtpSummary};
+pub mod ptp;
+
+use ptp::{PtpHistory, PtpSummary};
 
 /// Sequence number of the state requests sent to the discovery group: never one of a request
 /// in flight, so their answers only find the board.
@@ -338,7 +341,7 @@ impl Client {
         };
         let tstop = stop.clone();
         let thread = thread::Builder::new()
-            .name("poc-viewer-net".into())
+            .name("camera-client".into())
             .spawn(move || worker.run(&tstop))?;
         Ok(Self {
             shared,
