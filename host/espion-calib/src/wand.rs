@@ -144,9 +144,9 @@ mod tests {
 
     #[test]
     fn the_printed_wands_file_reads_as_its_drawing() {
-        let w = Wand::parse(include_str!("../../../hardware/wand/wand-10cm.toml")).unwrap();
-        assert!((w.distance(Wand::LONG, Wand::SHORT) - 0.100).abs() < 1e-3);
-        assert!((w.distance(Wand::ORIGIN, Wand::SIDE) - 0.075).abs() < 1e-3);
+        let w = Wand::parse(include_str!("../../../hardware/wand/wand-24cm.toml")).unwrap();
+        assert!((w.distance(Wand::LONG, Wand::SHORT) - 0.240).abs() < 1e-3);
+        assert!((w.distance(Wand::ORIGIN, Wand::SIDE) - 0.135).abs() < 1e-3);
     }
 
     #[test]

@@ -75,7 +75,7 @@ enum Command {
         /// Calibrate from this recording (all of it) instead of live.
         #[arg(long)]
         replay: Option<PathBuf>,
-        /// The wand's measured size (TOML, `hardware/wand/wand-10cm.toml`); default: the 40 cm wand.
+        /// The wand's measured size (TOML, `hardware/wand/wand-24cm.toml`); default: the 40 cm wand.
         #[arg(long, value_name = "FILE")]
         wand: Option<PathBuf>,
         /// Where to write the calibration (TOML).

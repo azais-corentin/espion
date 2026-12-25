@@ -73,7 +73,7 @@ struct Args {
     /// Where "Save rig" writes the calibration (default: the `--rig` file, else `rig.toml`).
     #[arg(long, value_name = "FILE")]
     rig_out: Option<PathBuf>,
-    /// The wand's measured size (TOML, `hardware/wand/wand-10cm.toml`); default: the 40 cm wand,
+    /// The wand's measured size (TOML, `hardware/wand/wand-24cm.toml`); default: the 40 cm wand,
     /// the simulation's.
     #[arg(long, value_name = "FILE", conflicts_with = "sim")]
     wand: Option<PathBuf>,

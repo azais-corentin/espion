@@ -31,7 +31,7 @@ espion-server run --rig rig.toml [--boards ADDR,...] [--record session.esrec] [-
 espion-server replay session.esrec --rig rig.toml [--realtime] [--truth t.estruth [--world-from wand.estruth]]
 # A wand session, live or recorded, solved into the rig's calibration.
 # --wand: the wand's measured size, for another than the 40 cm one (hardware/wand).
-espion-server calibrate [--boards ADDR,...] [--replay wand.esrec] [--wand wand-10cm.toml] --out rig.toml [--seconds S]
+espion-server calibrate [--boards ADDR,...] [--replay wand.esrec] [--wand wand-24cm.toml] --out rig.toml [--seconds S]
 ```
 
 Against the simulation (`espion-sim`, which writes the same `.esrec` files):
