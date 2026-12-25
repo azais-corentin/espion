@@ -62,6 +62,8 @@ scopes = [
   "sim",
   # host/espion-bringup: updates, logs and status of cam-p4 boards, and the bring-up's checks.
   "bringup",
+  # host/espion-lens: a camera's lens measured by hand in front of a screen.
+  "lens",
   # host/poc-viewer: bench viewer, fake camera and screen target for the camera stream.
   "poc-viewer",
   # flake.nix, flake.lock and the dev shell.

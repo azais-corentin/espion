@@ -1,0 +1,17 @@
+[package]
+name = "espion-lens"
+description = "Measures a camera's lens by hand: the camera is moved in front of a screen that shows a coded chessboard, a phone shows the progress"
+version      = "0.1.0"
+edition.workspace      = true
+rust-version.workspace = true
+license.workspace      = true
+repository.workspace   = true
+publish.workspace      = true
+
+[dependencies]
+calib-targets-puzzleboard.workspace = true
+chess-corners.workspace = true
+nalgebra.workspace = true
+
+[lints]
+workspace = true

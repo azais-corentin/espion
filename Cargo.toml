@@ -52,6 +52,8 @@ serde        = { version = "1.0.229", default-features = false, features = ["der
 addr2line          = "0.27"
 anyhow             = "1.0.104"
 axum               = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "ws"] }
+calib-targets-puzzleboard = "=0.18.2"
+chess-corners      = "=2.2.1"
 clap               = { version = "4.6.7", features = ["derive"] }
 eframe             = "0.37.0"
 jpeg-encoder       = "0.7.1"
@@ -100,4 +102,23 @@ opt-level = 3
 
 # The server's pipeline runs whole simulated sessions in the tests.
 [profile.dev.package.espion-server]
+opt-level = 3
+
+# The lens measurement renders and solves whole sessions in the tests.
+[profile.dev.package.espion-lens]
+opt-level = 3
+
+[profile.dev.package.chess-corners]
+opt-level = 3
+
+[profile.dev.package.chess-corners-core]
+opt-level = 3
+
+[profile.dev.package.projective-grid]
+opt-level = 3
+
+[profile.dev.package.calib-targets-chessboard]
+opt-level = 3
+
+[profile.dev.package.calib-targets-puzzleboard]
 opt-level = 3
