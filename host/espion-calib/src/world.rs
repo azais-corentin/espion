@@ -30,6 +30,8 @@ pub struct WorldOptions {
     /// Shortest stillness that counts as lying on the floor, seconds.
     pub still_seconds: f64,
     /// Largest movement of any marker during the stillness, metres.
+    /// Above the noise of one frame's wand pose: with 0.1 px of blob noise the markers of a wand
+    /// at rest 3 m away are up to 4 mm off.
     pub still_m: f64,
     /// Longest gap between frames of the wand within one spell, seconds.
     pub max_gap_s: f64,
@@ -43,7 +45,7 @@ impl Default for WorldOptions {
         Self {
             frame_rate: 120.0,
             still_seconds: 1.0,
-            still_m: 0.002,
+            still_m: 0.005,
             max_gap_s: 0.25,
             up_from_gravity: false,
         }

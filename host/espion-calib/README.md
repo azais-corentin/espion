@@ -15,7 +15,7 @@ pose, then kept up while tracking. Host only.
 | `select` | At most K frames (2500 by default), spread over each camera's image grid and over the wand's looks in it (bar direction, which side SIDE is on, bar length) |
 | `ba` | The bundle adjustment: per camera fx, fy, cx, cy, k1, k2, k3, p1, p2 and pose, per frame the wand's 6-DoF pose; Huber loss; any intrinsic can be held (`Fixed`: focal, fy = fx, principal point, k1, k2, k3, p1 and p2); camera 0's pose held (gauge) |
 | `coverage` | Per camera, the image cells the wand has visited and the reprojection RMS of the frames since the last solve, updated as frames come |
-| `world` | Up from the floor wand's plane, checked against the cameras' gravity (rotated by their solved orientations, averaged), which also says which side is up (`WorldOptions::up_from_gravity` takes up from gravity instead); the floor wand found as the wand still for 1 s, the lowest such spell; origin at its `ORIGIN` marker lowered by the sphere's radius, +x towards `SHORT`, +y towards `SIDE` |
+| `world` | Up from the floor wand's plane, checked against the cameras' gravity (rotated by their solved orientations, averaged), which also says which side is up (`WorldOptions::up_from_gravity` takes up from gravity instead); the floor wand found as the wand still (within 5 mm) for 1 s, the lowest such spell; origin at its `ORIGIN` marker lowered by the sphere's radius, +x towards `SHORT`, +y towards `SIDE` |
 | `refine` | Online refinement of the extrinsics from ordinary tracked markers (sightings of 3D points), intrinsics fixed; the cameras' mean centre, spread and mean orientation put back afterwards, so repeated refinements cannot drift. Refused (`RefineError`, the rig kept) unless the points support it: 30 distinct places or more (3 cm clusters), not in a plane (thinnest spread 5 cm or more), every camera seeing 10 of them in 4 of the 16 cells of its image; the fit leaves one place in five out and must lower their reprojection RMS by 2 %; no camera may move more than 10 cm or turn more than 3° |
 | `drift` | Per camera an EWMA of the squared reprojection error against the baseline after calibration; flag at 2× the baseline or above 0.3 px, and at once on a bump-counter change |
 | `geom` | Rotation vectors, triangulation of rays, rigid and similarity fits, SplitMix64 |
@@ -83,23 +83,27 @@ simulated script leaves the floor camera's image half covered, and its corners a
 Over seeds 3–6 with 100 s of waving, the worst distortion over the window was 0.06–0.10 px. The
 live coverage figure is what tells the operator to go on waving.
 
-### The 10 cm wand
+### Wand size
 
-The [printed wand](../../hardware/wand/README.md) has the same proportions at a quarter of the size. espion-sim waves
-the 40 cm one, so this was measured with a changed copy of it, not by a test here: three cameras at the same
-distance from the middle of the floor, 35° up, 100 s of waving 0.35 to 2.75 m from the cameras, nominal f, seed 5. Worst camera:
+Measured with a changed copy of the synthetic rig below, not by a test here: three cameras 60° apart at the same distance from
+the middle, 100 s of waving and 2 s in each corner of each image, 16 mm balls placed σ 0.1 mm off their told places, blob noise
+0.05 px, nominal f. The worst camera's position after the best rigid alignment, median of 9 seeds:
 
-| Distance | 0.6 m | 1.2 m | 1.6 m | 2.0 m | 2.5 m | 3.0 m |
-|---|---|---|---|---|---|---|
-| Focal length | 0.010 % | 0.013 % | 0.019 % | 0.020 % | 0.015 % | 0.011 % |
-| Position in the world frame | 0.04 mm | 0.16 mm | 0.15 mm | 0.36 mm | 0.27 mm | 1.4 mm |
-| Scale | 0.0003 % | 0.003 % | 0.002 % | 0.009 % | 0.005 % | 0.007 % |
+| Bar, SIDE | 2 m | 2.5 m | 3 m |
+|---|---|---|---|
+| 100, 75 mm | 0.82 mm | 0.95 mm | 1.43 mm |
+| 150, 112 mm | 0.52 mm | 0.53 mm | 0.91 mm |
+| 180, 135 mm | 0.37 mm | 0.37 mm | 0.43 mm |
+| 200, 135 mm | 0.29 mm | 0.34 mm | 0.50 mm |
+| 240, 135 mm ([the printed wand](../../hardware/wand/README.md)) | 0.25 mm | 0.35 mm | 0.43 mm |
+| 240, 180 mm | 0.25 mm | 0.38 mm | 0.43 mm |
 
-- In the default room (cameras in the corners of 4 × 4 m) it does not calibrate: no two cameras see it together enough.
-- Lying on the floor it must be turned so that two cameras see its four spheres apart; at some angles two of them merge
-  and there is no world frame.
-- Its size counts: LONG and SIDE each 0.1 mm longer than told gives 0.12 % of scale, 0.3 mm gives 0.36 %. Hence the file
-  with its measured size.
+- The balls' places cost more than the blob noise: twice the noise changes little, and the error falls as the bar grows. Hence the
+  file with the wand's measured size.
+- The T's proportions hardly count. Neither does the fourth ball, for accuracy (Cramér-Rao bound, a triangle against the T):
+  it is there to recognise the wand in one image.
+- With 0.1 px of noise a wand of 240 mm at rest 3 m away reads up to 4 mm off in single frames, so the floor search allows 5 mm
+  (`WorldOptions::still_m`, `tests/floor.rs`); with 2 mm it found the floor in 2 runs of 9.
 
 ### Synthetic rig (`tests/solve.rs`)
 
