@@ -13,7 +13,7 @@ use espion_proto::cam::{CameraSettings, DARK_EVERY, LedStatus, Op};
 use espion_server::{
     link::find,
     pipeline::{Config, Pipeline, TrackedFrame},
-    session::Session,
+    session::{Pictures, Session},
 };
 
 /// Steps for `time`. `false`, with the LEDs off, if a board got too hot or fell silent.
@@ -88,7 +88,11 @@ fn the_real_boards_light_their_frames() {
         }
         assert!(run(&mut session, Duration::from_secs(1), |_| {}));
     }
-    session.set_video(var("ESPION_PICTURES").is_some());
+    session.set_video(if var("ESPION_PICTURES").is_some() {
+        Pictures::Live
+    } else {
+        Pictures::None
+    });
     session.set_leds(true);
     let mut shown = Instant::now();
     let cool = run(&mut session, Duration::from_secs(3), |_| {});
@@ -131,7 +135,7 @@ fn the_real_boards_light_their_frames() {
     if let Some(dir) = var("ESPION_PICTURES") {
         for b in &after {
             if let Some(p) = &b.picture {
-                std::fs::write(format!("{dir}/{}.jpg", b.mac), &p.jpeg).unwrap();
+                std::fs::write(format!("{dir}/{}.jpg", b.mac), &p.data).unwrap();
             }
         }
     }

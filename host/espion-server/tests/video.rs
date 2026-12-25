@@ -13,10 +13,9 @@ use std::{
 use espion_calib::Rig;
 use espion_proto::cam::{CameraSettings, Op, TestPattern};
 use espion_server::{
-    jpeg,
     link::find,
     pipeline::{Config, Pipeline},
-    session::{Session, share_kbps},
+    session::{Pictures, Session, share_kbps},
 };
 use espion_sim::sim::{
     self,
@@ -171,7 +170,7 @@ fn a_noisy_board_keeps_to_its_share_and_the_pictures_come_with_their_blobs() {
         None,
     )
     .unwrap();
-    session.set_video(true);
+    session.set_video(Pictures::Live);
     run(&mut session, Duration::from_secs(2));
     let links: Vec<_> = session.links().collect();
     assert!(
@@ -193,11 +192,11 @@ fn a_noisy_board_keeps_to_its_share_and_the_pictures_come_with_their_blobs() {
     let mut pixels = Vec::new();
     for b in session.pipeline().boards() {
         let p = b.picture.as_ref().expect("a picture");
-        jpeg::decode(&p.jpeg, p.width, p.height, &mut pixels).unwrap();
+        p.pixels(&mut pixels).unwrap();
         assert_eq!(p.spots.as_ref().expect("its blobs").frame, p.frame);
     }
     // Off again: the pictures stop, and nothing stale stays.
-    session.set_video(false);
+    session.set_video(Pictures::None);
     run(&mut session, Duration::from_secs(2));
     assert!(
         session
@@ -215,7 +214,7 @@ fn the_real_boards_share_the_link() {
     let boards = find::discover().unwrap();
     let pipeline = Pipeline::new(Config::default(), Rig::default());
     let mut session = Session::new(&boards, pipeline, None).unwrap();
-    session.set_video(true);
+    session.set_video(Pictures::Live);
     session.set_room_light(true);
     // The set-up, then the exposure and the quality settling (from the lowest, after a run of
     // this test that was stopped).

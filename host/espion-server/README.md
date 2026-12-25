@@ -5,8 +5,8 @@ the camera boards, sets them up and keeps them sending over the camera stream of
 `espion-proto` ([docs/protocol.md](../../docs/protocol.md)), groups their blobs by frame `k`
 ([docs/timing.md](../../docs/timing.md)), triangulates the markers with the rig's calibration
 (`espion-calib`), tracks them in 3D, calibrates the rig with the T wand and keeps the
-calibration up. Every datagram can be recorded and replayed through the same code, except the
-boards' live pictures, which are only shown.
+calibration up. Every datagram, the boards' pictures included, can be recorded and replayed
+through the same code.
 
 ```mermaid
 flowchart LR
@@ -32,6 +32,9 @@ espion-server replay session.esrec --rig rig.toml [--realtime] [--truth t.estrut
 # A wand session, live or recorded, solved into the rig's calibration.
 # --wand: the wand's measured size, for another than the 40 cm one (hardware/wand).
 espion-server calibrate [--boards ADDR,...] [--replay wand.esrec] [--wand wand-24cm.toml] --out rig.toml [--seconds S]
+# A take: whether its pictures give the boards' blobs back, and its content as plain files.
+espion-server check TAKE
+espion-server export TAKE --out FOLDER
 ```
 
 Against the simulation (`espion-sim`, which writes the same `.esrec` files):
@@ -62,7 +65,8 @@ as the true rig `espion-sim record --rig-out` writes.
 | `reconstruct` | Predictions claim their blobs (4 px), the blobs left are paired by rays passing within 1 cm and supported by the other cameras (3 px); each point's views checked (below) |
 | `triangulate` | Linear (DLT on undistorted rays), then Gauss-Newton on the pixel residuals through the full camera model, Huber at 1 px |
 | `track3d` | Constant velocity, nearest pairs first within an 8 cm gate growing as ½·20 m/s²·t² for a track unseen for t; confirmed after 3 points in 5 frames; coasts 0.25 s |
-| `record`, `replay` | The `.esrec` format (in `record.rs`) and its replay at the recorded arrival times |
+| `take` | Recordings kept to be used again (below) |
+| `record`, `replay` | The `.esrec` format (in `record.rs`), written on a thread of its own that never holds up the session, and its replay at the recorded arrival times |
 | `calibrate` | The wand session fed from the pipeline (progress, solve) and the online upkeep (drift, bump, refinement); the solver is `espion-calib`'s |
 | `score` | Markers against the simulation's truth: nearest pairs within 5 cm, misses (true markers seen by two cameras or more), ghosts (markers seen in the frame matching nothing), stray predictions (coasting markers matching nothing), ID switches |
 
@@ -87,6 +91,36 @@ Measured on the boards: [cam-p4](../../firmware/cam-p4/README.md#camera-stream-o
 15.5× gain) instead of the markers, whose exposure leaves a room black. Large areas near the
 detection threshold can then cost a board some frames' blobs. `Session::finish` gives the exposure
 back; a program that is killed leaves it.
+
+## Takes
+
+A take (`take`, made from [espion-viewer](../espion-viewer/README.md)) is a folder with all that was received and
+what is needed to use it again:
+
+| File | What |
+|---|---|
+| `recording.esrec` | Every datagram: blobs, pictures, the boards' states (exposure, threshold, clock, gravity, temperature) |
+| `take.toml` | Its kind and date, the lens, and per camera the frames, missing frames and pictures |
+| `wand.toml`, `rig.toml` | The wand's measured size; the calibration in force, or the one the take gave |
+
+| Kind | Pictures | What for |
+|---|---|---|
+| `wand` | Every frame (120/s), JPEG at quality 95 or what the link allows | The calibration session |
+| `wand-check` | The same | A second session, never calibrated from: it checks a calibration |
+| `exact-pixels` | RAW8 at what the link allows (13/s with three boards on 100 Mbit/s) | What JPEG may hide; the real shape of a spot |
+| `empty-room` | Every frame, JPEG | LEDs lit, then dark: reflections and ambient light |
+
+On simulated spots, JPEG at quality 95 moves a blob's centre by 0.004 to 0.011 px, less than the sensor's noise.
+On three real boards every picture arrived, at quality 86 and 16 Mbit/s per board (330 MB a minute in all). A
+board's detector gives up on a frame when much of it is bright (3 % of them with a person close by): its picture is
+recorded all the same, so its blobs can be found later.
+`check` finds the blobs again in the pictures with the board's own detector and threshold and compares them with the
+board's: a change of the detector starts from there. `replay` and `calibrate --replay` take a take's
+`recording.esrec`.
+
+A recording is read only by a program with its protocol version (`take.toml` names it). **Before a version change,
+`export` the takes with the old program**: `frames.csv` and `blobs.csv` (full precision), `states.jsonl` and
+`pictures/` (`.jpg` as received, or `.pgm`) per camera need none of our code.
 
 ## IR LEDs
 
@@ -175,7 +209,8 @@ the pipeline does not use the board IDs; the variant was removed.
 
 `cargo test -p espion-server`: unit tests of every module; `sim_tracking` (the runs above,
 replay equality, the recording format against `espion-sim`'s writer, the latency estimate);
-`sim_calibrate` (calibration end to end and the knocked camera); `live_session` (UDP on
+`sim_calibrate` (calibration end to end and the knocked camera); `take` (a take has every frame with its
+picture and replays as it ran, its blobs found again in its pictures, its export); `live_session` (UDP on
 loopback against the simulation's boards); `video` (the pictures, their blobs and the shares with one
 board filming noise; its ignored test measures the shares on the real boards); `sync` (ignored, on the real
 boards: their frames start together and their clocks agree). The simulation runs optimised in dev builds (root

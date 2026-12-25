@@ -22,9 +22,11 @@ mod health;
 mod history;
 mod ident;
 mod orbit;
+mod recordings;
 mod scene3d;
 mod session;
 mod stepper;
+mod takes;
 mod theme;
 mod truth;
 mod widgets;
@@ -36,7 +38,6 @@ use std::{
     net::{Ipv6Addr, SocketAddr},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, mpsc},
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -46,7 +47,7 @@ use espion_calib::{Rig, Wand, file as calib_file, wand::WandError};
 use espion_server::{
     link::find,
     pipeline::{Config, Pipeline},
-    record::{self, Reader, Writer},
+    record::{Reader, Recorder},
 };
 use espion_sim::sim::{
     self,
@@ -55,7 +56,7 @@ use espion_sim::sim::{
     truth::read_truth,
 };
 
-use crate::worker::{Mode, Source, View};
+use crate::worker::{Mode, Record, Source, View};
 
 /// The tracked markers of the espion rig: live from the boards, or from a recording.
 #[derive(Debug, Parser)]
@@ -95,9 +96,13 @@ struct Args {
     /// Start the replay paused (then play or step it frame by frame).
     #[arg(long, requires = "replay")]
     paused: bool,
-    /// Record every datagram of the live session into this file.
-    #[arg(long, conflicts_with = "replay")]
+    /// Record the whole live session into this file, in place of takes.
+    #[arg(long, conflicts_with_all = ["replay", "takes"])]
     record: Option<PathBuf>,
+    /// Where the takes recorded from the window go, a folder each (default: `espion-recordings` in
+    /// the home folder).
+    #[arg(long, value_name = "FOLDER", conflicts_with = "replay")]
+    takes: Option<PathBuf>,
 }
 
 /// The scenario of `--sim` without a file: the default rig with dark frames and two static
@@ -271,20 +276,21 @@ fn source(args: Args, calibrated: bool) -> Result<(Source, Mode)> {
     let record = args
         .record
         .map(|p| -> Result<_> {
-            let f = File::create(&p).map_err(|e| file_error("--record", &p, "cannot create", e))?;
-            let header = record::Header {
-                protocol: espion_proto::VERSION,
-                start_unix_us: SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .map_or(0, |d| d.as_micros() as u64),
-            };
-            let writer = Writer::new(f, header)
-                .map_err(|e| file_error("--record", &p, "cannot write", e))?;
-            Ok((p, writer))
+            let r =
+                Recorder::create(&p).map_err(|e| file_error("--record", &p, "cannot create", e))?;
+            Ok((p, r))
         })
         .transpose()?;
     let recording = record.as_ref().map(|(p, _)| p.clone());
-    let record = record.map(|(_, w)| w);
+    let record = match record {
+        Some((_, r)) => Record::Whole(r),
+        None => Record::Takes(match args.takes {
+            Some(p) => p,
+            None => std::env::home_dir()
+                .context("no home folder: give --takes")?
+                .join("espion-recordings"),
+        }),
+    };
     if let Some(scenario) = args.sim {
         let cfg = match scenario {
             Some(p) => {

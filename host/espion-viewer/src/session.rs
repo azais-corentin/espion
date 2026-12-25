@@ -11,6 +11,7 @@ use crate::{
     calib::CalibCommand,
     fmt,
     ident::Ident,
+    recordings,
     theme::{self, AMBER, BODY, CAPTION, LINE, OK, RAISED, TEXT, TEXT_DIM, TEXT_FAINT, Tone},
     truth::{SimCommand, WandPhase},
     widgets::{self, Check, Icon, Kind},
@@ -28,7 +29,18 @@ pub fn show(
     send: &mut dyn FnMut(Command),
 ) {
     ui.spacing_mut().item_spacing.y = 10.0;
-    calibration(ui, view, ident, s, send);
+    // The wand recorded, its calibration comes before the next recording.
+    let solve_first =
+        view.calib.session && view.takes.as_ref().is_some_and(|t| t.running.is_none());
+    if solve_first {
+        calibration(ui, view, ident, s, send);
+    }
+    if let Some(t) = &view.takes {
+        recordings::show(ui, view, t, !solve_first, send);
+    }
+    if !solve_first {
+        calibration(ui, view, ident, s, send);
+    }
     if !view.rig.cameras.is_empty() {
         refine(ui, view, send);
     }
@@ -253,20 +265,24 @@ fn summary(ui: &mut Ui, view: &View, s: &mut UiState, send: &mut dyn FnMut(Comma
     };
     widgets::text(ui, text, TEXT);
     let enough = view.boards.len() >= MIN_CAMERAS;
-    let b = widgets::button(
-        ui,
-        "Start a new wand session",
-        Some(Icon::Play),
-        Kind::Secondary,
-        enough && !cal.solving,
-    );
-    let b = if enough {
-        b.on_hover_text("Calibrates the rig again from scratch; tracking keeps this rig meanwhile")
-    } else {
-        b.on_hover_text(start_blocked(view))
-    };
-    if b.clicked() {
-        send(Command::Calib(CalibCommand::Start));
+    if view.takes.is_none() {
+        let b = widgets::button(
+            ui,
+            "Start a new wand session",
+            Some(Icon::Play),
+            Kind::Secondary,
+            enough && !cal.solving,
+        );
+        let b = if enough {
+            b.on_hover_text(
+                "Calibrates the rig again from scratch; tracking keeps this rig meanwhile",
+            )
+        } else {
+            b.on_hover_text(start_blocked(view))
+        };
+        if b.clicked() {
+            send(Command::Calib(CalibCommand::Start));
+        }
     }
     widgets::hairline(ui);
     save(ui, view, s, send);
@@ -312,6 +328,10 @@ fn capture(
                 ui,
                 "In the simulation the wand is waved and laid down for you.",
             );
+        }
+        if view.takes.is_some() {
+            widgets::caption(ui, "Starts with the recording “Wand calibration” above.");
+            return;
         }
         let enough = view.boards.len() >= MIN_CAMERAS;
         let r = widgets::button(

@@ -3,7 +3,7 @@
 use std::{
     fs, io,
     path::{Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
+    time::SystemTime,
 };
 
 use serde::{Deserialize, Serialize};
@@ -69,7 +69,7 @@ impl File {
         let l = &o.lens;
         Self {
             camera: mac.map(|b| format!("{b:02x}")).join(":"),
-            date: date(now),
+            date: espion_server::take::date(now),
             frames: o.frames,
             frames_left_out: o.left_out,
             error_px: o.error(),
@@ -100,30 +100,6 @@ pub fn folder() -> PathBuf {
     let data = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from);
     let home = || PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/share");
     data.unwrap_or_else(home).join("espion/lens")
-}
-
-/// `now` as `2026-12-25T22:31:05Z`.
-fn date(now: SystemTime) -> String {
-    let s = now.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    let (days, s) = ((s / 86_400) as i64, s % 86_400);
-    // Days to a civil date (Howard Hinnant's algorithm), years starting in March.
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let (day, month) = (
-        doy - (153 * mp + 2) / 5 + 1,
-        if mp < 10 { mp + 3 } else { mp - 9 },
-    );
-    let year = yoe + era * 400 + i64::from(month <= 2);
-    format!(
-        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
-        s / 3600,
-        s / 60 % 60,
-        s % 60
-    )
 }
 
 /// The result in a few lines.
@@ -162,18 +138,4 @@ pub fn report(mac: [u8; 6], o: &Outcome) -> String {
         l.p2,
         o.error(),
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::time::Duration;
-
-    #[test]
-    fn dates_are_civil() {
-        let at = |s| date(UNIX_EPOCH + Duration::from_secs(s));
-        assert_eq!(at(0), "1970-01-01T00:00:00Z");
-        assert_eq!(at(951_782_400), "2000-02-29T00:00:00Z");
-        assert_eq!(at(1_798_237_865), "2026-12-25T22:31:05Z");
-    }
 }

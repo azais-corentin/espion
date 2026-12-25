@@ -10,7 +10,7 @@ use espion_proto::cam::PtpPort;
 use espion_server::{
     link::find,
     pipeline::{Config, Pipeline, TrackedFrame},
-    session::Session,
+    session::{Pictures, Session},
 };
 
 fn run(session: &mut Session, time: Duration, mut each: impl FnMut(&Session, &[TrackedFrame])) {
@@ -29,7 +29,7 @@ fn the_real_boards_start_their_frames_together() {
     let boards = find::discover().unwrap();
     let pipeline = Pipeline::new(Config::default(), Rig::default());
     let mut session = Session::new(&boards, pipeline, None).unwrap();
-    session.set_video(true);
+    session.set_video(Pictures::Live);
     run(&mut session, Duration::from_secs(8), |_, _| {});
     let secs = std::env::var("ESPION_SECS").map_or(20.0, |s| s.parse().expect("seconds"));
     let before = session.pipeline().boards().to_vec();

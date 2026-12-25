@@ -15,8 +15,17 @@
 //! the board's address (16 bytes of IPv6, `u16` port, `u32` scope id), the datagram.
 
 use std::{
+    fs::File,
     io::{self, BufReader, BufWriter, Read, Write},
     net::{Ipv6Addr, SocketAddr, SocketAddrV6},
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+        mpsc::{SyncSender, TrySendError, sync_channel},
+    },
+    thread::{self, JoinHandle},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 /// Magic of a recording.
@@ -27,6 +36,9 @@ pub const FORMAT: u16 = 1;
 const RECORD_HEAD: usize = 8 + 1 + 16 + 2 + 4;
 /// Largest datagram a record holds (a UDP payload).
 const DATAGRAM_MAX: usize = 65_535;
+/// Datagrams a [`Recorder`] holds for a disk that is slow for a moment: over 3 s of a full
+/// 100 Mbit/s link.
+const WAITING: usize = 30_000;
 
 /// Which way a datagram went.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,6 +68,18 @@ pub struct Header {
     pub protocol: u8,
     /// Start, µs since the Unix epoch; 0 for a simulated session.
     pub start_unix_us: u64,
+}
+
+impl Header {
+    /// A recording of this program's protocol that starts now.
+    pub fn now() -> Self {
+        Self {
+            protocol: espion_proto::VERSION,
+            start_unix_us: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |d| d.as_micros() as u64),
+        }
+    }
 }
 
 fn bad(what: impl Into<String>) -> io::Error {
@@ -103,6 +127,78 @@ impl<W: Write> Writer<W> {
     /// Flushes and returns the inner writer.
     pub fn finish(self) -> io::Result<W> {
         self.out.into_inner().map_err(|e| e.into_error())
+    }
+}
+
+/// What a [`Recorder`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Written {
+    pub datagrams: u64,
+    /// Datagrams left out because the disk fell behind.
+    pub left_out: u64,
+}
+
+/// Records into a file on a thread of its own, so a slow disk never keeps the network waiting.
+pub struct Recorder {
+    to: SyncSender<Record>,
+    thread: JoinHandle<io::Result<()>>,
+    bytes: Arc<AtomicU64>,
+    written: Written,
+}
+
+impl Recorder {
+    /// Creates the file, its header written.
+    pub fn create(path: &Path) -> io::Result<Self> {
+        let mut w = Writer::new(File::create(path)?, Header::now())?;
+        let (to, records) = sync_channel::<Record>(WAITING);
+        let bytes = Arc::new(AtomicU64::new(0));
+        let counted = bytes.clone();
+        let thread = thread::Builder::new()
+            .name("recorder".into())
+            .spawn(move || {
+                for r in records {
+                    w.write(&r)?;
+                    let n = 4 + RECORD_HEAD + r.datagram.len();
+                    counted.fetch_add(n as u64, Ordering::Relaxed);
+                }
+                w.finish().map(drop)
+            })?;
+        Ok(Self {
+            to,
+            thread,
+            bytes,
+            written: Written::default(),
+        })
+    }
+
+    /// Hands over one record; never waits.
+    pub fn write(&mut self, r: Record) {
+        match self.to.try_send(r) {
+            Ok(()) => self.written.datagrams += 1,
+            // Disconnected: writing failed, `finish` says why.
+            Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => {
+                self.written.left_out += 1;
+            }
+        }
+    }
+
+    /// Bytes in the file so far.
+    pub fn bytes(&self) -> u64 {
+        self.bytes.load(Ordering::Relaxed)
+    }
+
+    /// What it was given so far.
+    pub fn written(&self) -> Written {
+        self.written
+    }
+
+    /// Writes what waits and closes the file.
+    pub fn finish(self) -> io::Result<Written> {
+        drop(self.to);
+        self.thread
+            .join()
+            .map_err(|_| io::Error::other("the recorder's thread failed"))??;
+        Ok(self.written)
     }
 }
 

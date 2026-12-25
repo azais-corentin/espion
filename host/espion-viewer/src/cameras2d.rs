@@ -16,10 +16,7 @@ use eframe::egui::{
 };
 use espion_calib::Mac;
 use espion_proto::cam::{Blob, SUBPIXEL};
-use espion_server::{
-    jpeg,
-    video::{self, Picture, VideoHealth},
-};
+use espion_server::video::{self, Picture, VideoHealth};
 
 use crate::{
     a11y::label,
@@ -96,7 +93,7 @@ impl Pictures {
         {
             return Some(s.texture.id());
         }
-        if let Err(e) = jpeg::decode(&p.jpeg, p.width, p.height, &mut self.pixels) {
+        if let Err(e) = p.pixels(&mut self.pixels) {
             tracing::warn!("camera {mac}, picture {}: {e}", p.frame);
             return None;
         }
@@ -823,7 +820,9 @@ fn legend(ui: &mut Ui, view: &View, s: &mut UiState, strip: Rect) {
              amber cross, a tracked marker seen from the camera, with a line to its blob",
         )
     });
-    if matches!(view.mode, Mode::Live { .. }) {
+    let live = matches!(view.mode, Mode::Live { .. });
+    // A recording may have pictures.
+    if live || view.boards.iter().any(|b| b.picture.is_some()) {
         if x > strip.left() + 4.0 && x + VIDEO_SWITCHES > strip.right() {
             x = strip.left() + 4.0;
             y += LEGEND_ROW;
@@ -834,6 +833,10 @@ fn legend(ui: &mut Ui, view: &View, s: &mut UiState, strip: Rect) {
         );
         ui.scope_builder(egui::UiBuilder::new().max_rect(rest), |ui| {
             ui.horizontal_centered(|ui| {
+                // A take sets the cameras up itself.
+                if view.takes.as_ref().is_some_and(|t| t.running.is_some()) {
+                    ui.disable();
+                }
                 // The simulated cameras have none to turn off.
                 if view
                     .boards
@@ -846,11 +849,16 @@ fn legend(ui: &mut Ui, view: &View, s: &mut UiState, strip: Rect) {
                          from close by.",
                     );
                 }
-                widgets::toggle(ui, &mut s.layers.video, "Video").on_hover_text(
+                widgets::toggle(ui, &mut s.layers.video, "Video").on_hover_text(if live {
                     "Each camera's live picture. The cameras share this computer's network link \
-                     equally: a camera with a detailed picture sends it in lower quality.",
-                );
-                if s.layers.video {
+                     equally: a camera with a detailed picture sends it in lower quality."
+                } else {
+                    "Each camera's pictures, as recorded."
+                });
+                if s.layers.video && !live {
+                    widgets::toggle(ui, &mut s.layers.room_light, "Brighten")
+                        .on_hover_text("Brighten dark pictures here.");
+                } else if s.layers.video {
                     widgets::toggle(ui, &mut s.layers.room_light, "Room light").on_hover_text(
                         "Expose the cameras for the room's light, and brighten a dark picture \
                          here, so that the room can be seen. Off: \

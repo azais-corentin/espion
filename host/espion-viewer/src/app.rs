@@ -116,13 +116,13 @@ impl App {
     ) -> Self {
         let view = worker::lock(&shared).clone();
         let rig_path = std::path::absolute(&rig_path).unwrap_or(rig_path);
-        // On for real cameras; the simulation's pictures cost this computer their drawing.
+        // On for real cameras and recordings; the simulation's pictures cost this computer their drawing.
         let video = matches!(
             view.mode,
             Mode::Live {
                 simulated: false,
                 ..
-            }
+            } | Mode::Replay { .. }
         );
         // Uncalibrated, the 3D view has nothing to show yet and the pictures have.
         let split = if video && view.rig.cameras.is_empty() {

@@ -3,6 +3,7 @@
 //! - `run`: a live session with the boards (found on the link, or the addresses given), the
 //!   markers tracked with the rig's calibration, optionally recorded.
 //! - `replay`: a recording through the same pipeline; with the simulation's truth, scored.
+//! - `check`: a take's blobs found again in its pictures; `export`: a take as plain files.
 //! - `calibrate`: a wand session (live or from a recording) solved into the rig's calibration.
 
 use std::{fs::File, net::SocketAddr, path::PathBuf, time::Instant};
@@ -13,10 +14,11 @@ use espion_calib::Rig;
 use espion_server::{
     link::find,
     pipeline::{Config, Pipeline, TrackedFrame},
-    record::{self, Reader, Writer},
+    record::{Reader, Recorder},
     replay::replay,
     score::{Scorer, truth_markers},
     session::Session,
+    take,
 };
 use espion_sim::sim::truth::read_truth;
 
@@ -65,6 +67,20 @@ enum Command {
         #[arg(long, requires = "truth")]
         world_from: Option<PathBuf>,
     },
+    /// Find a take's blobs again in its pictures and compare them with the cameras'.
+    Check {
+        /// The take's folder, or a recording with pictures.
+        take: PathBuf,
+    },
+    /// Write a take as plain files: a folder a camera with its pictures, frames.csv, blobs.csv and
+    /// states.jsonl.
+    Export {
+        /// The take's folder, or a recording.
+        take: PathBuf,
+        /// The folder to write into.
+        #[arg(long)]
+        out: PathBuf,
+    },
     /// Calibrate the rig with the T wand: wave it through the room until every camera's image
     /// is covered, then lay it on the floor and keep it still.
     Calibrate {
@@ -100,6 +116,11 @@ fn main() -> Result<()> {
             record,
             seconds,
         } => run(&rig, boards, record, seconds),
+        Command::Check { take } => check(&recording(take)),
+        Command::Export { take, out } => {
+            let r = recording(take);
+            take::export(&r, &out).with_context(|| format!("exporting {}", r.display()))
+        }
         Command::Replay {
             recording,
             rig,
@@ -295,6 +316,34 @@ mod calibrate {
     }
 }
 
+/// The recording of a take given by its folder, or the file itself.
+fn recording(take: PathBuf) -> PathBuf {
+    if take.is_dir() {
+        take.join(take::RECORDING)
+    } else {
+        take
+    }
+}
+
+fn check(recording: &std::path::Path) -> Result<()> {
+    let found =
+        take::check(recording).with_context(|| format!("checking {}", recording.display()))?;
+    for (mac, f) in found {
+        println!(
+            "{mac}: {} pictures, {} blobs of the camera's, {} found again ({:.2} %), {} more; their \
+             centres {:.4} px apart in the median, 95 % within {:.4} px",
+            f.pictures,
+            f.board,
+            f.again,
+            100.0 * f.again as f64 / f.board.max(1) as f64,
+            f.extra,
+            f.median_px,
+            f.p95_px
+        );
+    }
+    Ok(())
+}
+
 fn run(
     rig: &std::path::Path,
     mut boards: Vec<SocketAddr>,
@@ -310,18 +359,7 @@ fn run(
     }
     tracing::info!("boards: {boards:?}");
     let record = record
-        .map(|p| -> Result<_> {
-            let f = File::create(&p).with_context(|| format!("creating {}", p.display()))?;
-            Ok(Writer::new(
-                f,
-                record::Header {
-                    protocol: espion_proto::VERSION,
-                    start_unix_us: std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map_or(0, |d| d.as_micros() as u64),
-                },
-            )?)
-        })
+        .map(|p| Recorder::create(&p).with_context(|| format!("creating {}", p.display())))
         .transpose()?;
     let mut session = Session::new(&boards, Pipeline::new(Config::default(), rig), record)?;
     session.set_leds(true);

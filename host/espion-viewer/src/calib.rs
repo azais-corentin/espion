@@ -29,6 +29,8 @@ use crate::{fmt, worker::Tone};
 pub enum CalibCommand {
     /// Starts a wand session, or resumes the stopped one.
     Start,
+    /// Starts a wand session from nothing, in place of the one there is.
+    StartOver,
     /// Stops feeding the wand session (its frames are kept).
     Stop,
     /// Solves the rig from a snapshot of the session's frames, ready or not; the session goes
@@ -262,6 +264,10 @@ impl Calibration {
         events: &mut Vec<(Tone, String)>,
     ) -> bool {
         match c {
+            CalibCommand::StartOver => {
+                self.session = Session::None;
+                self.command(CalibCommand::Start, p, events)
+            }
             CalibCommand::Start => {
                 match std::mem::replace(&mut self.session, Session::None) {
                     Session::None => {

@@ -85,6 +85,19 @@ impl Wand {
         }
     }
 
+    /// The wand's size as the file [`Wand::load`] reads.
+    pub fn to_toml(&self) -> String {
+        let mm = |m: f64| (m * 1e6).round() / 1e3;
+        let [long, _, short, side] = self.markers;
+        format!(
+            "long = {:?}\nshort = {:?}\nside = {:?}\ndiameter = {:?}\n",
+            mm(-long.x),
+            mm(short.x),
+            mm(side.y),
+            mm(self.diameter)
+        )
+    }
+
     /// Reads a wand's measured size (TOML, mm):
     ///
     /// ```toml
@@ -147,6 +160,7 @@ mod tests {
         let w = Wand::parse(include_str!("../../../hardware/wand/wand-24cm.toml")).unwrap();
         assert!((w.distance(Wand::LONG, Wand::SHORT) - 0.240).abs() < 1e-3);
         assert!((w.distance(Wand::ORIGIN, Wand::SIDE) - 0.135).abs() < 1e-3);
+        assert_eq!(Wand::parse(&w.to_toml()).unwrap(), w);
     }
 
     #[test]

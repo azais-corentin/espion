@@ -15,6 +15,7 @@
 //! - [`video`]: the boards' live pictures, each with its own frame's blobs.
 //! - [`jpeg`]: a picture's file checked and decoded.
 //! - [`session`]: the live session with the boards: requests, polls, recording.
+//! - [`take`]: recordings kept to be used again: started, checked, exported.
 //! - [`replay`]: a recording through the pipeline.
 //! - [`calibrate`]: the wand session fed from the pipeline (progress, solve) and the online
 //!   upkeep (drift, refinement).
@@ -33,6 +34,7 @@ pub mod record;
 pub mod replay;
 pub mod score;
 pub mod session;
+pub mod take;
 pub mod track3d;
 pub mod triangulate;
 pub mod video;

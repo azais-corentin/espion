@@ -9,7 +9,7 @@
 //! automatic exposure, detection on. A refused change stops the set-up of that board and is
 //! reported, as is a board speaking another protocol version.
 //!
-//! With [`Session::set_video`] the boards also send their pictures, as JPEG. They share this
+//! With [`Session::set_video`] the boards also send their [`Pictures`]. They share this
 //! computer's link, and a board's automatic quality sees its own port only, so the session gives
 //! every board the same share of the link ([`share_kbps`]) as its bandwidth limit, which the
 //! board itself keeps: a board with a detailed or noisy picture lowers its quality instead of
@@ -24,7 +24,6 @@
 
 use std::{
     collections::VecDeque,
-    fs::File,
     io,
     net::{SocketAddr, UdpSocket},
     time::{Duration, Instant},
@@ -40,10 +39,9 @@ use espion_proto::{
 };
 
 use crate::{
-    jpeg,
     link::addr,
     pipeline::{Pipeline, TrackedFrame},
-    record::{Direction, Record, Writer},
+    record::{Direction, Record, Recorder},
     video,
 };
 
@@ -63,10 +61,51 @@ const RESTORE: Duration = Duration::from_millis(500);
 /// Receive buffer of the socket: the boards' pictures arrive in bursts.
 const RECEIVE_BUFFER: usize = 4 << 20;
 
-/// The most pictures a second a board is asked for.
-const VIDEO_FPS: u16 = 60;
-/// The JPEG quality asked for: the board's automatic quality goes below it to fit its share.
-const VIDEO_QUALITY: u8 = 90;
+/// What pictures the boards send besides their blobs, always at most their share of the link.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Pictures {
+    #[default]
+    None,
+    /// To be looked at: JPEG, 60 a second at most.
+    Live,
+    /// Every frame, as JPEG good enough to detect its blobs again: at quality 95 a marker's centre
+    /// moves by 0.01 px (simulated spots), less than the sensor's noise moves it. A board whose
+    /// pictures don't fit its share lowers the quality or skips some.
+    Every,
+    /// The exact pixels, of as many frames as fit: about 13 a second at 640 × 400 in 28 Mbit/s.
+    Exact,
+}
+
+impl Pictures {
+    /// What a board is asked for, within `max_kbps`; its settings now are `now`.
+    fn settings(self, now: StreamSettings, max_kbps: u32) -> StreamSettings {
+        let jpeg = StreamSettings {
+            enabled: true,
+            encoding: Encoding::Jpeg,
+            max_fps: 0,
+            jpeg_quality: 95,
+            auto_quality: true,
+            max_kbps,
+        };
+        match self {
+            Self::None => StreamSettings {
+                enabled: false,
+                ..now
+            },
+            Self::Live => StreamSettings {
+                max_fps: 60,
+                jpeg_quality: 90,
+                ..jpeg
+            },
+            Self::Every => jpeg,
+            Self::Exact => StreamSettings {
+                encoding: Encoding::Raw8,
+                ..jpeg
+            },
+        }
+    }
+}
+
 /// The link's speed where the system does not say, and a board's own port, kbit/s.
 const FAST_ETHERNET_KBPS: u32 = 100_000;
 /// The brightness ([`video::level`]) a picture of the room is exposed for. Halfway: a bright wall
@@ -120,11 +159,12 @@ pub struct Session {
     socket: UdpSocket,
     links: Vec<Link>,
     pipeline: Pipeline,
-    record: Option<Writer<File>>,
+    /// The recording, and when it started (this session's clock, ns).
+    record: Option<(Recorder, u64)>,
     start: Instant,
     buf: Vec<u8>,
     closed: Vec<TrackedFrame>,
-    video: bool,
+    video: Pictures,
     room_light: bool,
     leds: bool,
     /// A decoded picture, reused.
@@ -133,11 +173,11 @@ pub struct Session {
 
 impl Session {
     /// A session with the boards at `boards`, whose datagrams feed `pipeline`, recorded into
-    /// `record` if given (its header written).
+    /// `record` if given.
     pub fn new(
         boards: &[SocketAddr],
         pipeline: Pipeline,
-        record: Option<Writer<File>>,
+        record: Option<Recorder>,
     ) -> io::Result<Self> {
         let bind: SocketAddr = if boards.iter().all(|b| b.ip().is_loopback()) {
             "[::1]:0".parse().expect("an address")
@@ -165,11 +205,11 @@ impl Session {
             socket,
             links,
             pipeline,
-            record,
+            record: record.map(|r| (r, 0)),
             start: Instant::now(),
             buf: vec![0; 65_536],
             closed: Vec::new(),
-            video: false,
+            video: Pictures::None,
             room_light: false,
             leds: false,
             pixels: Vec::new(),
@@ -184,10 +224,24 @@ impl Session {
         &mut self.pipeline
     }
 
-    /// Whether the boards send their pictures too (off at first). Each board follows at its next
-    /// answer.
-    pub fn set_video(&mut self, on: bool) {
-        self.video = on;
+    /// What pictures the boards send (none at first). Each board follows at its next answer.
+    pub fn set_video(&mut self, pictures: Pictures) {
+        self.video = pictures;
+    }
+
+    /// Records every datagram from now on, pictures included, in place of a recording that ran.
+    pub fn record(&mut self, r: Recorder) {
+        self.record = Some((r, self.now_ns()));
+    }
+
+    /// The recording that runs.
+    pub fn recorder(&self) -> Option<&Recorder> {
+        self.record.as_ref().map(|(r, _)| r)
+    }
+
+    /// Ends the recording and hands it over, to be finished.
+    pub fn stop_recording(&mut self) -> Option<Recorder> {
+        self.record.take().map(|(r, _)| r)
     }
 
     /// Whether the boards are exposed for the room's light while they send pictures (off at
@@ -280,17 +334,13 @@ impl Session {
     fn handle(&mut self, at: u64, from: SocketAddr, n: usize) -> io::Result<()> {
         let datagram = &self.buf[..n];
         let msg = Message::decode(datagram);
-        // The pictures would make a recording a hundred times larger, and tracking has no use
-        // for them.
-        if let Some(w) = &mut self.record
-            && !matches!(msg, Ok(Message::Chunk(_)))
-        {
-            w.write(&Record {
-                at_ns: at,
+        if let Some((w, since)) = &mut self.record {
+            w.write(Record {
+                at_ns: at.saturating_sub(*since),
                 direction: Direction::In,
                 board: from,
                 datagram: datagram.to_vec(),
-            })?;
+            });
         }
         if let Err(ProtoError::Version(v)) = msg
             && let Some(l) = self.links.iter_mut().find(|l| l.addr == from)
@@ -314,13 +364,12 @@ impl Session {
             l.last_answer = Some(Instant::now());
             match r.reply {
                 Reply::State(s) => {
-                    let share = self.video.then(|| {
-                        let link = addr::link_mbps(from)
-                            .map_or(FAST_ETHERNET_KBPS, |m| m.saturating_mul(1000));
-                        share_kbps(link, self.sharing(from))
-                    });
+                    let link = addr::link_mbps(from)
+                        .map_or(FAST_ETHERNET_KBPS, |m| m.saturating_mul(1000));
+                    let share = share_kbps(link, self.sharing(from));
+                    let stream = self.video.settings(s.stream, share);
                     let mac = espion_calib::Mac(s.mac);
-                    let next = set_up(&s, self.pipeline.rig().camera(mac), share);
+                    let next = set_up(&s, self.pipeline.rig().camera(mac), stream);
                     self.links[i].status.ready = next.is_none();
                     self.links[i].lit = s.leds.is_some_and(|l| l.settings.enabled);
                     let next = next.or_else(|| set_leds(&s, self.leds));
@@ -352,7 +401,7 @@ impl Session {
     /// The next change of the exposure of link `i`'s board, whose state is `s`.
     fn expose(&mut self, i: usize, s: &State) -> Option<Op> {
         let l = &mut self.links[i];
-        if !(self.video && self.room_light) {
+        if self.video == Pictures::None || !self.room_light {
             let back = l.exposed && !s.camera.auto_exposure;
             l.exposed = back;
             return back.then_some(Op::SetCamera(CameraSettings {
@@ -365,7 +414,7 @@ impl Session {
         if p.generation != s.generation {
             return None;
         }
-        if let Err(e) = jpeg::decode(&p.jpeg, p.width, p.height, &mut self.pixels) {
+        if let Err(e) = p.pixels(&mut self.pixels) {
             tracing::warn!("{}: picture {}: {e}", l.addr, p.frame);
             return None;
         }
@@ -423,19 +472,20 @@ impl Session {
             Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => {}
             Err(e) => return Err(e),
         }
-        if let Some(w) = &mut self.record {
-            w.write(&Record {
-                at_ns: self.start.elapsed().as_nanos() as u64,
+        let at = self.start.elapsed().as_nanos() as u64;
+        if let Some((w, since)) = &mut self.record {
+            w.write(Record {
+                at_ns: at.saturating_sub(*since),
                 direction: Direction::Out,
                 board: addr,
                 datagram: bytes.to_vec(),
-            })?;
+            });
         }
         Ok(())
     }
 
     /// Turns the boards' LEDs off, gives them the exposure back that
-    /// [`set_room_light`](Self::set_room_light) took, and flushes the recording.
+    /// [`set_room_light`](Self::set_room_light) took, and finishes the recording.
     pub fn finish(mut self) -> io::Result<()> {
         self.room_light = false;
         self.leds = false;
@@ -445,31 +495,19 @@ impl Session {
             self.step(&mut out)?;
             out.clear();
         }
-        if let Some(w) = self.record {
-            w.finish()?;
+        if let Some((w, _)) = self.record {
+            let left_out = w.finish()?.left_out;
+            if left_out > 0 {
+                tracing::warn!("the disk fell behind: {left_out} datagrams are not recorded");
+            }
         }
         Ok(())
     }
 }
 
-/// The next change board state `s` needs for tracking, if any: frames off (or on, within
-/// `video` kbit/s, if given), then the mode (`camera`'s window if calibrated, else 640 × 400
+/// The next change board state `s` needs for tracking, if any: its pictures as `stream` says, then the mode (`camera`'s window if calibrated, else 640 × 400
 /// binned; RAW8 at 120 Hz), then detection on.
-fn set_up(s: &State, camera: Option<&espion_calib::Camera>, video: Option<u32>) -> Option<Op> {
-    let stream = match video {
-        Some(max_kbps) => StreamSettings {
-            enabled: true,
-            encoding: Encoding::Jpeg,
-            max_fps: VIDEO_FPS,
-            jpeg_quality: VIDEO_QUALITY,
-            auto_quality: true,
-            max_kbps,
-        },
-        None => StreamSettings {
-            enabled: false,
-            ..s.stream
-        },
-    };
+fn set_up(s: &State, camera: Option<&espion_calib::Camera>, stream: StreamSettings) -> Option<Op> {
     if s.stream != stream {
         return Some(Op::SetStream(stream));
     }

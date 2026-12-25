@@ -7,7 +7,7 @@ use std::{
     fs::File,
     io,
     net::SocketAddr,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex, MutexGuard,
         mpsc::{Receiver, RecvTimeoutError, TryRecvError},
@@ -21,8 +21,9 @@ use espion_calib::{Camera, Mac, Rig, Wand};
 use espion_proto::cam::PtpPort;
 use espion_server::{
     pipeline::{BoardHealth, Health, Pipeline, TrackedFrame},
-    record::{Reader, Writer},
+    record::{Reader, Recorder},
     session::{LinkStatus, Session},
+    take,
 };
 use espion_sim::sim::{live::LiveSim, truth::Truth};
 use nalgebra::Point3;
@@ -30,6 +31,7 @@ use nalgebra::Point3;
 use crate::{
     calib::{CalibCommand, CalibView, Calibration},
     stepper::{Clock, Stepper, Target},
+    takes::{Change, Takes, TakesView},
     truth::{self, SimCommand, TruthTrack, TruthView},
 };
 
@@ -51,18 +53,23 @@ const CLOCK_HOLD_NS: u64 = 500_000_000;
 /// Frame sets a replay started paused looks through for its first complete one.
 const FIRST_SET_SCAN: u64 = 1200;
 
+/// What a live session records.
+pub enum Record {
+    /// All of it.
+    Whole(Recorder),
+    /// Takes, when asked, into this folder.
+    Takes(PathBuf),
+}
+
 /// Where the frames come from.
 pub enum Source {
-    /// The boards at these addresses, every datagram recorded into the writer if given.
+    /// The boards at these addresses.
     Live {
         boards: Vec<SocketAddr>,
-        record: Option<Writer<File>>,
+        record: Record,
     },
     /// The embedded simulation's boards, with its truth.
-    Sim {
-        sim: LiveSim,
-        record: Option<Writer<File>>,
-    },
+    Sim { sim: LiveSim, record: Record },
     /// A recording, played in real time from its start unless `paused`, with its truth if
     /// given; `file` is reopened to go back in it.
     Replay {
@@ -107,6 +114,9 @@ pub enum Command {
     },
     /// Live: the cameras light their frames with their IR LEDs ([`Session::set_leds`]).
     Leds(bool),
+    /// Live: records a take.
+    Record(take::Kind),
+    StopRecording,
     /// The truth's score starts over.
     ResetScore,
 }
@@ -201,6 +211,8 @@ pub struct View {
     pub calib: CalibView,
     /// The ground truth, in a simulated session.
     pub truth: Option<TruthView>,
+    /// The takes, where the session records any.
+    pub takes: Option<TakesView>,
     /// A live session's link to each board.
     pub links: Vec<(SocketAddr, LinkStatus)>,
     /// The last [`EVENTS`] events, oldest first.
@@ -222,6 +234,7 @@ impl View {
             latency_ns: VecDeque::new(),
             calib: CalibView::default(),
             truth: None,
+            takes: None,
             links: Vec::new(),
             events: VecDeque::new(),
         }
@@ -319,7 +332,8 @@ impl Core {
         match c {
             Command::Calib(c) => {
                 // A fresh wand session in the embedded simulation: its wand is waved anew.
-                let fresh = c == CalibCommand::Start && !self.calibration.has_session();
+                let fresh = c == CalibCommand::StartOver
+                    || c == CalibCommand::Start && !self.calibration.has_session();
                 if self.calibration.command(c, p, &mut self.pending) {
                     // Another world frame: the scores and the trails start over.
                     if let Some(t) = &mut self.truth {
@@ -359,9 +373,33 @@ impl Core {
             | Command::Loop(_)
             // The live session's own.
             | Command::Video { .. }
-            | Command::Leds(_) => {}
+            | Command::Leds(_)
+            | Command::Record(_)
+            | Command::StopRecording => {}
         }
         self.flush();
+    }
+
+    /// A take started or ended: a wand session is calibrated from as it is recorded.
+    fn take_changed(&mut self, change: Option<Change>, p: &mut Pipeline) {
+        let command = match change {
+            Some(Change::Started(take::Kind::Wand)) => CalibCommand::StartOver,
+            Some(Change::Ended(take::Kind::Wand)) => CalibCommand::Stop,
+            _ => return,
+        };
+        self.command(Command::Calib(command), p);
+    }
+
+    /// The calibration a wand take gave, saved beside it.
+    fn save_beside(&mut self, rig: &Rig, dir: &Path) {
+        let path = dir.join(take::RIG);
+        match rig.save(&path) {
+            Ok(()) => self.event(
+                Tone::Info,
+                format!("Calibration saved beside its recording: {}", path.display()),
+            ),
+            Err(e) => self.event(Tone::Error, format!("{}: {e}", path.display())),
+        }
     }
 
     /// The frames that closed through the calibration and the truth, then into the view with
@@ -570,12 +608,12 @@ pub fn spawn(
             };
             let result = match source {
                 Source::Live { boards, record } => {
-                    live(&boards, record, pipeline, &mut core, &commands)
+                    live(&boards, record, wand, pipeline, &mut core, &commands)
                 }
                 Source::Sim { sim, record } => {
                     let boards = sim.addrs();
                     core.truth = Some(TruthTrack::new(truth::Source::Live(sim)));
-                    live(&boards, record, pipeline, &mut core, &commands)
+                    live(&boards, record, wand, pipeline, &mut core, &commands)
                 }
                 Source::Replay {
                     file,
@@ -606,12 +644,19 @@ pub fn spawn(
 
 fn live(
     boards: &[SocketAddr],
-    record: Option<Writer<File>>,
+    record: Record,
+    wand: Wand,
     pipeline: Pipeline,
     core: &mut Core,
     commands: &Receiver<Command>,
 ) -> io::Result<()> {
+    let (record, root) = match record {
+        Record::Whole(r) => (Some(r), None),
+        Record::Takes(root) => (None, Some(root)),
+    };
     let mut session = Session::new(boards, pipeline, record)?;
+    let recorded = root.is_some();
+    let mut takes = Takes::new(root.unwrap_or_default(), wand);
     let start = Instant::now();
     let mut published = start;
     let mut out = Vec::new();
@@ -619,14 +664,33 @@ fn live(
         loop {
             match commands.try_recv() {
                 Ok(Command::Video { on, room_light }) => {
-                    session.set_video(on);
-                    session.set_room_light(room_light);
+                    takes.want(&mut session, |w| {
+                        w.video = on;
+                        w.room_light = room_light;
+                    });
                 }
-                Ok(Command::Leds(on)) => session.set_leds(on),
-                Ok(c) => core.command(c, session.pipeline_mut()),
+                Ok(Command::Leds(on)) => takes.want(&mut session, |w| w.leds = on),
+                Ok(Command::Record(kind)) if recorded => takes.start(&mut session, kind),
+                Ok(Command::StopRecording) => {
+                    let change = takes.stop(&mut session);
+                    core.take_changed(change, session.pipeline_mut());
+                }
+                Ok(c) => {
+                    let applied = c == Command::Calib(CalibCommand::Apply);
+                    core.command(c, session.pipeline_mut());
+                    if applied && let Some(dir) = takes.calibrated_from() {
+                        core.save_beside(session.pipeline().rig(), dir);
+                    }
+                }
                 Err(TryRecvError::Empty) => break,
                 // The window went: finish the recording.
-                Err(TryRecvError::Disconnected) => return session.finish(),
+                Err(TryRecvError::Disconnected) => {
+                    takes.stop(&mut session);
+                    session.finish()?;
+                    takes.finished(true, &mut core.pending);
+                    core.flush();
+                    return Ok(());
+                }
             }
         }
         session.step(&mut out)?;
@@ -636,6 +700,11 @@ fn live(
             continue;
         }
         published = Instant::now();
+        let change = takes.poll(&mut session, &mut core.pending);
+        core.take_changed(change, session.pipeline_mut());
+        if recorded {
+            lock(&core.shared).takes = Some(takes.view(&session));
+        }
         let mut links = session.links();
         let t_ns = start.elapsed().as_nanos() as u64;
         core.publish(
@@ -926,9 +995,61 @@ impl Replay {
 #[cfg(test)]
 mod tests {
     use espion_server::pipeline::Config;
-    use espion_sim::sim::{self, Simulation, config::FailoverConfig};
+    use espion_sim::sim::{self, Simulation, config::FailoverConfig, live::LiveOptions};
 
     use super::*;
+
+    /// The window closed (or the program ended) in the middle of a take.
+    #[test]
+    fn a_take_under_way_is_finished_when_the_window_closes() {
+        let sim = LiveSim::start(sim::Config::default(), LiveOptions::default()).unwrap();
+        let root = std::env::temp_dir().join(format!("espion-viewer-{}", std::process::id()));
+        let source = Source::Sim {
+            sim,
+            record: Record::Takes(root.clone()),
+        };
+        let mode = Mode::Live {
+            simulated: true,
+            recording: None,
+            boards: 5,
+            discovered: false,
+        };
+        let shared: Shared = Arc::new(Mutex::new(View::new(mode, Rig::default())));
+        let (commands, received) = std::sync::mpsc::channel();
+        let worker = spawn(
+            source,
+            Pipeline::new(Config::default(), Rig::default()),
+            None,
+            Wand::ESPION,
+            shared.clone(),
+            received,
+            egui::Context::default(),
+        )
+        .unwrap();
+        commands.send(Command::Record(take::Kind::Wand)).unwrap();
+        let bytes = || {
+            let view = lock(&shared);
+            let running = view.takes.as_ref().and_then(|t| t.running.as_ref());
+            running.map_or(0, |r| r.bytes)
+        };
+        let start = Instant::now();
+        while bytes() < 1_000_000 {
+            assert!(
+                start.elapsed() < Duration::from_secs(30),
+                "nothing recorded"
+            );
+            thread::sleep(Duration::from_millis(50));
+        }
+        // The calibration runs with it.
+        assert!(lock(&shared).calib.session);
+        drop(commands);
+        worker.join().unwrap();
+        let dir = std::fs::read_dir(&root).unwrap().next().unwrap().unwrap();
+        let about = take::About::load(&dir.path()).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(about.camera.len(), 5);
+        assert!(about.camera.iter().all(|c| c.paired > 0), "{about:?}");
+    }
 
     #[test]
     fn a_clock_failover_is_told_once_per_board_and_change() {

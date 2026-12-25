@@ -28,13 +28,21 @@ amber for markers and the main action, one cool colour and number per camera ("C
   room and brightens dark pictures on screen (off: the markers' exposure, which leaves the room
   black). A board without a locked clock still shows its picture and blobs, but nothing of it
   is triangulated. **LEDs** turns the cameras' IR LEDs on or off: on at first, off when the viewer
-  closes, and shown only when a board has some. A replay has no pictures.
+  closes, and shown only when a board has some. A replay shows the pictures its recording has.
 - **Health panel** (right): one row per camera with its status (healthy, uncalibrated,
   knocked, drifting, off calibration, clock not locked, LEDs off, dark, silent…) and in its details
   the link, clock, chip temperature, LEDs, frames, ambient spots, latency and calibration figures, with what to do
   ("Clear the knock" once a knocked camera is put back); the frame sets of the last 10 s;
   the capture-to-ready latency.
 - **Session panel** (left):
+  - Recordings (live): the takes worth keeping, so that the detection, the calibration and
+    whatever comes later can be worked on without the cameras
+    ([takes](../espion-server/README.md#takes)): the wand calibration, a second wand session
+    (never calibrated from), the wand in exact pixels, the empty room (stops by itself). A take
+    sets the cameras up itself (LEDs, the markers' exposure, its pictures), waits until they are
+    steady, and gives the window's switches back when it ends; the wand's one starts the
+    calibration with it, whose result is saved beside it when applied. Each finished take says
+    how whole it is. Closing the window ends the take under way properly.
   - Calibration, in four steps: capture the wand (each camera's coverage against what is
     enough, the wand lying still on the floor), solve (or "Solve anyway…" before the
     session is ready), apply to tracking, save the rig (to the field's path; an existing
@@ -73,7 +81,8 @@ cargo run -p espion-viewer --release -- --replay s.esrec --truth s.estruth --rig
 | `--wand FILE` | The wand's measured size (TOML, [hardware/wand](../../hardware/wand/README.md)); default: the 40 cm wand. Not with `--sim`, which waves that one |
 | `--boards ADDR,…` | The boards; default: discovery on the link-local networks (`espion_server::link::find::discover`) |
 | `--sim [SCENARIO]` | Starts the simulated rig (`espion_sim::sim::live::LiveSim`) on `[::1]` (free ports) and tracks its boards |
-| `--record FILE` | Records every datagram of the live (or simulated) session |
+| `--takes FOLDER` | Where the takes go, a folder each (default: `espion-recordings` in the home folder) |
+| `--record FILE` | Records the whole live (or simulated) session into one file, in place of takes |
 | `--replay FILE` | Replays a recording in real time, with the transport in the top bar (above the 3D view in a narrow window) |
 | `--truth FILE` | The replay's truth sidecar (`.estruth`), for the overlay and the scores |
 | `--paused` | Starts the replay paused, on its first frame set with every camera in it |
@@ -94,6 +103,7 @@ poc-viewer).
   the calibration and the truth, the events, and the view it hands the window under a mutex.
 - `stepper.rs`: a recording fed to the pipeline up to a time or one frame at a time, exactly
   as `espion_server::replay::replay` feeds it.
+- `takes.rs`: the takes on the pipeline's thread; `recordings.rs`: their card.
 - `calib.rs`: the wand session (`espion_server::calibrate::Calibrator`, solved on its own
   thread), the solution, saving, `Upkeep`.
 - `truth.rs`: the truth (from `LiveSim` or a truth file), its frame, the scores.
@@ -107,7 +117,7 @@ poc-viewer).
 Tests (`cargo test -p espion-viewer`): the projection and orbit (the target centred, axes and
 scale, nothing behind the eye, segments cut at the near plane, pan, rotate, zoom limits, the
 whole room in the default view); stepping a recording frame by frame and in time gives exactly
-`replay`'s frames and figures; the truth goes into the frame the rig fits; the room's extent.
+`replay`'s frames and figures; a take under way is finished when the window closes; the truth goes into the frame the rig fits; the room's extent.
 
 ## Verified by driving it
 
