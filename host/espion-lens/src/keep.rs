@@ -103,15 +103,17 @@ impl Kept {
                 .map(|(_, f)| v.from(&f.view))
                 .fold(f64::INFINITY, f64::min)
         };
-        let new = near(&self.fitted, None, &view).min(near(&self.left_out, None, &view));
-        if new < 1.0 {
-            return false;
-        }
-        let (frames, most) = if self.count % LEAVE == LEAVE - 1 {
+        // Only the frames of its own kind count: a view left out of the fit is still to be fitted.
+        let leave = self.count % LEAVE == LEAVE - 1 && near(&self.left_out, None, &view) >= 1.0;
+        let (frames, most) = if leave {
             (&mut self.left_out, LEFT_OUT)
         } else {
             (&mut self.fitted, FITTED)
         };
+        let new = near(frames, None, &view);
+        if new < 1.0 {
+            return false;
+        }
         if frames.len() == most {
             // The one most like another makes room, if the new one is more of its own.
             let (least, i) = (0..most)
@@ -147,4 +149,48 @@ pub fn spread(lens: &Lens, corners: &[Corner]) -> Vec<Corner> {
     }
     out.truncate(CORNERS);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sim::Hold;
+
+    fn view(tilt: f64, side: f64) -> View {
+        let hold = Hold {
+            at: Vector2::zeros(),
+            distance: 1.2,
+            tilt,
+            side,
+            turn: 0.0,
+        };
+        View::of(&hold.pose())
+    }
+
+    #[test]
+    fn a_hand_that_stays_where_it_was_sent_is_fitted_there_even_if_that_frame_was_left_out() {
+        let mut k = Kept::default();
+        for i in 0..5 {
+            // The fifth is left out.
+            assert!(k.offer(view(30.0, 45.0 * f64::from(i)), Vec::new));
+        }
+        assert_eq!((k.fitted.len(), k.left_out.len()), (4, 1));
+        // The same view again: now fitted, and then no news any more.
+        assert!(k.offer(view(30.0, 180.0), Vec::new));
+        assert_eq!((k.fitted.len(), k.left_out.len()), (5, 1));
+        assert!(!k.offer(view(30.0, 180.0), Vec::new));
+    }
+
+    #[test]
+    fn a_full_set_gives_up_the_frame_most_like_another() {
+        let mut k = Kept::default();
+        let mut n = 0;
+        for tilt in [0.0, 12.0, 24.0, 36.0, 48.0, 60.0] {
+            for side in 0..60 {
+                n += usize::from(k.offer(view(tilt, 6.0 * f64::from(side)), Vec::new));
+            }
+        }
+        assert!(n > 60 && k.fitted.len() <= FITTED && k.left_out.len() <= LEFT_OUT);
+        assert_eq!(k.count, n);
+    }
 }

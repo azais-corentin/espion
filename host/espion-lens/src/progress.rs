@@ -220,6 +220,15 @@ impl Progress {
             .map(|&n| f64::from(n.min(PER_CELL)) / f64::from(PER_CELL))
     }
 
+    /// Per side of the picture (from the right on downwards) the share of the tilt it needs, then
+    /// whether the straight view was seen.
+    pub fn sides(&self) -> [f64; SIDES + 1] {
+        std::array::from_fn(|i| match self.sides.get(i) {
+            Some(s) => *s,
+            None => f64::from(u8::from(self.straight)),
+        })
+    }
+
     /// What to do next; `view` is how the camera is held now (`None`: no board seen), `fast` that
     /// the movement is too fast. The parts come one after the other and a hint stays until it is
     /// followed.

@@ -14,7 +14,7 @@ real time.
 |---|---|
 | **Hardware (`espion-cam`)** | 4-layer 64 × 64 mm KiCad schematic and PCB complete; first boards fabricated and in bring-up (PSRAM, 60 Mbit/s Ethernet soak, IMU, PPS loop-back, OV9281 1280×800 @ 120 fps CSI-2, and boost converter verified on the bench; LED ring and PoE checks next). |
 | **Enclosure** | Support-free 3D-printed PLA front/rear shells and a two-part screw-together 850 nm filter holder modelled in SolidCraft (`hardware/enclosure/`). |
-| **Host software** | Tracking pipeline (`espion-server`), wand calibration and online refinement (`espion-calib`), simulated multi-camera rig (`espion-sim`), live/replay/sim 3D GUI (`espion-viewer`), and board update and bring-up CLI (`espion-bringup`) are implemented and tested. `espion-sync` is still a stub. |
+| **Host software** | Tracking pipeline (`espion-server`), wand calibration and online refinement (`espion-calib`), simulated multi-camera rig (`espion-sim`), live/replay/sim 3D GUI (`espion-viewer`), lens measurement in front of a screen (`espion-lens`), and board update and bring-up CLI (`espion-bringup`) are implemented and tested. `espion-sync` is still a stub. |
 | **Firmware (`cam-p4`)** | Runs board bring-up mode (safe pin state, automated self-test, log over Ethernet and USB, RGB status LED, IPv6 link-local UDP echo, a `boost-test` image for the boost's supply), with firmware updates over Ethernet that roll back by themselves. Then it serves the camera stream: JPEG video and the blobs of the 120 fps detector on the second core, every board's frames triggered at the same instant on PTP time and lit by the IR LEDs on request. |
 
 ## Try it without hardware
@@ -82,6 +82,7 @@ Explore the schematic, PCB layout and 3D board online at
 | `host/espion-viewer/` | egui live/replay/simulated tracking console: 3D room view, per-camera 2D views, wand calibration UI and rig health panel |
 | `host/espion-calib/` | Camera model and rig calibration library: T-wand intrinsics/extrinsics bundle adjustment, world-frame alignment, online refinement and drift detection |
 | `host/espion-sim/` | Simulated camera board engine and multi-camera rig CLI (`run`, `record`) with synthetic scenes, wand sessions, lens distortion, PTP failover and link faults |
+| `host/espion-lens/` | Measures a camera's lens by hand in front of a computer's screen, guided by a page on the phone |
 | `host/espion-bringup/` | CLI for `cam-p4` boards: firmware updates on one or all boards, live logs, status and crash reports over Ethernet; UDP echo checks (`find`, `ramp`, `soak`) and the boost under a USB current guard |
 | `host/espion-sync/` | Time-sync coordinator (stub; not implemented yet) |
 

@@ -1,6 +1,8 @@
 //! The board through a known lens: corners and pictures of frames taken from anywhere, for the
 //! tests and the simulated camera.
 
+use std::thread;
+
 use nalgebra::{Isometry3, Rotation3, Translation3, UnitQuaternion, Vector2, Vector3};
 
 use crate::{
@@ -171,17 +173,26 @@ impl Camera {
     ) -> Vec<u8> {
         let to_screen = pose.inverse();
         let eye = to_screen.translation.vector;
-        let sharp: Vec<f32> = (0..self.width * self.height)
-            .map(|i| {
-                let light: f64 = self.rays[4 * i..4 * i + 4]
-                    .iter()
-                    .filter_map(|ray| self.seen(&to_screen, &eye, (*ray)?))
-                    .sum();
-                (light / 4.0) as f32 * self.shade[i]
-            })
-            .collect();
-        // The lens's own blur: 1 2 1 each way.
         let (w, h) = (self.width, self.height);
+        let mut sharp = vec![0.0f32; w * h];
+        // The slow part, on every core: a simulated camera keeps up with a real one's rate.
+        let cores = thread::available_parallelism().map_or(1, usize::from);
+        let rows = h.div_ceil(cores);
+        thread::scope(|scope| {
+            for (n, part) in sharp.chunks_mut(rows * w).enumerate() {
+                let (to_screen, eye) = (&to_screen, &eye);
+                scope.spawn(move || {
+                    for (i, out) in (n * rows * w..).zip(part) {
+                        let light: f64 = self.rays[4 * i..4 * i + 4]
+                            .iter()
+                            .filter_map(|ray| self.seen(to_screen, eye, (*ray)?))
+                            .sum();
+                        *out = (light / 4.0) as f32 * self.shade[i];
+                    }
+                });
+            }
+        });
+        // The lens's own blur: 1 2 1 each way.
         let at = |v: &[f32], x: usize, y: usize| v[y.min(h - 1) * w + x.min(w - 1)];
         let mut across = vec![0.0f32; w * h];
         for y in 0..h {

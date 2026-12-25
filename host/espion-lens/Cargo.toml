@@ -9,9 +9,23 @@ repository.workspace   = true
 publish.workspace      = true
 
 [dependencies]
+axum                                = { workspace = true, features = ["json", "query"] }
 calib-targets-puzzleboard.workspace = true
-chess-corners.workspace = true
-nalgebra.workspace = true
+chess-corners.workspace             = true
+clap.workspace                      = true
+espion-proto                        = { workspace = true, features = ["std"] }
+espion-server.workspace             = true
+jpeg-encoder.workspace              = true
+nalgebra.workspace                  = true
+png.workspace                       = true
+qrcode.workspace                    = true
+serde                               = { workspace = true, features = ["std"] }
+tokio                               = { workspace = true, features = ["rt", "signal", "sync"] }
+toml.workspace                      = true
+
+[dev-dependencies]
+espion-sim.workspace = true
+serde_json.workspace = true
 
 [lints]
 workspace = true

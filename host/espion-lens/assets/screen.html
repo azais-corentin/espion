@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>espion-lens: board</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #fff; color: #14213d;
+    font: 22px/1.4 system-ui, sans-serif; }
+  #board { position: fixed; left: 0; top: 0; display: none; image-rendering: pixelated; }
+  body.board { background: #000; cursor: none; }
+  body.board #board { display: block; }
+  #card { position: fixed; inset: 0; display: grid; place-content: center; justify-items: center;
+    gap: 24px; text-align: center; }
+  #qr { width: min(56vh, 56vw); }
+  #card h1 { font-size: 40px; line-height: 1.15; margin: 0; }
+  #card p { margin: 0; max-width: 34em; }
+  #card pre { font: inherit; text-align: left; white-space: pre-wrap; max-width: 60em; margin: 0; }
+  #panel { position: fixed; right: 0; bottom: 0; width: 420px; padding: 18px 22px; display: none;
+    background: #fff; }
+  #panel b { display: block; font-size: 26px; line-height: 1.2; min-height: 2.4em; }
+  #track { height: 16px; background: #c9d2de; margin-top: 12px; }
+  #bar { height: 100%; width: 0; background: #1c4ed8; }
+</style>
+<img id="board" alt="">
+<div id="card"><img id="qr" alt="QR code of the phone's page" hidden><h1 id="title"></h1><p id="text"></p><pre id="report"></pre></div>
+<div id="panel"><b id="hint"></b><div id="track"><div id="bar"></div></div></div>
+<script>
+'use strict';
+const $ = (id) => document.getElementById(id);
+let drawn = '';
+
+// The board at one device pixel per pixel, whatever the zoom.
+function draw(w, h) {
+  const size = w + 'x' + h;
+  if (drawn === size) return;
+  drawn = size;
+  $('board').src = `board.png?w=${w}&h=${h}`;
+  $('board').style.width = w / devicePixelRatio + 'px';
+  $('board').style.height = h / devicePixelRatio + 'px';
+}
+
+function show(s) {
+  const board = s.phase === 'search' || s.phase === 'measure';
+  document.body.classList.toggle('board', board);
+  $('card').style.display = board ? 'none' : 'grid';
+  $('panel').style.display = board && s.panel ? 'block' : 'none';
+  $('hint').textContent = s.hint;
+  $('bar').style.width = 100 * s.bar + '%';
+  $('report').textContent = s.phase === 'done' ? s.report : '';
+  const connect = s.phase === 'connect';
+  if (connect && s.url && !$('qr').src) $('qr').src = 'qr.svg';
+  $('qr').hidden = !(connect && s.url);
+  $('title').textContent = connect
+    ? (s.url ? 'Scan this with your phone' : 'Press Space to start')
+    : s.phase === 'solve' ? 'Working out the lens'
+    : s.phase === 'done' ? `Camera ${s.camera} is measured` : 'The measurement has ended';
+  $('text').textContent = connect
+    ? (s.url ? 'It shows you how to move the camera. The phone needs Tailscale on. Without a phone, press Space.'
+             : 'The hints appear in the corner of this screen.')
+    : s.phase === 'done' ? 'Press Space to measure another camera, Escape to end.' : '';
+}
+
+let phase = '';
+async function loop() {
+  for (;;) {
+    const w = Math.round(innerWidth * devicePixelRatio), h = Math.round(innerHeight * devicePixelRatio);
+    try {
+      const s = await (await fetch(`shown?w=${w}&h=${h}`)).json();
+      phase = s.phase;
+      draw(w, h);
+      show(s);
+    } catch {
+      show({ phase: 'ended' });
+    }
+    await new Promise((r) => setTimeout(r, 200));
+  }
+}
+
+const press = (what) => fetch('press/' + what, { method: 'POST' }).catch(() => {});
+addEventListener('keydown', (e) => {
+  if (e.code === 'Space') press(phase === 'done' ? 'next' : 'start');
+  else if (e.code === 'Enter') press('finish');
+  else if (e.code === 'Escape') press('quit');
+  else return;
+  e.preventDefault();
+});
+addEventListener('dblclick', () => document.documentElement.requestFullscreen());
+
+let lock = null;
+async function awake() {
+  if (document.visibilityState === 'visible' && (!lock || lock.released)) {
+    lock = await navigator.wakeLock?.request('screen').catch(() => null);
+  }
+}
+document.addEventListener('visibilitychange', awake);
+awake();
+loop();
+</script>
+</html>

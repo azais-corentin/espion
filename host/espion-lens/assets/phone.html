@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#dfe5ec">
+<title>Lens measurement</title>
+<style>
+  :root { --ink: #14213d; --field: #dfe5ec; --paper: #fff; --act: #1c4ed8; --done: #0f766e; --quiet: #52607a; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--field); color: var(--ink); font: 17px/1.4 system-ui, sans-serif;
+    font-variant-numeric: tabular-nums; padding-bottom: env(safe-area-inset-bottom); }
+  main { max-width: 560px; margin: 0 auto; }
+  /* Read at arm's length, in a glance: always the same two lines. */
+  #hint { margin: 0; padding: 18px 18px 14px; font-size: clamp(27px, 7.6vw, 38px); line-height: 1.12;
+    font-weight: 750; letter-spacing: -0.015em; min-height: calc(2.24em + 32px); display: flex; align-items: flex-end; }
+  body.slower #hint { color: #b42318; }
+  #finder { position: relative; aspect-ratio: 16 / 10; background: var(--ink); overflow: hidden; }
+  #finder img, #finder canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+  /* The bar is the board's own squares, filling. */
+  #bar { display: flex; height: 22px; background: var(--paper); }
+  #bar i { flex: 1; background: linear-gradient(#0000 50%, #14213d14 50%); }
+  #bar i:nth-child(even) { background: linear-gradient(#14213d14 50%, #0000 50%); }
+  #bar i.on { background: var(--act); }
+  body.done #bar i.on { background: var(--done); }
+  #below { display: grid; grid-template-columns: 132px 1fr; gap: 6px 20px; padding: 18px; align-items: center; }
+  #dial { width: 132px; height: 132px; }
+  dl { margin: 0; display: grid; grid-template-columns: 1fr auto; gap: 5px 12px; }
+  dt { color: var(--quiet); }
+  dd { margin: 0; text-align: right; font-weight: 600; }
+  #figures { padding: 0 18px 18px; }
+  #report { white-space: pre-wrap; margin: 0; padding: 18px; font: inherit; overflow-wrap: anywhere; }
+  #late { margin: 0; padding: 0 18px 14px; }
+  nav { display: flex; flex-wrap: wrap; gap: 10px; padding: 0 18px 18px; }
+  button { flex: 1 1 auto; min-height: 52px; padding: 0 18px; border: 2px solid var(--ink); background: none;
+    color: var(--ink); font: inherit; font-weight: 650; border-radius: 6px; }
+  button.main { background: var(--act); border-color: var(--act); color: #fff; }
+  button:focus-visible { outline: 3px solid var(--act); outline-offset: 2px; }
+  [hidden] { display: none !important; }
+</style>
+<main>
+  <h1 id="hint" aria-live="polite">Connecting</h1>
+  <div id="live">
+    <div id="finder"><img id="picture" alt="What the camera sees" hidden><canvas id="over" width="640" height="400"></canvas></div>
+    <div id="bar" role="progressbar" aria-label="Progress" aria-valuemin="0" aria-valuemax="100"></div>
+    <div id="below">
+      <canvas id="dial" width="264" height="264" role="img" aria-label="Sides looked from"></canvas>
+      <dl>
+        <dt>Picture covered</dt><dd id="p0"></dd>
+        <dt>Sides looked from</dt><dd id="p1"></dd>
+        <dt>Turned</dt><dd id="p2"></dd>
+        <dt>Result steady</dt><dd id="p3"></dd>
+      </dl>
+    </div>
+    <dl id="figures">
+      <dt>Camera</dt><dd id="camera"></dd>
+      <dt>Focal length</dt><dd id="focal"></dd>
+      <dt>Optical centre</dt><dd id="centre"></dd>
+      <dt>Error</dt><dd id="error"></dd>
+      <dt>Frames kept</dt><dd id="frames"></dd>
+      <dt>Time</dt><dd id="time"></dd>
+    </dl>
+    <p id="late" hidden>This is taking long. You can finish with the frames so far; the result is then less certain.</p>
+  </div>
+  <pre id="report" hidden></pre>
+  <nav>
+    <button id="finish" type="button" hidden>Finish now</button>
+    <button id="again" type="button" hidden>Start again</button>
+    <button id="next" type="button" hidden>Next camera</button>
+    <button id="quit" type="button" hidden>End</button>
+  </nav>
+</main>
+<script>
+'use strict';
+const $ = (id) => document.getElementById(id);
+const SQUARES = 32, CELLS = [16, 10];
+for (let i = 0; i < SQUARES; i++) $('bar').append(document.createElement('i'));
+
+const over = $('over').getContext('2d'), dial = $('dial').getContext('2d');
+
+// The picture is veiled where the board has not been seen often enough, and clears as it is.
+function drawOver(s) {
+  const [w, h] = [640, 400];
+  over.clearRect(0, 0, w, h);
+  const [cw, ch] = [w / CELLS[0], h / CELLS[1]];
+  s.cells.forEach((v, i) => {
+    if (v >= 1) return;
+    over.fillStyle = `rgba(223,229,236,${0.72 - 0.4 * v})`;
+    over.fillRect((i % CELLS[0]) * cw, Math.floor(i / CELLS[0]) * ch, cw, ch);
+  });
+  over.fillStyle = '#3b82f6';
+  for (const [x, y] of s.corners) over.fillRect(x * w - 1.5, y * h - 1.5, 3, 3);
+}
+
+// Around the straight view, the eight sides the picture was tilted to.
+function drawDial(sides) {
+  const c = 132, gap = 0.06, step = Math.PI / 4;
+  dial.clearRect(0, 0, 264, 264);
+  const colour = (v) => (v >= 1 ? '#0f766e' : '#b9c4d3');
+  sides.slice(0, 8).forEach((v, i) => {
+    const [a, b] = [(i - 0.5) * step + gap, (i + 0.5) * step - gap];
+    const ring = (outer, fill) => {
+      dial.beginPath();
+      dial.arc(c, c, outer, a, b);
+      dial.arc(c, c, 62, b, a, true);
+      dial.closePath();
+      dial.fillStyle = fill;
+      dial.fill();
+    };
+    ring(128, '#b9c4d3');
+    if (v > 0) ring(62 + 66 * v, v >= 1 ? '#0f766e' : '#1c4ed8');
+  });
+  dial.fillStyle = colour(sides[8] ?? 0);
+  dial.fillRect(c - 34, c - 21, 68, 42);
+}
+
+let shown = -1;
+function show(s) {
+  document.body.className = s.phase + (s.hint === 'Slower.' ? ' slower' : '');
+  $('hint').textContent = s.phase === 'done' ? `Camera ${s.camera} is measured.` : s.hint;
+  const live = s.phase === 'measure';
+  const wait = s.phase === 'search' || s.phase === 'solve';
+  $('live').hidden = !(live || wait);
+  $('report').hidden = !s.report;
+  $('report').textContent = s.report;
+  $('late').hidden = !(live && s.overdue);
+  $('finish').hidden = !live;
+  $('finish').className = s.overdue ? 'main' : '';
+  $('again').hidden = !live;
+  $('next').hidden = !(live || s.phase === 'done');
+  $('next').textContent = s.phase === 'done' ? 'Measure another camera' : 'Next camera';
+  $('next').className = s.phase === 'done' ? 'main' : '';
+  $('quit').hidden = s.phase === 'ended';
+  const bars = $('bar').children;
+  for (let i = 0; i < SQUARES; i++) bars[i].className = i < Math.floor(s.bar * SQUARES + 1e-9) ? 'on' : '';
+  $('bar').setAttribute('aria-valuenow', Math.round(100 * s.bar));
+  s.parts.forEach((v, i) => ($('p' + i).textContent = Math.floor(100 * v + 1e-9) + ' %'));
+  drawOver(s);
+  drawDial(s.sides);
+  $('camera').textContent = s.camera || '–';
+  $('focal').textContent = s.lens ? `${s.lens[0].toFixed(1)}, ${s.lens[1].toFixed(1)} px` : '–';
+  $('centre').textContent = s.lens ? `${s.lens[2].toFixed(1)}, ${s.lens[3].toFixed(1)}` : '–';
+  $('error').textContent = s.error ? s.error.toFixed(2) + ' px' : '–';
+  $('frames').textContent = s.frames;
+  $('time').textContent = `${Math.floor(s.seconds / 60)}:${String(s.seconds % 60).padStart(2, '0')}`;
+  $('picture').hidden = !live || s.picture === 0;
+  if (live && s.picture !== shown && s.picture > 0) {
+    shown = s.picture;
+    $('picture').src = 'picture.jpg?' + s.picture;
+  }
+}
+
+async function loop() {
+  let lost = 0;
+  for (;;) {
+    try {
+      show(await (await fetch('status', { signal: AbortSignal.timeout(3000) })).json());
+      lost = 0;
+    } catch {
+      if (++lost > 5) $('hint').textContent = 'No connection to the computer. Trying again.';
+    }
+    await new Promise((r) => setTimeout(r, 120));
+  }
+}
+
+for (const b of document.querySelectorAll('nav button')) {
+  b.addEventListener('click', () => fetch('press/' + b.id, { method: 'POST' }).catch(() => {}));
+}
+let lock = null;
+async function awake() {
+  if (document.visibilityState === 'visible' && (!lock || lock.released)) {
+    lock = await navigator.wakeLock?.request('screen').catch(() => null);
+  }
+}
+document.addEventListener('visibilitychange', awake);
+document.addEventListener('click', awake);
+awake();
+loop();
+</script>
+</html>

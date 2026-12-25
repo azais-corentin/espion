@@ -26,6 +26,9 @@ const BLUR: f64 = 0.8;
 /// Frames in a row that must be blurred for the movement to be too fast, or sharp for it not to
 /// be any more: a jerk is no reason to say so.
 const FAST_FRAMES: i32 = 6;
+/// The board is out of the picture when it was not seen for this long, µs: a frame exposed for the
+/// dark edges may not show it.
+const GONE_US: u64 = 1_000_000;
 /// Corners used to follow the camera's pose.
 const FOLLOWED: usize = 80;
 /// Fewest radial terms worth trying, and by how much a further term must lower the error.
@@ -77,6 +80,13 @@ pub struct Outcome {
     pub left_out: usize,
 }
 
+impl Outcome {
+    /// The error on the frames left out with the terms used, pixels.
+    pub fn error(&self) -> f64 {
+        self.errors[self.terms - TERMS_MIN]
+    }
+}
+
 pub struct Session {
     board: Board,
     kept: Kept,
@@ -88,6 +98,8 @@ pub struct Session {
     asked: usize,
     last: Option<(u64, Vec<Corner>)>,
     pose: Option<Isometry3<f64>>,
+    /// The last view of the board, and when.
+    view: Option<(u64, View)>,
     hint: Hint,
     /// Blurred frames less sharp ones, 0..=[`FAST_FRAMES`]; and whether the movement is too fast.
     blurred: i32,
@@ -108,6 +120,7 @@ impl Session {
             asked: 0,
             last: None,
             pose: None,
+            view: None,
             hint: Hint::ShowBoard,
             blurred: 0,
             fast: false,
@@ -165,13 +178,23 @@ impl Session {
         if kept {
             self.progress.kept(&self.kept, &self.lens);
         }
-        self.pose = pose;
+        self.pose = pose.or(self.pose);
+        if let Some(v) = view {
+            self.view = Some((at_us, v));
+        } else if self
+            .view
+            .is_some_and(|(t, _)| at_us.saturating_sub(t) > GONE_US)
+        {
+            self.view = None;
+        }
         if let Some(b) = blur {
             let step = if b > BLUR { 1 } else { -1 };
             self.blurred = (self.blurred + step).clamp(0, FAST_FRAMES);
             self.fast = self.blurred > if self.fast { 0 } else { FAST_FRAMES - 1 };
         }
-        self.hint = self.progress.hint(view.as_ref(), self.fast);
+        self.hint = self
+            .progress
+            .hint(self.view.as_ref().map(|v| &v.1), self.fast);
         self.last = Some((at_us, corners.clone()));
         Seen {
             corners,

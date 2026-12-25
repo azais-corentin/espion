@@ -202,6 +202,10 @@ fn a_fast_movement_is_told_off_and_its_frames_are_not_kept() {
         s.frame(1 + i * 1_000_000 / RATE, EXPOSURE_US, c);
     }
     assert_eq!((s.hint(), s.frames()), (Hint::Slower, (0, 0)));
-    assert_eq!(s.frame(2_000_000, EXPOSURE_US, Vec::new()).view, None);
+    // One frame without the board says nothing, a second without it does.
+    let last = 1 + 19 * 1_000_000 / RATE;
+    assert_eq!(s.frame(last + 100_000, EXPOSURE_US, Vec::new()).view, None);
+    assert_ne!(s.hint(), Hint::ShowBoard);
+    s.frame(last + 1_200_000, EXPOSURE_US, Vec::new());
     assert_eq!(s.hint(), Hint::ShowBoard);
 }
