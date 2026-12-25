@@ -302,12 +302,17 @@ fn summary(kind: Kind, about: &About) -> Done {
         about.camera.iter().map(f).fold(f64::INFINITY, f64::min)
     };
     let share = |n: u64, of: u64| if of == 0 { 0.0 } else { n as f64 / of as f64 };
-    let blobs = worst(&|c| share(c.frames, c.frames + c.missing));
+    // A camera that went silent has no gap to show it: the others sent more.
+    let span = |c: &take::CameraAbout| c.frames + c.missing;
+    let most = about.camera.iter().map(span).max().unwrap_or(0);
+    let stopped = about.camera.iter().find(|c| share(span(c), most) < WHOLE);
+    let blobs = worst(&|c| share(c.frames, most));
     let locked = worst(&|c| 1.0 - share(c.unlocked, c.frames.max(1)));
-    let pictures = worst(&|c| share(c.pictures, c.frames + c.missing).min(1.0));
+    let pictures = worst(&|c| share(c.pictures, most).min(1.0));
     // Exact pixels are a sample of the frames.
     let every = kind.pictures() == Pictures::Every;
     let good = !about.camera.is_empty()
+        && stopped.is_none()
         && about.left_out == 0
         && blobs >= BLOBS
         && locked >= WHOLE
@@ -324,6 +329,14 @@ fn summary(kind: Kind, about: &About) -> Done {
         format!("{} exact pictures from each camera", fmt::count(n))
     };
     text += &format!(", blobs in {} of the frames", fmt::percent(blobs));
+    if let Some(c) = stopped {
+        let end = c.mac.len().saturating_sub(5);
+        text += &format!(
+            ", camera {} was there only {:.0} s of it",
+            &c.mac[end..],
+            about.seconds * share(span(c), most)
+        );
+    }
     if locked < WHOLE {
         text += &format!(", clock locked in {}", fmt::percent(locked));
     }
@@ -342,5 +355,47 @@ pub const fn title(kind: Kind) -> &'static str {
         Kind::WandCheck => "Second wand session",
         Kind::ExactPixels => "Exact pixels",
         Kind::EmptyRoom => "Empty room",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use espion_server::take::CameraAbout;
+
+    use super::*;
+
+    /// `78:74` froze halfway: its own frames show no gap.
+    #[test]
+    fn a_camera_that_goes_silent_is_named() {
+        let camera = |mac: &str, frames, missing, pictures| CameraAbout {
+            mac: mac.to_owned(),
+            frames,
+            missing,
+            pictures,
+            ..CameraAbout::default()
+        };
+        let mut about = About {
+            kind: Kind::Wand,
+            date: String::new(),
+            protocol: espion_proto::VERSION,
+            left_out: 0,
+            seconds: 158.4,
+            lens_f_px: espion_calib::camera::LENS_F_PX,
+            lens: espion_calib::camera::LENS,
+            camera: vec![
+                camera("e8:f6:0a:eb:78:65", 18348, 588, 18739),
+                camera("e8:f6:0a:eb:78:74", 8643, 532, 9145),
+            ],
+        };
+        let d = summary(Kind::Wand, &about);
+        assert!(!d.good);
+        assert!(
+            d.text.contains("camera 78:74 was there only 77 s"),
+            "{}",
+            d.text
+        );
+        // Both to the end: good, although each detector gave up on some frames.
+        about.camera[1] = camera("e8:f6:0a:eb:78:74", 18100, 800, 18890);
+        assert!(summary(Kind::Wand, &about).good);
     }
 }
