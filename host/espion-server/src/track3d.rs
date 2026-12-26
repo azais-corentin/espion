@@ -215,8 +215,17 @@ impl Tracker {
         }
     }
 
-    /// Every track's predicted position at `t_ns` (network time), for the matching.
-    pub fn predict(&self, t_ns: u64) -> Vec<Prediction> {
+    /// Every track's predicted position at `t_ns` (network time), for the matching. After a gap in the
+    /// frames, the tracks nobody saw for `hold_s` end first: they could be anywhere and would claim
+    /// another marker's blobs.
+    pub fn predict(&mut self, t_ns: u64) -> Vec<Prediction> {
+        let hold_s = self.params.hold_s;
+        let ended = &mut self.ended;
+        self.tracks.retain(|t| {
+            let keep = secs(t_ns, t.glimpsed_ns) <= hold_s;
+            *ended += u64::from(!keep && t.id != 0);
+            keep
+        });
         self.tracks
             .iter()
             .map(|t| {
@@ -421,7 +430,7 @@ mod tests {
     }
 
     /// The marker `at` as one camera on the x axis sees it: nothing known along x.
-    fn glimpse(tr: &Tracker, k: u64, at: Point3<f64>) -> Point {
+    fn glimpse(tr: &mut Tracker, k: u64, at: Point3<f64>) -> Point {
         let pred = &tr.predict(k * DT)[0];
         Point {
             pos: Point3::new(pred.pos.x, at.y, at.z),
@@ -445,7 +454,7 @@ mod tests {
             run(&mut tr, k, &[point(at(k).x, at(k).y, at(k).z)]);
         }
         for k in 60..116 {
-            let g = glimpse(&tr, k, at(k));
+            let g = glimpse(&mut tr, k, at(k));
             let m = run(&mut tr, k, &[g]);
             assert!(m.iter().all(|m| !m.seen && (m.pos - at(k)).norm() < 0.02));
         }
@@ -458,6 +467,45 @@ mod tests {
             [1]
         );
         assert_eq!(tr.ended(), 0);
+    }
+
+    #[test]
+    fn a_marker_only_one_camera_sees_is_let_go_in_the_end() {
+        let mut tr = Tracker::new(Params::default());
+        let at = Point3::new(0.2, 0.1, 1.0);
+        for k in 0..60 {
+            run(&mut tr, k, &[point(at.x, at.y, at.z)]);
+        }
+        for k in 60..60 + 170 {
+            let g = glimpse(&mut tr, k, at);
+            run(&mut tr, k, &[g]);
+        }
+        assert_eq!(tr.ended(), 0);
+        for k in 230..250 {
+            let g = (tr.ended() == 0).then(|| glimpse(&mut tr, k, at));
+            run(&mut tr, k, g.as_slice());
+        }
+        assert_eq!(tr.ended(), 1);
+    }
+
+    /// No frames for a while: after longer than a marker is held for, what is seen next is another.
+    #[test]
+    fn a_gap_in_the_frames_hands_no_id_to_another_marker() {
+        // Still for half a second, a gap, then a marker `off` metres away for 5 frames.
+        let after = |gap: u64, off: f64| {
+            let mut tr = Tracker::new(Params::default());
+            for k in 0..60 {
+                run(&mut tr, k, &[point(0.0, 0.0, 1.0)]);
+            }
+            let mut ids = Vec::new();
+            for k in 60 + gap..65 + gap {
+                tr.predict(k * DT);
+                ids = run(&mut tr, k, &[point(off, 0.0, 1.0)]);
+            }
+            (ids[0].id, tr.ended())
+        };
+        assert_eq!(after(30, 0.01), (1, 0));
+        assert_eq!(after(60, 0.25), (2, 1));
     }
 
     #[test]

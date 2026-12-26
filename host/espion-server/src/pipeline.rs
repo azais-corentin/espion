@@ -94,7 +94,9 @@ pub struct BoardHealth {
     pub video: VideoHealth,
     bumps0: Option<u32>,
     last_counter: Option<u32>,
-    last_arrival_ns: u64,
+    /// Arrival of its last frame, if that was on the rig's timeline: only such a board's next
+    /// frame can be waited for.
+    grouped_ns: Option<u64>,
 }
 
 impl BoardHealth {
@@ -135,7 +137,8 @@ pub struct TrackedFrame {
     pub t_ns: u64,
     /// From the frame's capture to its set's close, ns, network time placed on the host's
     /// clock by [`NetClock`](crate::clock::NetClock) (short by the smallest one-way transit, which stays unknown);
-    /// `None` before the first frame of a locked board.
+    /// `None` before the first frame of a locked board. From a live session: until
+    /// [`Session::step`](crate::session::Session::step) hands it out.
     pub latency_ns: Option<i64>,
     /// The points reconstructed.
     pub points: Vec<Point>,
@@ -230,7 +233,8 @@ impl Pipeline {
     /// A datagram from `from`, arrived at `at_ns` (host clock): the sets due by then close
     /// first, then the datagram is taken, then the sets it completed close; the frames closed go
     /// to `out`. Live, a replay and the simulation's event stream all feed the pipeline this
-    /// way, with [`poll`](Self::poll) when time passes without a datagram.
+    /// way, with [`poll`](Self::poll) when time passes without a datagram. Neither may be given a
+    /// time while a datagram that arrived before it is still to come.
     pub fn receive(
         &mut self,
         at_ns: u64,
@@ -309,7 +313,6 @@ impl Pipeline {
             }
         }
         b.last_counter = Some(f.frame);
-        b.last_arrival_ns = at_ns;
         if f.flags & FrameBlobs::OVERFLOW != 0 {
             b.overflow += 1;
         }
@@ -324,6 +327,7 @@ impl Pipeline {
         b.spots = self.videos[i].spots().cloned();
         let Some(sync) = f.sync else {
             b.unsynced += 1;
+            b.grouped_ns = None;
             return;
         };
         let dark = f.flags & FrameBlobs::DARK != 0;
@@ -371,6 +375,7 @@ impl Pipeline {
             Pushed::Astray => b.astray += 1,
             Pushed::Restarted => self.tracker.restart(),
         }
+        b.grouped_ns = (pushed != Pushed::Astray).then_some(at_ns);
         let clock = self.grouper.clock();
         if pushed != Pushed::Astray {
             b.transit_ns = clock.host_ns(sent_ns).map_or(0, |h| at_ns as i64 - h);
@@ -380,7 +385,10 @@ impl Pipeline {
             self.boards
                 .iter()
                 .enumerate()
-                .filter(|(_, b)| b.frames > 0 && at_ns.saturating_sub(b.last_arrival_ns) < silent)
+                .filter(|(_, b)| {
+                    b.grouped_ns
+                        .is_some_and(|t| at_ns.saturating_sub(t) < silent)
+                })
                 .map(|(i, _)| i),
         );
     }

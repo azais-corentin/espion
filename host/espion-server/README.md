@@ -57,7 +57,7 @@ as the true rig `espion-sim record --rig-out` writes.
 | Module | What |
 |---|---|
 | `link` | Addresses, interfaces, discovery (ICMPv6 echo to `ff02::1` every 300 ms for 0.9 s, then the camera port of every node that answered; a node on several networks once, by a wired one if there is one) |
-| `session` | The live session: one socket for every board, one request in flight per board, repeated every 200 ms, a poll every 250 ms; each board set up from its state (frames off, the calibrated window or 640 × 400 binned at 120 Hz, detection on), a refused change or another protocol version reported. With `set_video`, the pictures too (below) |
+| `session` | The live session: one socket for every board, one request in flight per board, repeated every 200 ms, a poll every 250 ms; each board set up from its state (frames off, the calibrated window or 640 × 400 binned at 120 Hz, detection on), a refused change or another protocol version reported; every datagram with the time the kernel received it (Linux, `socket`). With `set_video`, the pictures too (below) |
 | `client` | One board's camera stream for a program that shows or measures its pictures (`poc-viewer`, `espion-lens`), apart from the tracking session: its own socket and thread, one request in flight, the newest whole frame, the last blob frames, statistics with the board's PTP figures |
 | `video`, `jpeg` | The pictures put back together from their chunks, each with its own frame's blobs, the newest kept; bandwidth, pictures whole and cut; the JPEG decoder |
 | `pipeline` | Datagrams in, tracked frames out: boards known by MAC, their health, the rig's camera per board |
@@ -70,7 +70,7 @@ as the true rig `espion-sim record --rig-out` writes.
 | `take` | Recordings kept to be used again (below) |
 | `record`, `replay` | The `.esrec` format (in `record.rs`), written on a thread of its own that never holds up the session, and its replay at the recorded arrival times |
 | `calibrate` | The wand session fed from the pipeline (progress, solve) and the online upkeep (drift, bump, refinement); the solver is `espion-calib`'s |
-| `score` | Markers against the simulation's truth: nearest pairs within 5 cm, misses (true markers seen by two cameras or more), ghosts (markers seen in the frame matching nothing), stray predictions (coasting markers matching nothing), ID switches |
+| `score` | Markers against the simulation's truth: nearest pairs within 5 cm, misses (true markers seen by two cameras or more), true markers seen but matched by a prediction only, ghosts (markers seen in the frame matching nothing), stray predictions (coasting markers matching nothing), ID switches |
 
 **When a set closes.** A camera is waited for until its frame, or a later one, arrives (cameras send in order and skip
 the blobs of frames they have no time for), and no longer than its own wait after the frame's capture. That wait follows
@@ -84,8 +84,15 @@ set's first frame:
 | 30 s, the wand at rest | 0.3 → 0.7 % | 11.1, 16.6, 24.4 → 11.1, 15.5, 18.4 ms |
 | 75 s, the wand waved | 9.7 → 0.8 % | 11.1, 13.9, 23.8 → 11.3, 16.9, 18.0 ms |
 
-Nearly all of it is the cameras' own time: core 1 measures a frame's blobs between the next frame's strips. A picture's
-chunks add little (a blob datagram waits behind those already queued, 0.1 to 0.2 ms each), and no datagram was lost: of
+A camera whose frames carry no time, or that of another timeline while it joins, is not waited for.
+
+What counts is when the kernel received a frame, not when the program read it: a program held up for a moment groups the
+frames that waited as they came, and records them so. The first 40 s of the first take sent again over loopback to a live
+session held up for 100 ms once a second: 140 of 13 220 frames too late, as many as without (764 when the time of reading
+counted). The latency a live session reports includes what a set waited for the program.
+
+Nearly all of the wait is the cameras' own time: core 1 measures a frame's blobs between the next frame's strips. A
+picture's chunks add little (a blob datagram waits behind those already queued, 0.1 to 0.2 ms each), and no datagram was lost: of
 938 541 chunks all arrived, and the frames without blobs are those the cameras counted as skipped.
 
 A point's views are checked twice: while they disagree by more than 0.5 px RMS, the view
@@ -103,7 +110,7 @@ stay within 0.5 px but pull the point by millimetres. A new point of two views o
   A point farther off than the track expects widens its uncertainty, so the next points count more.
 - A blob that one camera only has of a marker corrects it across that camera's ray. The marker is not reported as seen,
   but keeps its ID for up to 1.5 s this way. Seen by no camera it keeps it for 0.35 s, and never for longer than it had
-  been followed. The wand waved by hand is some 18 cm off its prediction after 0.25 s (RMS): whoever turns up there later may
+  been followed. That holds too when no frame came at all for a while. The wand waved by hand is some 18 cm off its prediction after 0.25 s (RMS): whoever turns up there later may
   as well be another marker.
 - The cameras see each other's LED rings, large and saturated. Their places are in the calibration: a blob within 3 cm of
   another camera is not matched. Two cameras facing each other made a ghost of them that ran along the line between them.
@@ -154,11 +161,12 @@ board's: a change of the detector starts from there. `replay` and `calibrate --r
 
 `assess` measures a `wand` take against the wand: rigid and of known size, it says where its four balls are in every
 picture. Per camera: how many visible balls the blobs lack, blobs that are something else, how far off the centres
-are, frames too late for their set; for the tracking: misses, ghosts, ID switches, errors, and the time from capture to
-triangulation. `--blobs` takes the boards' blobs, or finds them again with
+are, frames too late for their set; for the tracking: misses, balls the cameras saw but only a prediction stood for (no
+miss, and not in the errors), ghosts, ID switches, errors, and the time from capture to triangulation, as if the program
+always came in time. `--blobs` takes the boards' blobs, or finds them again with
 the present detector (`again`: in the frames the boards sent; `every`: in every picture). To compare two versions, give
 both the same `--reference` file (the wand's path, written on the first run). It covers only the moments two cameras or
-more see the whole wand, and is found with the same detector and calibration, so an error they share doesn't show. A ghost
+more see the whole wand (an error if there are none, or if the calibration lacks one of the take's cameras), and is found with the same detector and calibration, so an error they share doesn't show. A ghost
 is any marker that is not the wand's, a real one in the room too.
 
 A recording is read only by a program with its protocol version (`take.toml` names it). **Before a version change,
@@ -182,20 +190,22 @@ tried for the points: no fewer switches on the waved take below or in the simula
 
 ## Measured on real takes
 
-Three cameras, the 24 cm wand waved by hand or at rest (`assess --blobs again`, the same reference path); before: a gate
-of fixed size (4 px, 8 cm), constant velocity and the bare triangulated points:
+Three cameras, the 24 cm wand waved by hand or at rest (`assess --blobs again`, the same reference path), before the
+work of 2026-12-26 (sets closed 6 ms after their first frame, gates of fixed size, markers that touch as one blob) and after
+it. Not seen: a ball two cameras or more had, missed or only predicted.
 
-| Take | Misses | Ghosts | ID switches | Markers | RMS | Max |
+| Take | Not seen | Ghosts | ID switches | Markers | RMS | Max |
 |---|---|---|---|---|---|---|
-| 158 s, a person in view | 27 → 22 | 2601 → 98 | 112 → 81 | 312 → 181 | 1.29 → 1.30 mm | 26.0 → 23.1 mm |
-| 30 s, the wand at rest | 0 → 0 | 3581 → 0 | 0 → 0 | 11 → 5 | 0.96 → 0.95 mm | 2.3 → 2.2 mm |
-| 75 s, the wand waved | 38 → 22 | 2788 → 269 | 122 → 93 | 260 → 163 | 1.43 → 1.19 mm | 49.8 → 21.7 mm |
+| 158 s, a person in view | 1552 → 750 of 12 961 | 2122 → 21 | 123 → 80 | 268 → 148 | 1.26 → 1.25 mm | 22.8 → 20.3 mm |
+| 30 s, the wand at rest | 216 → 241 of 14 244 | 3613 → 0 | 0 → 0 | 12 → 4 | 0.95 → 0.82 mm | 2.3 → 1.4 mm |
+| 75 s, the wand waved | 1518 → 504 of 11 083 | 2263 → 94 | 120 → 93 | 234 → 141 | 1.36 → 1.15 mm | 38.1 → 13.7 mm |
 
+- Of the balls not seen, most were in frames whose blobs the cameras never sent. With blobs found in every picture
+  (`--blobs every`) 173, 70 and 104 are left.
 - Most ID switches left are balls no two cameras had for 0.3 s or more (hidden, or out of the pictures). In 10 and 12 of
   them (6 and 9 before) the ball got an ID another ball had.
 - The largest errors are balls near the line between two cameras, seen by those two only.
-- Not counted as ghosts: markers within 15 cm of a camera. In the take at rest one stayed 12 cm in front of the camera
-  on the floor, a spot of light both others see.
+- Not counted as ghosts: markers within 15 cm of a camera (715 sightings in the last take).
 - Reconstructing and tracking a set takes 14 to 33 µs in the median, 75 µs in 99 of 100.
 
 ## Measured against the simulation's truth
@@ -271,7 +281,7 @@ the pipeline does not use the board IDs; the variant was removed.
 replay equality, the recording format against `espion-sim`'s writer, the latency estimate);
 `sim_calibrate` (calibration end to end and the knocked camera); `take` (a take has every frame with its
 picture and replays as it ran, its blobs found again in its pictures, its export); `live_session` (UDP on
-loopback against the simulation's boards); `video` (the pictures, their blobs and the shares with one
+loopback against the simulation's boards, also held up again and again, and its recording replayed); `video` (the pictures, their blobs and the shares with one
 board filming noise; its ignored test measures the shares on the real boards); `sync` (ignored, on the real
 boards: their frames start together and their clocks agree). The simulation runs optimised in dev builds (root
 `Cargo.toml` profiles).

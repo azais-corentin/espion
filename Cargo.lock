@@ -1539,6 +1539,7 @@ dependencies = [
  "espion-sim",
  "espion-vision",
  "jpeg-encoder",
+ "libc",
  "nalgebra",
  "rustix 1.1.6",
  "serde",

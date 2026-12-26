@@ -21,11 +21,16 @@
 //!
 //! [`Session::set_leds`] lights the boards' IR LEDs with their frames. A board turns them off by
 //! itself when nobody asks any more; [`Session::finish`] does at once.
+//!
+//! A datagram counts, and is recorded, with the time the kernel received it, and a frame set closes
+//! only once every datagram that arrived in its time was handled. So a session held up for a moment
+//! (a computer busy with something else) loses no frames, only time.
 
 use std::{
     collections::VecDeque,
     io,
-    net::{SocketAddr, UdpSocket},
+    net::SocketAddr,
+    os::fd::AsFd,
     time::{Duration, Instant},
 };
 
@@ -47,6 +52,7 @@ use crate::{
     link::addr,
     pipeline::{Pipeline, TrackedFrame},
     record::{Direction, Record, Recorder},
+    socket::Socket,
     video,
 };
 
@@ -59,6 +65,9 @@ const POLL: Duration = Duration::from_millis(250);
 const REPEAT: Duration = Duration::from_millis(200);
 /// Longest wait in one [`Session::step`].
 const STEP_MAX: Duration = Duration::from_millis(10);
+/// Longest one [`Session::step`] handles datagrams before it sends what is due: far more than the
+/// backlog of a stall takes.
+const HANDLE_MAX: Duration = Duration::from_millis(50);
 /// A board that did not answer for this long is not sending: its share goes to the others.
 const GONE: Duration = Duration::from_secs(3);
 /// Longest wait for the boards to turn their LEDs off and take their own exposure back at the end.
@@ -161,12 +170,11 @@ pub struct LinkStatus {
 
 /// A live session with a set of boards.
 pub struct Session {
-    socket: UdpSocket,
+    socket: Socket,
     links: Vec<Link>,
     pipeline: Pipeline,
     /// The recording, and when it started (this session's clock, ns).
     record: Option<(Recorder, u64)>,
-    start: Instant,
     buf: Vec<u8>,
     closed: Vec<TrackedFrame>,
     video: Pictures,
@@ -189,11 +197,7 @@ impl Session {
         } else {
             "[::]:0".parse().expect("an address")
         };
-        let socket = UdpSocket::bind(bind)?;
-        // The kernel gives what `net.core.rmem_max` allows.
-        socket2::SockRef::from(&socket).set_recv_buffer_size(RECEIVE_BUFFER)?;
-        // `step` waits with `wait` instead.
-        socket.set_nonblocking(true)?;
+        let socket = Socket::bind(bind, RECEIVE_BUFFER)?;
         let links = boards
             .iter()
             .map(|&addr| Link {
@@ -213,7 +217,6 @@ impl Session {
             links,
             pipeline,
             record: record.map(|r| (r, 0)),
-            start: Instant::now(),
             buf: vec![0; 65_536],
             closed: Vec::new(),
             video: Pictures::None,
@@ -282,7 +285,7 @@ impl Session {
 
     /// Host clock: ns since the session started.
     pub fn now_ns(&self) -> u64 {
-        self.start.elapsed().as_nanos() as u64
+        self.socket.now_ns()
     }
 
     /// Each board's link, in the order the session was given them.
@@ -298,7 +301,7 @@ impl Session {
     }
 
     /// Sends what is due, waits a little for datagrams and handles them; the frames that
-    /// closed go to `out`.
+    /// closed go to `out`, their latency counted until now.
     pub fn step(&mut self, out: &mut Vec<TrackedFrame>) -> io::Result<()> {
         let now = Instant::now();
         for i in 0..self.links.len() {
@@ -308,20 +311,21 @@ impl Session {
             Duration::from_nanos(d.saturating_sub(self.now_ns())).min(STEP_MAX)
         });
         wait(&self.socket, longest)?;
-        loop {
-            match self.socket.recv_from(&mut self.buf) {
-                Ok((n, from)) => {
-                    let at = self.now_ns();
-                    self.handle(at, from, n)?;
-                }
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
-                // An ICMP unreachable from a board that is not there yet.
-                Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => break,
-                Err(e) => return Err(e),
+        let end = Instant::now() + HANDLE_MAX;
+        while let Some(r) = self.socket.receive(&mut self.buf)? {
+            self.handle(r.at_ns, r.from, r.len)?;
+            if Instant::now() >= end {
+                break;
             }
         }
+        // Not the time now: what arrived since may still be in the socket.
+        self.pipeline
+            .poll(self.socket.handled_ns(), &mut self.closed);
         let now = self.now_ns();
-        self.pipeline.poll(now, &mut self.closed);
+        for f in &mut self.closed {
+            let since = now.saturating_sub(f.set.closed_ns) as i64;
+            f.latency_ns = f.latency_ns.map(|l| l + since);
+        }
         out.append(&mut self.closed);
         Ok(())
     }
@@ -329,9 +333,12 @@ impl Session {
     fn handle(&mut self, at: u64, from: SocketAddr, n: usize) -> io::Result<()> {
         let datagram = &self.buf[..n];
         let msg = Message::decode(datagram);
-        if let Some((w, since)) = &mut self.record {
+        // What waited in the socket when the recording started is not in it.
+        if let Some((w, since)) = &mut self.record
+            && let Some(at_ns) = at.checked_sub(*since)
+        {
             w.write(Record {
-                at_ns: at.saturating_sub(*since),
+                at_ns,
                 direction: Direction::In,
                 board: from,
                 datagram: datagram.to_vec(),
@@ -471,7 +478,7 @@ impl Session {
                 ) => {}
             Err(e) => return Err(e),
         }
-        let at = self.start.elapsed().as_nanos() as u64;
+        let at = self.now_ns();
         if let Some((w, since)) = &mut self.record {
             w.write(Record {
                 at_ns: at.saturating_sub(*since),
@@ -507,7 +514,7 @@ impl Session {
 /// Waits until a datagram is there, for `longest` at most. A socket's own receive timeout runs in
 /// the kernel's ticks and came 1.5 to 3.7 ms late (1000 ticks a second), which a frame set
 /// missing a board would close late by.
-fn wait(socket: &UdpSocket, longest: Duration) -> io::Result<()> {
+fn wait(socket: &impl AsFd, longest: Duration) -> io::Result<()> {
     let longest = Timespec::try_from(longest).map_err(io::Error::other)?;
     match poll(&mut [PollFd::new(socket, PollFlags::IN)], Some(&longest)) {
         Ok(_) | Err(Errno::INTR) => Ok(()),

@@ -15,6 +15,7 @@ espion-calib.workspace       = true
 espion-proto                 = { workspace = true, features = ["std"] }
 espion-sim.workspace         = true
 espion-vision.workspace      = true
+libc.workspace               = true
 nalgebra.workspace           = true
 rustix.workspace             = true
 serde.workspace              = true

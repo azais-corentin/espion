@@ -340,27 +340,28 @@ pub struct Reference {
 }
 
 impl Reference {
-    /// The path of `wand` in `events`, with the cameras where `rig` has them.
-    pub fn find(events: &[Event], rig: &Rig, wand: Wand) -> Self {
+    /// The path of `wand` in `events`, with the cameras where `rig` has them. An error if there is
+    /// none to measure against: a camera the rig lacks, or no frame with the whole wand.
+    pub fn find(events: &[Event], rig: &Rig, wand: Wand) -> io::Result<Self> {
         let mut calibrator = Calibrator::new(CalibrateOptions {
             wand,
             ..CalibrateOptions::default()
         });
         run(events, Rig::default(), |p, f| calibrator.frame(p, f));
         let session = calibrator.session();
-        let cameras: Vec<Option<BaCamera>> = session
+        let cameras = session
             .cameras()
             .iter()
             .map(|c| {
-                rig.camera(c.mac).map(|c| BaCamera {
+                let c = rig.camera(c.mac).ok_or_else(|| {
+                    io::Error::other(format!("the calibration has no camera {}", c.mac))
+                })?;
+                Ok(BaCamera {
                     intrinsics: c.intrinsics,
                     camera_from_rig: c.pose.inverse(),
                 })
             })
-            .collect();
-        let Some(cameras) = cameras.into_iter().collect::<Option<Vec<_>>>() else {
-            return Self::default();
-        };
+            .collect::<io::Result<Vec<_>>>()?;
         let (mut ks, mut wands, mut views) = (Vec::new(), Vec::new(), Vec::new());
         for f in session.frames() {
             let Some((pose, agreed)) = agreed_wand(&f, &cameras, &wand) else {
@@ -398,9 +399,12 @@ impl Reference {
             .filter(|(_, good)| *good)
             .map(|((k, w), _)| (*k, wand.markers.map(|m| w * m)))
             .collect();
-        Self {
-            balls: followed(&seen),
+        if seen.is_empty() {
+            return Err(nowhere());
         }
+        Ok(Self {
+            balls: followed(&seen),
+        })
     }
 
     pub fn load(path: &Path) -> io::Result<Self> {
@@ -419,6 +423,9 @@ impl Reference {
             let points: [[f64; 3]; 4] = points.try_into().map_err(|_| bad(line))?;
             balls.insert(k.parse().map_err(|_| bad(line))?, points.map(Point3::from));
         }
+        if balls.is_empty() {
+            return Err(nowhere());
+        }
         Ok(Self { balls })
     }
 
@@ -435,6 +442,10 @@ impl Reference {
         }
         fs::write(path, text)
     }
+}
+
+fn nowhere() -> io::Error {
+    io::Error::other("the wand's place is known in no frame")
 }
 
 /// The path through the frames `seen`, those missing in gaps of up to [`GAP`] frames put in between
@@ -622,7 +633,105 @@ pub fn assess(looked: &Looked, reference: &Reference, rig: &Rig) -> Assessment {
 
 #[cfg(test)]
 mod tests {
+    use espion_sim::sim::{self, config::WandConfig};
+
     use super::*;
+
+    /// A wave of the wand, two seconds of it; the simulation's own rig.
+    fn wave() -> (Vec<Event>, Rig) {
+        let mut cfg = sim::Config {
+            duration_s: 2.0,
+            ..sim::Config::default()
+        };
+        cfg.scene.markers.count = 0;
+        cfg.scene.wand = Some(WandConfig::default());
+        let r = sim::run(cfg).unwrap();
+        let events = r.events.iter().map(|e| Event {
+            at_ns: e.arrival_ns,
+            board: e.source,
+            datagram: e.bytes.clone(),
+        });
+        (events.collect(), r.truth.rig_at(0.0))
+    }
+
+    #[test]
+    fn there_is_no_reference_without_the_wands_place() {
+        let (events, mut rig) = wave();
+        let all = Reference::find(&events, &rig, Wand::ESPION).unwrap();
+        assert!(all.balls.len() > 150, "{}", all.balls.len());
+        // One of the take's cameras is not in the calibration.
+        let gone = rig.cameras.pop().unwrap().mac;
+        let e = Reference::find(&events, &rig, Wand::ESPION).unwrap_err();
+        assert!(e.to_string().contains(&gone.to_string()), "{e}");
+        assert!(Reference::find(&[], &rig, Wand::ESPION).is_err());
+        // One saved by a version that wrote it all the same.
+        let file = std::env::temp_dir().join(format!("espion-nowhere-{}.csv", std::process::id()));
+        Reference::default().save(&file).unwrap();
+        let back = Reference::load(&file);
+        std::fs::remove_file(&file).unwrap();
+        assert!(back.is_err());
+    }
+
+    #[test]
+    fn what_a_camera_missed_is_counted_by_what_it_lacks() {
+        let (events, rig) = wave();
+        let reference = Reference::find(&events, &rig, Wand::ESPION).unwrap();
+        // Where each ball is in one camera's pictures.
+        let mac = rig.cameras[0].mac;
+        let camera = rig.camera(mac).unwrap();
+        let mut looked = Looked {
+            events,
+            ..Looked::default()
+        };
+        let places: BTreeMap<u64, [Place; 4]> = reference
+            .balls
+            .range(130..)
+            .filter_map(|(&k, balls)| {
+                let place = |p: &Point3<f64>| {
+                    let pixel = camera.project(p)?;
+                    let inside =
+                        (10.0..630.0).contains(&pixel.x) && (10.0..390.0).contains(&pixel.y);
+                    inside.then_some(Place {
+                        pixel,
+                        visible: true,
+                    })
+                };
+                let [Some(a), Some(b), Some(c), Some(d)] = balls.each_ref().map(place) else {
+                    return None;
+                };
+                Some((k, [a, b, c, d]))
+            })
+            .collect();
+        let pictures = places.len() as u64;
+        assert!(pictures > 30, "{pictures}");
+        // Its frames of ten pictures don't arrive.
+        let lost: Vec<u64> = places.keys().copied().take(10).collect();
+        looked.places.insert(mac, places);
+        let whole = assess(&looked, &reference, &rig).cameras[&mac].clone();
+        assert_eq!((whole.pictures, whole.visible), (pictures, 4 * pictures));
+        assert_eq!((whole.no_frame, whole.late), (0, 0));
+        assert!(whole.no_blob < pictures / 10, "{whole:?}");
+        assert!(whole.median_px < 0.2, "{whole:?}");
+        let own = looked
+            .events
+            .iter()
+            .find_map(|e| match Message::decode(&e.datagram) {
+                Ok(Message::Response(r)) => {
+                    matches!(r.reply, Reply::State(s) if Mac(s.mac) == mac).then_some(e.board)
+                }
+                _ => None,
+            })
+            .unwrap();
+        looked.events.retain(|e| {
+            let k = match Message::decode(&e.datagram) {
+                Ok(Message::Blobs(b)) => b.sync.map(|s| s.k),
+                _ => None,
+            };
+            e.board != own || k.is_none_or(|k| !lost.contains(&k))
+        });
+        let less = assess(&looked, &reference, &rig).cameras[&mac].clone();
+        assert_eq!((less.pictures, less.no_frame), (pictures, 40));
+    }
 
     #[test]
     fn the_path_goes_through_short_gaps_only() {

@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 
+use espion_proto::cam::{FrameBlobs, FrameSync, MAX_DATAGRAM, Message};
 use espion_server::{
     pipeline::{Config, Pipeline, TrackedFrame},
     record::{Direction, Header, Reader, Record, Writer},
@@ -98,6 +99,53 @@ fn faults_cost_little() {
 
     assert!(h.group.late > 0 && h.group.incomplete > 0, "{h:?}");
     assert!(pipeline.boards().iter().all(|b| b.dark > 0 && b.lost > 0));
+}
+
+/// A fifth camera sends its frames, but not on the rig's time: without any, or on its own while it
+/// joins. The sets of the other four close as if it were not there.
+#[test]
+fn a_board_not_on_the_rigs_time_costs_no_latency() {
+    let cfg = sim::Config {
+        duration_s: 4.0,
+        ..sim::Config::default()
+    };
+    let rec = sim::run(cfg).unwrap();
+    let stray = rec.events.last().unwrap().source;
+    type Change = fn(FrameSync) -> Option<FrameSync>;
+    let own_time: Change = |s| {
+        Some(FrameSync {
+            k: s.k + 1_000_000,
+            locked: false,
+            ..s
+        })
+    };
+    for change in [|_| None, own_time] {
+        let mut p = Pipeline::new(Config::default(), rec.truth.rig_at(0.0));
+        let mut out = Vec::new();
+        for e in &rec.events {
+            let mut buf = [0; MAX_DATAGRAM];
+            let bytes = match Message::decode(&e.bytes) {
+                Ok(Message::Blobs(b)) if e.source == stray => FrameBlobs {
+                    sync: b.sync.and_then(change),
+                    ..b
+                }
+                .encode(&mut buf)
+                .unwrap(),
+                _ => &e.bytes,
+            };
+            p.receive(e.arrival_ns, e.source, bytes, &mut out);
+        }
+        let b = p.boards().iter().find(|b| b.addr == Some(stray)).unwrap();
+        assert!(b.unsynced + b.astray > 400, "{b:?}");
+        let sets = &out[60..];
+        assert!(sets.len() > 400);
+        assert!(
+            sets.iter()
+                .all(|f| f.set.complete && f.set.frames.len() == 4)
+        );
+        let longest = sets.iter().filter_map(|f| f.latency_ns).max().unwrap();
+        assert!(longest < 8_000_000, "{longest}");
+    }
 }
 
 #[test]

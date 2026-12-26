@@ -695,6 +695,89 @@ mod tests {
         assert_eq!(r.reconstruct(&s, &[]).len(), m.len());
     }
 
+    /// Only the ring itself is masked: a marker held 6 cm above a camera is found.
+    #[test]
+    fn a_marker_beside_a_cameras_leds_is_kept() {
+        let mut r = rig();
+        // Two cameras across the room from the third, all at one height.
+        for (i, (x, y)) in [(1.9, 1.9), (2.2, 1.2), (-1.9, -1.9)]
+            .into_iter()
+            .enumerate()
+        {
+            r.set_camera(i, Some(camera(Point3::new(x, y, 1.3))));
+        }
+        let truth = r.camera(2).unwrap().centre() + Vector3::z() * 0.06;
+        let mut s = set(&r, &[truth]);
+        s.frames[2].blobs.clear();
+        s.frames[3].blobs.clear();
+        assert!(s.frames[..2].iter().all(|f| f.blobs.len() == 1));
+        let pts = r.reconstruct(&s, &[]);
+        assert_eq!(pts.len(), 1);
+        assert!((pts[0].pos - truth).norm() < 0.02);
+    }
+
+    /// Nothing but their agreement tells two rays of one marker from a chance crossing, so they must
+    /// agree better than the views of a marker that is followed.
+    #[test]
+    fn two_views_make_a_new_point_only_if_they_agree_well() {
+        let r = rig();
+        let truth = Point3::new(0.1, -0.2, 1.3);
+        let mut s = set(&r, &[truth]);
+        s.frames[2].blobs.clear();
+        s.frames[3].blobs.clear();
+        assert_eq!(r.reconstruct(&s, &[]).len(), 1);
+        s.frames[1].blobs[0].y += 200;
+        let pred = Prediction {
+            track: 7,
+            pos: truth,
+            cov: Matrix3::identity() * 1e-5,
+            tentative: false,
+        };
+        let pts = r.reconstruct(&s, &[pred]);
+        assert_eq!((pts.len(), pts[0].track), (1, Some(7)));
+        assert!((0.33..0.45).contains(&pts[0].rms), "{}", pts[0].rms);
+        assert!(r.reconstruct(&s, &[]).is_empty());
+    }
+
+    /// A new marker crosses the place where a hidden one is expected, in one camera's picture: both its
+    /// blobs are its own.
+    #[test]
+    fn a_hidden_markers_track_takes_no_blob_of_a_new_marker() {
+        let r = rig();
+        let new = Point3::new(0.1, -0.2, 1.3);
+        let mut s = set(&r, &[new]);
+        s.frames[2].blobs.clear();
+        s.frames[3].blobs.clear();
+        let ray = (new - r.camera(0).unwrap().centre()).normalize();
+        let hidden = Prediction {
+            track: 7,
+            pos: new + ray * 0.5,
+            cov: Matrix3::identity() * 1e-4,
+            tentative: false,
+        };
+        let pts = r.reconstruct(&s, &[hidden]);
+        assert_eq!(pts.len(), 1);
+        assert_eq!((pts[0].track, pts[0].views.len()), (None, 2));
+        assert!((pts[0].pos - new).norm() < 0.002);
+    }
+
+    #[test]
+    fn a_marker_claims_its_blobs_before_what_may_become_one() {
+        let r = rig();
+        let truth = Point3::new(0.1, -0.2, 1.3);
+        let pred = |track, off: f64, tentative| Prediction {
+            track,
+            pos: truth + Vector3::x() * off,
+            cov: Matrix3::identity() * 1e-5,
+            tentative,
+        };
+        let pts = r.reconstruct(
+            &set(&r, &[truth]),
+            &[pred(1, 0.0, true), pred(2, 0.005, false)],
+        );
+        assert_eq!((pts.len(), pts[0].track), (1, Some(2)));
+    }
+
     #[test]
     fn a_blob_one_camera_sees_moves_its_track_across_the_ray_only() {
         let r = rig();

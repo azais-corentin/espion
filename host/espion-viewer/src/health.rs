@@ -570,7 +570,8 @@ fn frames(ui: &mut Ui, name: &str, b: &BoardHealth, r: &Rates, span: f64) {
         fmt::share(r.lost, r.frames + r.lost),
         warn(r.lost),
         &format!(
-            "Frames that never arrived; {} since the start",
+            "Frames whose blobs never came: skipped by the camera for lack of time, or lost on the \
+             way; {} since the start",
             fmt::count(b.lost)
         ),
     );

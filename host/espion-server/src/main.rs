@@ -369,7 +369,8 @@ fn measure(
             let path = folder.join(take::WAND);
             let wand = Wand::load(&path).with_context(|| format!("reading {}", path.display()))?;
             let all = assess::look(&recording, Source::Every, own_threshold, None);
-            let r = Reference::find(&all.with_context(reading)?.events, &rig, wand);
+            let r = Reference::find(&all.with_context(reading)?.events, &rig, wand)
+                .context("finding the wand's path")?;
             if let Some(f) = &file {
                 r.save(f)
                     .with_context(|| format!("writing {}", f.display()))?;

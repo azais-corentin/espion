@@ -2,10 +2,10 @@
 //! markers missed, ghosts and identity switches (CLEAR-MOT style).
 //!
 //! Each frame, the markers are matched to the true markers nearest first within a gate. A true
-//! marker seen by two cameras or more and matched to nothing is a miss; a marker seen in the
-//! frame and matched to nothing is a ghost (a coasting one, a prediction flagged as such, is
-//! counted apart: `stray`); a true marker matched to another ID than at its last match is an
-//! identity switch.
+//! marker seen by two cameras or more and matched to nothing is a miss (one matched to a
+//! coasting marker, a prediction flagged as such, is counted apart: `predicted`); a marker seen
+//! in the frame and matched to nothing is a ghost (a coasting one is counted apart: `stray`); a
+//! true marker matched to another ID than at its last match is an identity switch.
 
 use std::collections::HashMap;
 
@@ -49,6 +49,9 @@ pub struct Score {
     /// matched to a true marker fewer than two cameras saw (a prediction coasting through a
     /// dark frame or an occlusion) is neither counted here nor a ghost.
     pub matched: u64,
+    /// Those of `matched` with a prediction only (`seen == false`): the cameras saw the marker,
+    /// the tracking did not. Their error is not in `errors`.
+    pub predicted: u64,
     pub misses: u64,
     pub ghosts: u64,
     /// Coasting markers (predictions, `seen == false`) matched to nothing.
@@ -85,7 +88,7 @@ impl Score {
     /// One line for logs and READMEs.
     pub fn summary(&self) -> String {
         format!(
-            "{} frames, {} visible: RMS {:.2} mm, p95 {:.2} mm, max {:.2} mm, misses {} ({:.3} %), ghosts {}, stray predictions {}, ID switches {}",
+            "{} frames, {} visible: RMS {:.2} mm, p95 {:.2} mm, max {:.2} mm, misses {} ({:.3} %), only predicted {}, ghosts {}, stray predictions {}, ID switches {}",
             self.frames,
             self.visible,
             self.rms() * 1e3,
@@ -93,6 +96,7 @@ impl Score {
             self.quantile(1.0) * 1e3,
             self.misses,
             100.0 * self.miss_rate(),
+            self.predicted,
             self.ghosts,
             self.stray,
             self.id_switches,
@@ -148,6 +152,7 @@ impl Scorer {
             m_used[mi] = true;
             if truth[ti].cameras >= 2 {
                 s.matched += 1;
+                s.predicted += u64::from(!markers[mi].seen);
             }
             if markers[mi].seen {
                 s.errors.push(d);
@@ -223,6 +228,22 @@ mod tests {
         assert_eq!(sc.stray, 1);
         assert_eq!(sc.id_switches, 2);
         assert!((sc.quantile(1.0) - 0.002).abs() < 1e-12);
+    }
+
+    #[test]
+    fn a_visible_marker_met_by_a_prediction_only_is_no_miss_but_told_apart() {
+        let mut s = Scorer::default();
+        let coasting = Marker {
+            seen: false,
+            ..marker(1, 0.03)
+        };
+        s.frame(&[truth(1, 0.0, 2)], std::slice::from_ref(&coasting));
+        // Fewer than two cameras saw it: a prediction is all there can be.
+        s.frame(&[truth(1, 0.0, 1)], &[coasting]);
+        let sc = s.score();
+        assert_eq!((sc.visible, sc.matched, sc.predicted), (1, 1, 1));
+        assert_eq!((sc.misses, sc.stray), (0, 0));
+        assert!(sc.errors.is_empty());
     }
 
     #[test]

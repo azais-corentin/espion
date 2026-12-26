@@ -35,6 +35,7 @@ pub mod record;
 pub mod replay;
 pub mod score;
 pub mod session;
+mod socket;
 pub mod take;
 pub mod track3d;
 pub mod triangulate;

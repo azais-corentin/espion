@@ -57,6 +57,7 @@ chess-corners      = "=2.2.1"
 clap               = { version = "4.6.7", features = ["derive"] }
 eframe             = "0.37.0"
 jpeg-encoder       = "0.7.1"
+libc               = "0.2.191"
 nalgebra           = "0.35.0"
 object             = { version = "0.40", default-features = false, features = ["compression", "read"] }
 png                = "0.18.1"
