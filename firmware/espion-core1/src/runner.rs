@@ -71,7 +71,8 @@
 //! - **After the last strip**, once the detector is through ([`stream_end`]): a reserved result
 //!   slot, `finish`, the background, the frame buffer's lines invalidated; the kept blobs (area
 //!   filter, at most [`StreamDetect::spots`]) are measured on the assembled frame
-//!   (`espion_vision::refine`), the brightest first (`espion_vision::order`), one per loop turn
+//!   (`espion_vision::refine`), the brightest first (`espion_vision::order`), without those that the
+//!   last row detected cuts ([`Blob::ends_within`]), one per loop turn
 //!   between strips, and the result is published after the last, handing the buffer to core 0. A
 //!   frame still waiting when the next one ends goes out first, with the spots measured so far.
 //! - **An abort request or a new reader** drops the frame being assembled and the one waiting,
@@ -121,11 +122,11 @@ use crate::spsc::{Consumer, Producer, Spsc};
 /// Core 1's stack. The detector state and the result slots are statics, so the loop needs
 /// little: 16 KiB leaves room for the watchpoint's guard word and any detector frame.
 const STACK_BYTES: usize = 16 * 1024;
-/// Blobs per frame result: the detector's own capacity (`DefaultDetector`).
+/// Blobs per frame: the detector's own capacity (`DefaultDetector`).
 pub const MAX_BLOBS: usize = 256;
-/// Blobs per frame measured with `espion_vision::refine` (the kept ones, at most the limit of
-/// [`StreamDetect::spots`]).
-pub const MAX_SPOTS: usize = 128;
+/// Spots per frame result: more than [`StreamDetect::spots`], as the last blob measured may give two.
+/// Every place takes room in each of the queue's results.
+pub const MAX_SPOTS: usize = 64;
 /// [`FrameResult::buffer`] of a frame that was not copied.
 pub const NO_BUFFER: u8 = 0xFF;
 /// Most frame buffers of the stream job (one bit each of [`FREE`]).
@@ -149,6 +150,13 @@ const STEP_CYCLES_PER_PIXEL: u32 = 160;
 /// The other kind of step, one skip over the dark rest of a strip, per byte of the strip:
 /// measured at most 0.6 cycles per byte (152 us for a 1280x64 RAW10 strip of a scene).
 const SKIP_CYCLES_PER_BYTE: u32 = 1;
+/// What [`catch_up`] leaves for the copy of a strip that arrives during its turn, per byte of the
+/// strip: 61 440 B took 156 us mean and 248 us at most beside live capture, the JPEG encoder and the
+/// detector (`firmware/poc-p4-stream/README.md`, "Gate A"), 1.6 cycles a byte.
+const COPY_CYCLES_PER_BYTE: u32 = 2;
+/// And for the end of a frame ([`stream_end`]: `finish`, the background, the frame's lines dropped),
+/// 130 us at 400 MHz [INFERENCE: not timed as a whole; the invalidate took at most 31 us].
+const FRAME_END_CYCLES: u32 = 52_000;
 /// The word [`start`] paints core 1's stack with, for [`Core1::stack_unused`].
 const PAINT: u32 = 0x5A5A_C0DE;
 /// Bytes at the bottom of core 1's stack the scan skips: esp-hal's closure and guard word.
@@ -183,8 +191,9 @@ pub struct FrameResult {
     /// Strips released more than one strip period ([`StreamRun::late_cycles`]) after the end
     /// of their block ([`strip_bound`]): core 1 fell behind the DMA there.
     pub late_strips: u16,
-    /// Valid entries of `blobs`.
+    /// Blobs found, and those of them the area filter keeps ([`StreamDetect::min_area`]).
     pub blob_count: u16,
+    pub kept: u16,
     /// The detector's counters for the frame.
     pub stats: Stats,
     /// Core-1 cycles and instructions in the detector (rows, `finish`) and the background
@@ -211,18 +220,19 @@ pub struct FrameResult {
     /// detection was on at its first strip, a `cut` one's too (`None` for an empty sample and
     /// a frame without detection).
     pub background: Option<Background>,
-    pub blobs: [Blob; MAX_BLOBS],
-    /// Copied frames: the kept blobs (area filter) measured on the assembled frame
-    /// (`espion_vision::refine`: Gaussian-weighted centroid over the local background), at
-    /// most [`StreamDetect::spots`]; `spot_blob[i]` is the index in `blobs` of `spots[i]` (the
-    /// two of markers that touch follow each other, with the same index).
+    /// Copied frames: the kept blobs measured on the assembled frame (`espion_vision::refine`), the
+    /// brightest first, until there are [`StreamDetect::spots`] spots: `spots[..spot_count]`. A blob
+    /// that is two markers gives two.
     pub spot_count: u16,
     pub spots: [Spot; MAX_SPOTS],
-    pub spot_blob: [u8; MAX_SPOTS],
-    /// Kept blobs that gave no spot of their own, their light measured before
-    /// (`espion_vision::order`) or not standing out of what is around it: not in `spots`, and
-    /// not lost.
-    pub doubles: u16,
+    /// The area and the peak ([`Blob`]) of the blob each spot is of.
+    pub spot_area: [u16; MAX_SPOTS],
+    pub spot_peak: [u8; MAX_SPOTS],
+    /// Kept blobs measured, those that gave no spot of their own included: their light was measured
+    /// before (`espion_vision::order`) or does not stand out of what is around it. The other kept ones
+    /// are lost: no time or no room was left for them, or a `cut` frame does not have them whole
+    /// ([`Blob::ends_within`]).
+    pub measured: u16,
     /// Core-1 cycles of the frame's end work after its last strip's release and before the
     /// publication: the frame buffer's invalidate and every loop turn's refined measure
     /// ([`refine_step`]) of this frame (0 when not copied). The detector's `finish` and the
@@ -255,6 +265,7 @@ impl FrameResult {
         strips: 0,
         late_strips: 0,
         blob_count: 0,
+        kept: 0,
         stats: Stats {
             pixels: 0,
             runs: 0,
@@ -271,7 +282,6 @@ impl FrameResult {
         threshold: 0,
         raw10: false,
         background: None,
-        blobs: [Blob::EMPTY; MAX_BLOBS],
         spot_count: 0,
         spots: [Spot {
             x: 0,
@@ -279,8 +289,9 @@ impl FrameResult {
             width: 0,
             flux: 0,
         }; MAX_SPOTS],
-        spot_blob: [0; MAX_SPOTS],
-        doubles: 0,
+        spot_area: [0; MAX_SPOTS],
+        spot_peak: [0; MAX_SPOTS],
+        measured: 0,
         refine_cycles: 0,
         hold_total: 0,
         hold_max: 0,
@@ -422,6 +433,8 @@ struct Params {
     /// The detector's longest step, cycles (see [`STEP_CYCLES_PER_PIXEL`]): it starts no step
     /// later than `budget - step` after the strip's block ended.
     step: AtomicU32,
+    /// What [`catch_up`] leaves for a strip's copy, cycles ([`COPY_CYCLES_PER_BYTE`]).
+    copy: AtomicU32,
 }
 
 static PARAMS: Params = Params {
@@ -429,6 +442,7 @@ static PARAMS: Params = Params {
     row: AtomicU32::new(0),
     budget: AtomicU32::new(u32::MAX),
     step: AtomicU32::new(0),
+    copy: AtomicU32::new(0),
 };
 
 /// Hands [`StripReader`]s from core 0 to core 1 in place (a reader is 304 bytes; core 1 uses
@@ -470,8 +484,7 @@ pub struct Trap {
     pub mtval: u32,
 }
 
-/// Starts core 1 with `det` and `scratch` (where a frame's blobs go when the queue is full),
-/// its detector running the dark skip `skip` ([`SkipChoice::Pie`]: PIE enabled on core 1 by
+/// Starts core 1 with `det` and `blobs` (those of the frame being measured), its detector running the dark skip `skip` ([`SkipChoice::Pie`]: PIE enabled on core 1 by
 /// its entry, the scalar skip if `Pie::enable` refuses), and `copy`, the DMA channel of the
 /// strip copies (`None`: nothing is copied). Paints core 1's stack first
 /// ([`Core1::stack_unused`]). Call once; `None` if core 1 runs already.
@@ -479,7 +492,7 @@ pub struct Trap {
 pub fn start(
     cpu: CPU_CTRL<'static>,
     det: &'static mut DefaultDetector,
-    scratch: &'static mut [Blob; MAX_BLOBS],
+    blobs: &'static mut [Blob; MAX_BLOBS],
     skip: SkipChoice,
     copy: Option<DmaCopy<'static>>,
 ) -> Option<&'static mut Core1> {
@@ -492,7 +505,7 @@ pub fn start(
     }
     STACK_BOTTOM.store(bottom as usize, Ordering::Relaxed);
     let guard = CpuControl::new(cpu)
-        .start_app_core(stack, move || entry(skip, det, scratch, producer, copy))
+        .start_app_core(stack, move || entry(skip, det, blobs, producer, copy))
         .ok()?;
     Some(CORE1.init(Core1 {
         results,
@@ -570,8 +583,11 @@ impl Core1 {
             .store(run.late_cycles / lines / 16 * 15, Ordering::Relaxed);
         p.budget.store(run.budget_cycles, Ordering::Relaxed);
         let row = u32::from(run.width) * STEP_CYCLES_PER_PIXEL;
-        let skip = run.line_bytes * u32::from(run.strip_lines) * SKIP_CYCLES_PER_BYTE;
-        p.step.store(row.max(skip), Ordering::Relaxed);
+        let strip = run.line_bytes * u32::from(run.strip_lines);
+        p.step
+            .store(row.max(strip * SKIP_CYCLES_PER_BYTE), Ordering::Relaxed);
+        p.copy
+            .store(strip * COPY_CYCLES_PER_BYTE, Ordering::Relaxed);
     }
 
     /// The detection settings of the stream job's next frames (any time; a frame takes them
@@ -591,8 +607,10 @@ impl Core1 {
             u32::from(d.min_area) | u32::from(d.max_area) << 16,
             Ordering::Relaxed,
         );
-        p.spots
-            .store(u32::from(d.spots).min(MAX_SPOTS as u32), Ordering::Relaxed);
+        p.spots.store(
+            u32::from(d.spots).min(MAX_SPOTS as u32 - 1),
+            Ordering::Relaxed,
+        );
         p.serial.store(d.serial, Ordering::Release);
     }
 
@@ -671,7 +689,7 @@ pub struct StreamDetect {
     /// Blobs of an area in `min_area..=max_area` are kept: measured on the frame.
     pub min_area: u16,
     pub max_area: u16,
-    /// Most kept blobs measured per frame (at most [`MAX_SPOTS`]).
+    /// Kept blobs are measured until there are this many spots (below [`MAX_SPOTS`]).
     pub spots: u16,
     /// Echoed in the results of the frames detected with these settings.
     pub serial: u32,
@@ -813,7 +831,7 @@ unsafe extern "C" {
 fn entry(
     skip: SkipChoice,
     det: &'static mut DefaultDetector,
-    scratch: &'static mut [Blob; MAX_BLOBS],
+    blobs: &'static mut [Blob; MAX_BLOBS],
     out: Producer<FrameResult, QUEUE_FRAMES>,
     copy: Option<DmaCopy<'static>>,
 ) {
@@ -834,7 +852,7 @@ fn entry(
     };
     let st = Core1State {
         det,
-        scratch,
+        blobs,
         out,
         hist: Histogram::new(),
         copy,
@@ -914,10 +932,14 @@ enum Jpeg {
 /// A finished frame of the stream job whose result slot is reserved and filled but for the
 /// spots: the kept blobs are measured one per loop turn, between strips.
 struct Pending {
-    /// Which of the result's `blobs` is next.
+    /// Its blobs: the first `count` of [`Core1State::blobs`], and which is next.
+    count: u16,
     order: Brightest,
     buffer: u8,
     area: (u16, u16),
+    /// The rows detected, if they are not all: a blob that reaches the last of them is not measured
+    /// ([`Blob::ends_within`]).
+    cut: Option<u16>,
     spots: u16,
     /// The assembled frame, and its geometry.
     frame: &'static [u8],
@@ -929,7 +951,9 @@ struct Pending {
 /// Core 1's state between strips.
 struct Core1State<'a> {
     det: &'a mut DefaultDetector,
-    scratch: &'a mut [Blob; MAX_BLOBS],
+    /// The blobs of the frame in `pending`, the only one that needs them. Free when a frame ends: no
+    /// other waits then ([`pending_out`]).
+    blobs: &'a mut [Blob; MAX_BLOBS],
     out: Producer<FrameResult, QUEUE_FRAMES>,
     /// The background sample of the frame being detected.
     hist: Histogram,
@@ -1206,12 +1230,13 @@ fn detect<S: Skip>(
     det.push_rows_until(skip, rows, first, || until.now()) as u16
 }
 
-/// The detector on the rows of frame `a` it is behind with, from the frame buffer, at most one
-/// strip's and until `until`. `false` if it is not behind.
+/// The detector on the rows of frame `a` it is behind with, from the frame buffer, at most `most`,
+/// one strip's and until `until`. `false` if it is not behind.
 fn detect_copied<S: Skip>(
     skip: &S,
     det: &mut DefaultDetector,
     a: &mut Asm,
+    most: u16,
     until: &mut Until<'_, '_>,
 ) -> bool {
     let Some((first, rows)) = a.rows.behind() else {
@@ -1232,7 +1257,7 @@ fn detect_copied<S: Skip>(
     let data = unsafe {
         core::slice::from_raw_parts(
             (base + usize::from(first) * row) as *const u8,
-            usize::from(rows) * row,
+            usize::from(rows.min(most)) * row,
         )
     };
     let taken = detect(skip, det, data, first, until);
@@ -1248,8 +1273,9 @@ fn last_start() -> u32 {
 }
 
 /// Between two strips: the detector on the rows it is behind with ([`detect_copied`]), and the
-/// frame's end once it is through a whole one. `false` if it is not behind. A strip that comes
-/// meanwhile waits no longer than the detector may hold one.
+/// frame's end once it is through a whole one. `false` if it is not behind. At least one row, then
+/// as many as leave time for a strip that comes meanwhile ([`Rows::turn_limit`]): its copy starts
+/// only after this turn.
 #[inline(never)]
 fn catch_up<S: Skip>(skip: &S, st: &mut Core1State<'_>) -> bool {
     let Some(a) = st.asm.as_mut().filter(|a| a.detect) else {
@@ -1258,16 +1284,19 @@ fn catch_up<S: Skip>(skip: &S, st: &mut Core1State<'_>) -> bool {
     let t0 = CpuSample::now();
     let mut until = Until {
         since: t0.cycles,
-        limit: last_start(),
+        limit: u32::MAX,
         copy: None,
         look: 0,
         copy_only: false,
         end: None,
         intact: false,
     };
-    if !detect_copied(skip, st.det, a, &mut until) {
+    if !detect_copied(skip, st.det, a, 1, &mut until) {
         return false;
     }
+    let copy = PARAMS.copy.load(Ordering::Relaxed);
+    until.limit = a.rows.turn_limit(last_start(), copy, FRAME_END_CYCLES);
+    detect_copied(skip, st.det, a, u16::MAX, &mut until);
     a.detected(&CpuSample::now().since(&t0));
     if a.rows.whole() && a.rows.done() {
         stream_end(st);
@@ -1352,7 +1381,7 @@ fn stream_strip<S: Skip>(skip: &S, st: &mut Core1State<'_>, s: StripRef<'_>) {
             let rows = detect(skip, det, &s, s.first_row(), &mut until);
             a.rows.took(rows);
         } else if copying {
-            detect_copied(skip, det, a, &mut until);
+            detect_copied(skip, det, a, u16::MAX, &mut until);
         }
         (copy_end, copy_intact) = (until.end, until.intact);
     }
@@ -1561,7 +1590,7 @@ fn stream_end(st: &mut Core1State<'_>) {
         // Counted as dropped by the queue; the detector still has to close the frame. Its
         // live encode, if every band was fed, still ends (the buffer goes back after it).
         if a.detect {
-            st.det.finish(st.scratch);
+            st.det.finish(st.blobs);
         }
         if buffer != NO_BUFFER {
             drop_frame(&a);
@@ -1572,11 +1601,14 @@ fn stream_end(st: &mut Core1State<'_>) {
         return;
     };
     let t0 = CpuSample::now();
-    let (n, stats) = if a.detect {
-        let n = st.det.finish(&mut r.blobs) as u16;
-        (n, st.det.stats())
+    let (n, kept, stats) = if a.detect {
+        let n = st.det.finish(st.blobs);
+        let found = st.blobs.get(..n).unwrap_or(&[]);
+        let kept = found.iter().filter(|b| in_area(b, a.area)).count();
+        (n as u16, kept as u16, st.det.stats())
     } else {
         (
+            0,
             0,
             Stats {
                 pixels: 0,
@@ -1603,6 +1635,7 @@ fn stream_end(st: &mut Core1State<'_>) {
     r.strips = a.strips;
     r.late_strips = a.late;
     r.blob_count = n;
+    r.kept = kept;
     r.stats = stats;
     r.jpeg = a.jpeg == Jpeg::Fed;
     r.feed_max = a.feed_max;
@@ -1619,7 +1652,7 @@ fn stream_end(st: &mut Core1State<'_>) {
     r.raw10 = format >> 31 != 0;
     r.background = background;
     r.spot_count = 0;
-    r.doubles = 0;
+    r.measured = 0;
     r.refine_cycles = 0;
     r.hold_total = a.hold_total;
     r.hold_max = a.worst;
@@ -1637,9 +1670,11 @@ fn stream_end(st: &mut Core1State<'_>) {
         r.refine_cycles = cycles().wrapping_sub(t);
         if a.detect && n > 0 && a.spots > 0 {
             st.pending = Some(Pending {
+                count: n,
                 order: Brightest::new(),
                 buffer,
                 area: a.area,
+                cut: (!a.rows.done()).then(|| a.rows.detected()),
                 spots: a.spots,
                 // SAFETY: the frame buffer is this frame's until its result is published
                 // (claimed from `FREE`); its copies are complete and its lines invalidated.
@@ -1671,11 +1706,21 @@ fn publish(st: &mut Core1State<'_>) {
         .write(|w| w.cpu_intr().set_bit());
 }
 
+/// The area filter ([`StreamDetect::min_area`]).
+fn in_area(b: &Blob, (min, max): (u16, u16)) -> bool {
+    b.area >= min && b.area <= max
+}
+
 /// The brightest kept blob left of the frame waiting for its spots measured on the frame
 /// (`espion_vision::refine`), at most one per call; the result published after the last.
 #[inline(never)]
 fn refine_step(st: &mut Core1State<'_>) {
-    let Core1State { out, pending, .. } = st;
+    let Core1State {
+        blobs,
+        out,
+        pending,
+        ..
+    } = st;
     let (Some(p), Some(r)) = (pending.as_mut(), out.reserved()) else {
         *pending = None;
         return;
@@ -1683,35 +1728,37 @@ fn refine_step(st: &mut Core1State<'_>) {
     at(Step::Measure);
     let t0 = cycles();
     let n = usize::from(r.spot_count);
-    let blobs = r.blobs.get(..usize::from(r.blob_count)).unwrap_or(&[]);
-    let next = if n < usize::from(p.spots).min(MAX_SPOTS) {
-        p.order
-            .next(blobs, |b| b.area >= p.area.0 && b.area <= p.area.1)
+    let blobs = blobs.get(..usize::from(p.count)).unwrap_or(&[]);
+    let next = if n < usize::from(p.spots) {
+        p.order.next(blobs, |b| {
+            in_area(b, p.area) && p.cut.is_none_or(|rows| b.ends_within(rows))
+        })
     } else {
         None
     };
-    let blob = next.and_then(|i| Some((i, blobs.get(usize::from(i))?)));
-    if let Some((i, b)) = blob {
+    let blob = next.and_then(|i| blobs.get(usize::from(i)));
+    if let Some(b) = blob {
         let measured = if p.raw10 {
             refine::refine_raw10(p.frame, p.width, p.height, b)
         } else {
             refine::refine_raw8(p.frame, p.width, p.height, b)
         };
         // One spot, two for markers that touch, or none.
-        let mut new = false;
         for spot in measured.iter() {
             let n = usize::from(r.spot_count);
             if order::same_light(r.spots.get(..n).unwrap_or(&[]), spot) {
                 continue;
             }
-            new = true;
-            if let (Some(s), Some(index)) = (r.spots.get_mut(n), r.spot_blob.get_mut(n)) {
-                *s = *spot;
-                *index = i;
+            if let (Some(s), Some(area), Some(peak)) = (
+                r.spots.get_mut(n),
+                r.spot_area.get_mut(n),
+                r.spot_peak.get_mut(n),
+            ) {
+                (*s, *area, *peak) = (*spot, b.area, b.peak);
                 r.spot_count += 1;
             }
         }
-        r.doubles += u16::from(!new);
+        r.measured += 1;
     }
     r.refine_cycles = r.refine_cycles.wrapping_add(cycles().wrapping_sub(t0));
     if blob.is_none() {

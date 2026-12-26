@@ -9,7 +9,8 @@
 //!   first: when the next frame ends before they are done, the dim ones are left out.
 //!   Detection does not depend on frames being sent. A frame core 1 could not copy (no free
 //!   frame buffer) is detected but not measured: counted as skipped, no blobs sent. One whose
-//!   detection the next frame ended goes out with the blobs of its upper rows, as `OVERFLOW`.
+//!   detection the next frame ended goes out with the blobs of its upper rows, as `OVERFLOW`, without
+//!   those that the last row detected cuts: their centres would be their upper parts'.
 //! - **Settings to core 1** ([`core1_settings`], the capture task, every millisecond): on or
 //!   off, the threshold of the next frame, the background its blobs are split above, the
 //!   area bounds, the detection serial.
@@ -53,10 +54,11 @@ use cam_logic::camera::StripPlan;
 const BLOBS_QUEUE: usize = 4;
 /// Bytes of the blobs of one `FrameBlobs`.
 const PACK_BYTES: usize = FRAME_BLOBS_MAX * BLOB_BYTES;
-const _: () = assert!(FRAME_BLOBS_MAX <= espion_core1::MAX_SPOTS);
+const _: () = assert!(FRAME_BLOBS_MAX < espion_core1::MAX_SPOTS);
 
 static DETECTOR: ConstStaticCell<DefaultDetector> = ConstStaticCell::new(DefaultDetector::new());
-static SCRATCH: ConstStaticCell<[Blob; MAX_BLOBS]> = ConstStaticCell::new([Blob::EMPTY; MAX_BLOBS]);
+/// The blobs of the frame core 1 measures.
+static FOUND: ConstStaticCell<[Blob; MAX_BLOBS]> = ConstStaticCell::new([Blob::EMPTY; MAX_BLOBS]);
 static PACK: ConstStaticCell<[u8; PACK_BYTES]> = ConstStaticCell::new([0; PACK_BYTES]);
 static TRACKER: ConstStaticCell<DefaultTracker> =
     ConstStaticCell::new(DefaultTracker::new(Params::DEFAULT));
@@ -99,7 +101,7 @@ impl Core1Resources {
         let core1 = core1::start(
             self.cpu,
             DETECTOR.take(),
-            SCRATCH.take(),
+            FOUND.take(),
             SkipChoice::Pie,
             Some(DmaCopy::new(self.vdma1)),
         );
@@ -376,10 +378,8 @@ impl Work {
             self.second.stale += 1;
             return;
         }
-        let n = usize::from(r.blob_count).min(MAX_BLOBS);
-        let found = &r.blobs[..n];
+        let (found, kept) = (u32::from(r.blob_count), u32::from(r.kept));
         let measured = r.buffer != NO_BUFFER;
-        let kept = found.iter().filter(|b| settings.keeps(b.area)).count() as u32;
         // The centre, width and flux from the refined measure; area and peak from the
         // thresholded blob; the identity from the tracker, which sees every measured frame.
         let spots = usize::from(r.spot_count).min(r.spots.len());
@@ -389,35 +389,31 @@ impl Work {
         let (bytes, _) = cam::pack_blobs(
             r.spots[..spots]
                 .iter()
-                .zip(&r.spot_blob[..spots])
+                .zip(r.spot_area.iter().zip(&r.spot_peak))
                 .zip(&self.ids[..spots])
-                .filter_map(|((s, &i), &id)| {
-                    found.get(usize::from(i)).map(|b| cam::Blob {
-                        id,
-                        x: s.x,
-                        y: s.y,
-                        width: s.width,
-                        flux: s.flux,
-                        area: b.area,
-                        peak: b.peak,
-                    })
+                .map(|((s, (&area, &peak)), &id)| cam::Blob {
+                    id,
+                    x: s.x,
+                    y: s.y,
+                    width: s.width,
+                    flux: s.flux,
+                    area,
+                    peak,
                 }),
             &mut self.pack[..],
         );
         let packed = (bytes / BLOB_BYTES) as u32;
         let dropped = if measured {
-            // A blob that is another one's light again is not lost, and one that is two markers
-            // gave two spots, one after the other.
-            let pairs = r.spot_blob[..spots].windows(2).filter(|w| w[0] == w[1]);
-            let kept = kept + pairs.count() as u32;
-            let left = kept.saturating_sub(packed + u32::from(r.doubles));
+            // The kept blobs not measured (no time, or cut by the last row detected), and the spots
+            // that did not fit.
+            let left = kept.saturating_sub(u32::from(r.measured)) + (spots as u32 - packed);
             // The rows left out may have held any number; one says that it is not all.
             let below = u32::from(r.cut);
             r.stats.overflow.saturating_add(left).saturating_add(below)
         } else {
             r.stats.overflow
         };
-        let filtered = found.len() as u32 - kept;
+        let filtered = found - kept;
         let detect_us = r.cycles / self.mhz;
         shared(|s| {
             let d = &mut s.detect;
@@ -454,8 +450,8 @@ impl Work {
         s.refine_max = s.refine_max.max(r.refine_cycles);
         s.latency_total += u64::from(latency);
         s.latency_max = s.latency_max.max(latency);
-        s.blobs_min = s.blobs_min.min(found.len() as u32);
-        s.blobs_max = s.blobs_max.max(found.len() as u32);
+        s.blobs_min = s.blobs_min.min(found);
+        s.blobs_max = s.blobs_max.max(found);
         s.kept += kept;
         if !send || !measured {
             return;

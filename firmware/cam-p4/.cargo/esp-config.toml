@@ -5,3 +5,6 @@ ESP_LOG = "info"
 # bundled with espflash 4.7.0 sets 128 KiB (read back from CACHE.L2_CACHE_CACHESIZE_CONF at
 # boot), not esp-hal's assumed default of 256 KiB.
 ESP_HAL_CONFIG_L2_CACHE_SIZE = "128KB"
+# The main stack is what internal RAM leaves after the statics. An image with less than this does not
+# link: twice what the camera was measured to use, 29 KB, nearly all in one frame of the PTP port's task.
+ESP_HAL_CONFIG_ENSURE_MAIN_STACK_MINIMUM = "65536"

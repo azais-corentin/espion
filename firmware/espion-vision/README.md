@@ -17,7 +17,9 @@ that the board benchmark used (`firmware/poc-p4-eth/README.md`).
 - Fixed capacities as const generics: `Detector<RUNS, COMPS, BLOBS>`. `DefaultDetector` is
   `Detector<256, 256, 256>` (256 runs per row, 256 live components, 256 blobs per frame).
 - `Detector::new` is a `const fn`, so the detector can live in a static (`DefaultDetector`
-  takes about 39 KB, too much for most task stacks).
+  takes about 31 KB, too much for most task stacks).
+- `Blob::ends_within(rows)` says whether a frame whose detection stopped after `rows` rows holds the whole
+  blob: one that reaches the last of them may go on below, and its centre is then its upper part's.
 
 ## Usage
 
@@ -186,7 +188,7 @@ board yet.
 | Feature | What |
 |---|---|
 | `pie` | `impl Skip for esp32p4_pie::Pie` (crate `firmware/esp32p4-pie`): the PIE dark skip of the ESP32-P4, 16 bytes per load. The impl is compiled for `target_arch = "riscv32"` only; on the host the feature builds the dependency's encoders and adds nothing, so `cargo test --features pie` runs the same tests. The token comes from `Pie::enable()` on the core that runs the detector; pass `&pie` to the `_with` calls |
-| `ram` | The hot functions (`push_rows_with` and `push_rows_until` with the strip loop, `Scalar`'s skip methods, `link`, `end_row`, `emit`, `finish`, the centroid division; every function of `refine`) in `.rwtext`, which esp-hal's linker script places in internal RAM; with `pie`, the PIE kernels too (`esp32p4-pie/ram`). No effect on the host. Every linked instance of the generic functions moves (one strip loop per `stop` closure type): about 9.3 KB for the Pie path, 12.7 KB for `Scalar` (measured before `push_rows_until`). Measured on the ESP32-P4 in `firmware/poc-p4-eth/README.md`, "Hot code in RAM and Zb/Zcb" |
+| `ram` | The hot functions (`push_rows_with` and `push_rows_until` with the strip loop, `link`, `end_row`, `emit`, `finish`, the centroid division; every function of `refine`) in `.rwtext`, which esp-hal's linker script places in internal RAM; with `pie`, the PIE kernels too (`esp32p4-pie/ram`). No effect on the host. Every linked instance of the generic functions moves (one strip loop per `stop` closure type): about 9.3 KB for the Pie path (measured before `push_rows_until`). `Scalar`'s skip methods stay in flash: beside PIE they are only the fallback of a chip without it. Measured on the ESP32-P4 in `firmware/poc-p4-eth/README.md`, "Hot code in RAM and Zb/Zcb" |
 
 ## Algorithm
 

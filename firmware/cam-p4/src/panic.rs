@@ -63,7 +63,7 @@ fn registers() -> [u32; REGISTERS] {
 
 #[allow(
     clippy::large_stack_frames,
-    reason = "the last function to run; the main stack has hundreds of KB left"
+    reason = "the last function to run, 1.2 KB; the main stack, 64 KiB at least, is used to about 29 KB"
 )]
 #[panic_handler]
 fn panic(info: &PanicInfo<'_>) -> ! {

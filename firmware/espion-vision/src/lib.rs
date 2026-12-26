@@ -116,6 +116,14 @@ impl Blob {
         peak: 0,
         piece: false,
     };
+
+    /// Whether the first `rows` rows of the frame hold the whole blob, when the detector took no
+    /// more than those: it ends above the last of them. One that reaches it may go on below, and
+    /// its centre, width and light are then those of its upper part. One of `u8::MAX` rows or more
+    /// counts as reaching it.
+    pub fn ends_within(&self, rows: u16) -> bool {
+        self.rows < u8::MAX && u32::from(self.top) + u32::from(self.rows) < u32::from(rows)
+    }
 }
 
 /// The standard deviation, in 1/32 pixel, of a Gaussian spot from its pixels at or above a
@@ -202,8 +210,8 @@ pub struct Stats {
     /// Blobs returned by the last [`Detector::finish`].
     pub blobs: u32,
     /// Items dropped because a capacity was exceeded: runs beyond `RUNS` in a row, runs that
-    /// found no free component slot (`COMPS`), blobs beyond `BLOBS` or beyond the output
-    /// slice given to `finish`. A component that lost runs this way may be reported split,
+    /// found no free component slot (`COMPS`), blobs beyond `BLOBS` (peaks waiting inside a blob
+    /// of a split frame included) or beyond the output slice given to `finish`. A component that lost runs this way may be reported split,
     /// shrunk or not at all.
     pub overflow: u32,
 }
@@ -387,7 +395,7 @@ impl<const N: usize> Run<N> {
 
 /// Accumulators of a component of a table of `N`; also a union-find node. In a split frame
 /// a component of one threshold lies inside one of the threshold below (`up`) and holds what
-/// the components inside it reported (`kids`, `pending`).
+/// the components inside it reported (`kids`, `held`).
 #[derive(Clone, Copy)]
 struct Comp<const N: usize> {
     parent: Slot<N>,
@@ -398,9 +406,11 @@ struct Comp<const N: usize> {
     up: Label<N>,
     /// Index of its threshold.
     level: u8,
-    /// Blobs reported from inside it: 0, 1 (held in `pending`) or 2 for two or more (all
+    /// Blobs reported from inside it: 0, 1 (waiting at `held`) or 2 for two or more (all
     /// given out).
     kids: u8,
+    /// Where in the blob table the one blob reported from inside it waits ([`Labels::hold`]).
+    held: u16,
     /// Columns `left..right` and rows `top..=bottom` hold it.
     left: u16,
     right: u16,
@@ -411,7 +421,6 @@ struct Comp<const N: usize> {
     light: u32,
     swx: u64,
     swy: u64,
-    pending: Blob,
 }
 
 impl<const N: usize> Comp<N> {
@@ -422,6 +431,7 @@ impl<const N: usize> Comp<N> {
         up: Label::NONE,
         level: 0,
         kids: 0,
+        held: 0,
         left: u16::MAX,
         right: 0,
         top: 0,
@@ -431,7 +441,6 @@ impl<const N: usize> Comp<N> {
         light: 0,
         swx: 0,
         swy: 0,
-        pending: Blob::EMPTY,
     };
 }
 
@@ -850,8 +859,15 @@ struct Labels<const COMPS: usize, const BLOBS: usize> {
     /// Slots merged into another root during the current row, freed at its end.
     merged: [Slot<COMPS>; COMPS],
     nmerged: usize,
+    /// The blobs given out, `blobs[..nblobs]`, and in `blobs[held_from..]` those waiting inside
+    /// another component ([`Labels::hold`]).
     blobs: [Blob; BLOBS],
     nblobs: usize,
+    held_from: usize,
+    /// How many wait, and the last place freed among them (its blob's `x` is the one freed
+    /// before, `BLOBS` or more: none).
+    nheld: usize,
+    held_free: usize,
     /// `Blob::peak` is the component peak shifted right by this (2 for RAW10).
     peak_shift: u8,
     /// The frame's thresholds, in the units of the pixel format: `levels[..nlevels]`.
@@ -875,7 +891,54 @@ impl<const COMPS: usize, const BLOBS: usize> Labels<COMPS, BLOBS> {
         self.nfree = COMPS;
         self.nmerged = 0;
         self.nblobs = 0;
+        self.nheld = 0;
+        self.held_from = BLOBS;
+        self.held_free = BLOBS;
         self.stats = Stats::default();
+    }
+
+    /// Puts by a blob reported from inside another component, until that one ends or reports a
+    /// second: its place in the table, from the end down, or `None` (counted) if the table is full.
+    #[cfg_attr(feature = "ram", unsafe(link_section = ".rwtext"))]
+    fn hold(&mut self, b: Blob) -> Option<u16> {
+        let i = if self.held_free < BLOBS {
+            self.held_free
+        } else {
+            self.held_from.wrapping_sub(1)
+        };
+        // Below `held_from` only the places above the blobs given out are free.
+        if let Some(p) = self.blobs.get_mut(i).filter(|_| i >= self.nblobs) {
+            if i < self.held_from {
+                self.held_from = i;
+            } else {
+                self.held_free = p.x as usize;
+            }
+            *p = b;
+            self.nheld += 1;
+            Some(i as u16)
+        } else {
+            self.stats.overflow += 1;
+            None
+        }
+    }
+
+    /// The blob put by at `i` ([`Self::hold`]), whose place is free again.
+    #[cfg_attr(feature = "ram", unsafe(link_section = ".rwtext"))]
+    fn take_held(&mut self, i: u16) -> Blob {
+        let i = usize::from(i);
+        let Some(p) = self.blobs.get_mut(i) else {
+            return Blob::EMPTY;
+        };
+        let b = *p;
+        p.x = self.held_free as u32;
+        self.held_free = i;
+        self.nheld -= 1;
+        if self.nheld == 0 {
+            // All free: the room is the given blobs' again.
+            self.held_from = BLOBS;
+            self.held_free = BLOBS;
+        }
+        b
     }
 
     #[cfg_attr(feature = "ram", unsafe(link_section = ".rwtext"))]
@@ -940,17 +1003,17 @@ impl<const COMPS: usize, const BLOBS: usize> Labels<COMPS, BLOBS> {
         r.peak = r.peak.max(c.peak);
         r.last_row = r.last_row.max(c.last_row);
         if c.kids != 0 {
-            let (kids, held) = (r.kids, r.pending);
+            let (kids, held) = (r.kids, r.held);
             if kids == 0 {
                 r.kids = c.kids;
-                r.pending = c.pending;
+                r.held = c.held;
             } else {
                 r.kids = 2;
                 if kids == 1 {
-                    self.give(held);
+                    self.give_held(held);
                 }
                 if c.kids == 1 {
-                    self.give(c.pending);
+                    self.give_held(c.held);
                 }
             }
         }
@@ -1099,9 +1162,10 @@ impl<const COMPS: usize, const BLOBS: usize> Labels<COMPS, BLOBS> {
     #[cfg_attr(feature = "ram", unsafe(link_section = ".rwtext"))]
     fn finish(&mut self, r: Slot<COMPS>) {
         let c = self.comps[r];
+        let inside = (c.kids == 1).then(|| self.take_held(c.held));
         let Some(up) = c.up.slot() else {
             if c.kids < 2 {
-                match self.single(&c) {
+                match self.single(&c, inside) {
                     (b, true) => self.give(b),
                     (b, false) if c.area >= self.min_area && c.area <= self.max_area => {
                         self.push(b)
@@ -1117,7 +1181,7 @@ impl<const COMPS: usize, const BLOBS: usize> Labels<COMPS, BLOBS> {
             // The blobs inside `r` are the holder's too.
             self.comps[up].kids = 2;
             if holder.kids == 1 {
-                self.give(holder.pending);
+                self.give_held(holder.held);
             }
             return;
         }
@@ -1126,32 +1190,33 @@ impl<const COMPS: usize, const BLOBS: usize> Labels<COMPS, BLOBS> {
         if SPLIT_DEN * above(c.peak) < SPLIT_NUM * above(level) || c.area < self.piece_min {
             return;
         }
-        let (b, _) = self.single(&c);
+        let (b, _) = self.single(&c, inside);
         match holder.kids {
             0 => {
-                self.comps[up].kids = 1;
-                self.comps[up].pending = b;
+                if let Some(held) = self.hold(b) {
+                    self.comps[up].kids = 1;
+                    self.comps[up].held = held;
+                }
             }
             1 => {
                 self.comps[up].kids = 2;
-                self.give(holder.pending);
+                self.give_held(holder.held);
                 self.give(b);
             }
             _ => self.give(b),
         }
     }
 
-    /// The one blob of component `c`, and whether it is the peak inside it: that peak without
+    /// The one blob of component `c`, and whether it is the peak `inside` it: that peak without
     /// the dim patch around it ([`PATCH_PEAK`]), else the whole component.
     #[cfg_attr(feature = "ram", unsafe(link_section = ".rwtext"))]
-    fn single(&self, c: &Comp<COMPS>) -> (Blob, bool) {
+    fn single(&self, c: &Comp<COMPS>, inside: Option<Blob>) -> (Blob, bool) {
         let b = self.blob(c);
         let level = self.levels[usize::from(c.level).min(LEVELS - 1)];
         let above = |v: u16| u32::from(v.saturating_sub(self.background));
-        if c.kids == 1 && on_a_patch(&b, &c.pending, above(level), above(c.peak)) {
-            (c.pending, true)
-        } else {
-            (b, false)
+        match inside {
+            Some(p) if on_a_patch(&b, &p, above(level), above(c.peak)) => (p, true),
+            _ => (b, false),
         }
     }
 
@@ -1193,9 +1258,17 @@ impl<const COMPS: usize, const BLOBS: usize> Labels<COMPS, BLOBS> {
         }
     }
 
+    /// Gives out the blob put by at `i` ([`Self::give`]).
+    #[cfg_attr(feature = "ram", unsafe(link_section = ".rwtext"))]
+    fn give_held(&mut self, i: u16) {
+        let b = self.take_held(i);
+        self.give(b);
+    }
+
     #[cfg_attr(feature = "ram", unsafe(link_section = ".rwtext"))]
     fn push(&mut self, blob: Blob) {
-        if let Some(b) = self.blobs.get_mut(self.nblobs) {
+        let free = self.blobs.get_mut(..self.held_from);
+        if let Some(b) = free.and_then(|f| f.get_mut(self.nblobs)) {
             *b = blob;
             self.nblobs += 1;
         } else {
@@ -1267,7 +1340,8 @@ fn div_q16(n: u64, d: u32) -> u16 {
 
 /// Blob detector state with fixed capacities: `RUNS` runs per row, `COMPS` components
 /// alive at once (those crossing the current row; merged ones count until the row ends),
-/// `BLOBS` blobs per frame. Build it once (`new` is `const`, so it can live in a static).
+/// `BLOBS` blobs per frame (a peak waiting inside a blob of a split frame takes a place too).
+/// Build it once (`new` is `const`, so it can live in a static).
 pub struct Detector<const RUNS: usize, const COMPS: usize, const BLOBS: usize> {
     /// Bytes per row.
     stride: usize,
@@ -1298,8 +1372,12 @@ impl<const RUNS: usize, const COMPS: usize, const BLOBS: usize> Default
 }
 
 impl<const RUNS: usize, const COMPS: usize, const BLOBS: usize> Detector<RUNS, COMPS, BLOBS> {
-    const CAPACITY_OK: () =
-        assert!(COMPS > 0 && COMPS < u16::MAX as usize && RUNS <= u16::MAX as usize);
+    const CAPACITY_OK: () = assert!(
+        COMPS > 0
+            && COMPS < u16::MAX as usize
+            && RUNS <= u16::MAX as usize
+            && BLOBS <= u16::MAX as usize
+    );
 
     /// A detector with no area filter (every blob of at least one pixel is kept).
     pub const fn new() -> Self {
@@ -1323,6 +1401,9 @@ impl<const RUNS: usize, const COMPS: usize, const BLOBS: usize> Detector<RUNS, C
                 nmerged: 0,
                 blobs: [Blob::EMPTY; BLOBS],
                 nblobs: 0,
+                held_from: BLOBS,
+                nheld: 0,
+                held_free: BLOBS,
                 peak_shift: 0,
                 nlevels: 1,
                 levels: [1; LEVELS],
@@ -2474,6 +2555,113 @@ mod tests {
         let got = split(&wide, 1);
         assert_eq!(got.len(), 1);
         assert_eq!((got[0].area, got[0].peak), (48, 200));
+    }
+
+    #[test]
+    fn a_peak_waiting_inside_a_blob_takes_a_place_only_while_it_waits() {
+        fn run<const BLOBS: usize>(f: &[u8]) -> (usize, u32) {
+            let mut det = Detector::<16, 16, BLOBS>::new();
+            det.set_split(Some(Split {
+                background: 10,
+                min_area: 0,
+            }));
+            let mut out = [Blob::default(); 8];
+            let n = det.process_frame(f, W as u16, 22, &mut out);
+            (n, det.stats().overflow)
+        }
+        // Bright squares on dim ones, one below the other: each holds its peak until it ends. Two
+        // places do: the first one's, given out, and the second's.
+        let below = squares(
+            10,
+            &[(2, 0, 4, 60), (3, 1, 2, 200), (2, 6, 4, 60), (3, 7, 2, 200)],
+        );
+        assert_eq!(run::<2>(&below), (2, 0));
+        // Side by side they wait at once, and need a place each beside those given out meanwhile.
+        let side = |n: usize| {
+            let list: std::vec::Vec<_> = (0..n)
+                .flat_map(|i| [(8 * i, 2, 5, 60), (8 * i + 1, 3, 3, 200)])
+                .collect();
+            squares(10, &list)
+        };
+        assert_eq!(run::<3>(&side(2)), (2, 0));
+        // What finds no place is counted.
+        let (n, lost) = run::<3>(&side(3));
+        assert!(n < 3 && n as u32 + lost >= 3, "{n} {lost}");
+        assert_eq!(run::<5>(&side(3)), (3, 0));
+    }
+
+    /// A frame whose detection stops at a row, as when the next frame comes first: the blobs that
+    /// reach that row are told apart, whose centre would be that of their upper part.
+    #[test]
+    fn a_blob_the_last_row_cuts_is_not_whole() {
+        const SIDE: usize = 128;
+        // A saturated disc around row 64, one above it and one that ends on row 60.
+        let discs = [(64, 64, 6), (20, 30, 6), (100, 54, 6)];
+        let mut f = [10u8; SIDE * SIDE];
+        for (x, y, r) in discs {
+            for (i, v) in f.iter_mut().enumerate() {
+                if (i % SIDE).abs_diff(x).pow(2) + (i / SIDE).abs_diff(y).pow(2) <= r * r {
+                    *v = 255;
+                }
+            }
+        }
+        let detect = |rows: usize, strip: usize| {
+            let mut det = DefaultDetector::new();
+            det.set_split(Some(Split {
+                background: 10,
+                min_area: 2,
+            }));
+            det.begin_frame(SIDE as u16, 22);
+            for (i, s) in f[..rows * SIDE].chunks(strip * SIDE).enumerate() {
+                det.push_rows(s, (i * strip) as u16);
+            }
+            let mut out = [Blob::default(); 8];
+            let n = det.finish(&mut out);
+            let whole = |b: &&Blob| b.ends_within(rows as u16);
+            (
+                n,
+                out[..n]
+                    .iter()
+                    .filter(whole)
+                    .copied()
+                    .collect::<std::vec::Vec<_>>(),
+            )
+        };
+        for rows in 58..SIDE {
+            // Strips end inside every disc: that cuts none.
+            for strip in [16, 48, SIDE] {
+                let (_, whole) = detect(rows, strip);
+                for b in &whole {
+                    let near = |&&(x, y, _): &&(usize, usize, usize)| {
+                        (b.x >> 8, b.y >> 8) == (x as u32, y as u32) && b.y & 255 == 0
+                    };
+                    assert_eq!(discs.iter().filter(near).count(), 1, "{rows} rows: {b:?}");
+                }
+                // A disc counts once the row below it was seen dark.
+                let seen = discs.iter().filter(|(_, y, r)| y + r + 1 < rows).count();
+                assert_eq!(whole.len(), seen, "{rows} rows in strips of {strip}");
+            }
+        }
+        // Without the check the upper part passes for a marker 5 px off.
+        let (n, whole) = detect(62, 16);
+        assert_eq!((n, whole.len()), (3, 2));
+    }
+
+    #[test]
+    fn a_blob_too_tall_for_its_box_is_taken_for_cut() {
+        let tall = |rows| Blob {
+            top: 10,
+            rows,
+            ..Blob::EMPTY
+        };
+        assert!(tall(200).ends_within(211) && !tall(200).ends_within(210));
+        assert!(tall(254).ends_within(400) && !tall(255).ends_within(400));
+        // No sum past the end of the numbers.
+        let low = Blob {
+            top: u16::MAX,
+            ..tall(20)
+        };
+        assert!(!low.ends_within(u16::MAX));
     }
 
     #[test]

@@ -473,8 +473,9 @@ impl Settling {
 
 #[allow(
     clippy::large_stack_frames,
-    reason = "the future lives in PSRAM (`start`); the poll frame is 16 KiB (statime moves its \
-    11 KiB port by value at each BMCA round), on the main stack, which has 70 KiB"
+    reason = "the future lives in PSRAM (`start`); the poll frame is 25 KB (statime moves its \
+    11 KiB port by value at each BMCA round), most of what the main stack is used for: at least \
+    64 KiB (`.cargo/esp-config.toml`)"
 )]
 async fn task(
     stack: Stack<'static>,

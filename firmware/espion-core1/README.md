@@ -53,14 +53,14 @@ Everything reachable from core 1's entry (`runner::entry`, run by esp-hal's
 
 | Item | Side | What |
 |---|---|---|
-| `start(cpu, det, scratch, skip, copy) -> Option<&'static mut Core1>` | core 0, once | Paints core 1's 16 KiB static stack, then starts core 1 (`CpuControl::start_app_core`) with the detector `det`, a blob scratch for frames whose result could not be queued, the dark skip (`SkipChoice::Pie` or `Scalar`) and `copy`, the `DmaCopy` of the strip copies (`None`: nothing is copied). The `AppCoreGuard` lives in a static and is never dropped (dropping it parks core 1, possibly inside the cache lock) |
+| `start(cpu, det, blobs, skip, copy) -> Option<&'static mut Core1>` | core 0, once | Paints core 1's 16 KiB static stack, then starts core 1 (`CpuControl::start_app_core`) with the detector `det`, room for the blobs of the frame being measured (`blobs`), the dark skip (`SkipChoice::Pie` or `Scalar`) and `copy`, the `DmaCopy` of the strip copies (`None`: nothing is copied). The `AppCoreGuard` lives in a static and is never dropped (dropping it parks core 1, possibly inside the cache lock) |
 | `Core1::hand_over(CsiStrips) -> Option<StripControl>` | core 0 | Splits the strip receiver, copies the `StripReader` into core 1's two-slot mailbox (core 1 uses it in place) and returns the control half. `Core1::wait_mailbox(timeout)` (async) before a second one |
 | `Core1::set_stream(&StreamRun)` | core 0, strip path stopped | The next run: width, height, format, row bytes, rows of a full strip, the frame buffers (`FrameBuffers`: base, stride, count up to `MAX_FRAME_BUFFERS` = 8, bytes per frame), late-strip limit (one strip period), `budget_cycles`, a run number echoed in the results |
-| `Core1::set_detect(&StreamDetect)` | core 0, any time | The detection settings, taken at each frame's first strip: on or off, threshold (clamped to the format), the background its blobs are split above by their peaks (or none: connected components), area bounds, most blobs measured (up to `MAX_SPOTS` = 128), a serial echoed in the results |
+| `Core1::set_detect(&StreamDetect)` | core 0, any time | The detection settings, taken at each frame's first strip: on or off, threshold (clamped to the format), the background its blobs are split above by their peaks (or none: connected components), area bounds, most spots measured (below `MAX_SPOTS` = 64), a serial echoed in the results |
 | `give_frame(index)` | core 0 | Puts a frame buffer in the free set: each buffer once at the start, then each one a result handed over, once core 0 is done with it. A buffer the live JPEG encode still reads goes back once that encode ended too |
 | `release_encoder(index)`, `live_frame() -> LiveFrame` | core 0 | The live JPEG encode's hold on the frame buffer core 1 bound to it, ended once the encode ended or was cancelled; the bound frame: run, frame number, buffer, and in core 1's cycles its first and last feed and its capture (the last strip's bound) |
 | `Core1::abort_stream() -> u32`, `Core1::stream_idle(req)` | core 0 | Asks core 1 to drop what it holds (below); `stream_idle` says it has: no buffer held, no copy running |
-| `FrameResult`, `Core1::pop_with`, `Core1::dropped` | core 0 | One frame's result, read in place: frame and run number, the frame buffer handed over (`NO_BUFFER` if not copied), `detected`, `cut`, the detection serial, threshold and format; the blobs (up to `MAX_BLOBS` = 256), the detector's counters, the background (`Option<Background>`) and each kept blob's refined measure (`spots`, `spot_blob`); the detector's cycles and instructions, the refine cycles (the frame end's invalidate and every blob's measure, over all its loop turns), late strips, the longest start latency, per strip the hold, the detector's time and the wait for the copy, the lead (core 1's start on the first strip to the last strip's bound, 0 if later), the last strip's hold; whether the live JPEG encode got every row (`jpeg`) and its longest feed after a strip (`feed_max`). `dropped`: results lost to a full queue |
+| `FrameResult`, `Core1::pop_with`, `Core1::dropped` | core 0 | One frame's result, read in place: frame and run number, the frame buffer handed over (`NO_BUFFER` if not copied), `detected`, `cut`, the detection serial, threshold and format; how many blobs were found, kept by the area filter and measured (the blobs themselves stay with core 1), the detector's counters, the background (`Option<Background>`) and the measured blobs' spots with their area and peak (`spots`, `spot_area`, `spot_peak`); the detector's cycles and instructions, the refine cycles (the frame end's invalidate and every blob's measure, over all its loop turns), late strips, the longest start latency, per strip the hold, the detector's time and the wait for the copy, the lead (core 1's start on the first strip to the last strip's bound, 0 if later), the last strip's hold; whether the live JPEG encode got every row (`jpeg`) and its longest feed after a strip (`feed_max`). `dropped`: results lost to a full queue |
 | `now_cycles()` | core 0 | Core 1's `mcycle` at its last loop turn: the counter its times are on, late by what it does in a turn (`cam_logic::clock` makes the board's time of them) |
 | `watch_results(FROM_CPU_INTR2)`, `result_ready()` | core 0 | Binds the interrupt that core 1 raises with each result; waits for the next one |
 | `Core1::stack_unused()` | core 0 | Bytes of core 1's stack never written since `start` painted it |
@@ -98,7 +98,9 @@ its measure, or wait 10 us (polls share the L2MEM bus with the DMA). Its heartbe
   goes on from the frame buffer: during the copies of the next strips, and between them, at most a
   strip's rows at a time, until it is level again. After the last strip it has until the next
   frame's first. The blobs are the same as from the strips. The budget is thus how long it may hold one
-  strip, not the end of the frame. Rows that are not in the frame buffer (no free one, a failed copy)
+  strip, not the end of the frame. Between two strips it takes one row, then more only while there is
+  time left for the copy of a strip that arrives meanwhile (2 cycles a byte; measured at most 1.6), and for
+  the frame's end once all its strips are in (`Rows::turn_limit`): that copy starts only after the turn. Rows that are not in the frame buffer (no free one, a failed copy)
   are lost: the frame is `cut` and not `detected`, still copied, and its background sample goes on over
   the other strips, for core 0's automatic threshold.
 - **JPEG feed**, after the release (never inside the hold): if core 0 armed a live encode
@@ -120,7 +122,9 @@ its measure, or wait 10 us (polls share the L2MEM bus with the DMA). Its heartbe
   invalidated. If the frame was detected and has blobs, the kept ones (area bounds, at most
   the settings' limit) are measured (`espion_vision::refine`), one per loop turn
   between strips; the result is published after the last, else at once. Publishing hands the
-  buffer to core 0, and raises its interrupt.
+  buffer to core 0, and raises its interrupt. Of a frame the next one cut short, a blob that reaches the
+  last row detected is not measured (`Blob::ends_within`): its centre would be its upper part's, some
+  pixels off. Core 0 counts it as dropped.
 - **A frame still being measured when the next frame ends** is published first, with the
   blobs measured so far: measuring the rest there would hold the new frame's strips past
   their budget. Core 0 counts the rest as dropped.

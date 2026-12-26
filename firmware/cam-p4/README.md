@@ -105,7 +105,8 @@ cargo run -p espion-viewer --release      # from the repository root: every boar
 - The pictures keep to the bandwidth the host sets (`max_kbps`). Under a limit, a picture's datagram is
   handed to the Ethernet DMA only once the one before has left, so blobs wait behind one at most.
 - A frame with more light than the detector takes at the camera's pace is detected on from its copy in
-  PSRAM, until the next frame begins. What is left then is missing from its blobs (`OVERFLOW`).
+  PSRAM, until the next frame begins. What is left then is missing from its blobs (`OVERFLOW`), and so is a
+  blob that reaches the last row detected: its centre would be its upper part's.
 - Without core 1 there are no frames. If it traps or hangs, the board panics and restarts
   ([crash report](#crash-reports): the log names what core 1 was doing).
 - An update, or going back to the previous image, stops the camera and core 1 until the restart; a refused
@@ -447,8 +448,11 @@ pictures at 60 fps at most, 28 Mbit/s allowed each. Mbit/s received, headers inc
 60 pictures a second from every board in all three, none lost.
 
 - **Receive ring:** with 16 RX descriptors the EMAC missed 71 of 98 784 datagrams of a 10 s echo soak at
-  60 Mbit/s with the camera off; with 32, none in two runs. The main stack keeps 70 KB, of which it
-  uses 6.
+  60 Mbit/s with the camera off; with 32, none in two runs.
+- **Main stack:** 78:74 used 29 KB of it in operation (2026-12-25), nearly all in the PTP port's task, whose
+  frame alone is 25 KB. It is what internal RAM leaves after the statics, 84 KB since 2026-12-26; an image that
+  leaves less than 64 KiB does not link (`.cargo/esp-config.toml`). The log has the unused bytes every
+  minute (`stack:`).
 - **With the camera running** and 16 descriptors, the echo lost 0.04 % at 40 Mbit/s and 42 % at 60.
   Not measured again with 32.
 - **Blobs with the room's exposure:** a bright area whose level is at the threshold makes so many

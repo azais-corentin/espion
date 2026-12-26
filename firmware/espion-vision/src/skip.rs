@@ -40,10 +40,10 @@ pub struct Scalar;
 // Static dispatch, but not forced inline into the detector's strip loop: there the block
 // loop runs short of registers (on the RISC-V build 42 instead of 39 instructions per 64
 // bytes, counted under qemu) and the code grows by 12 KB. The kernels are inlined here, so
-// each method is one call with no call inside.
+// each method is one call with no call inside. Not in RAM with the feature `ram`: 5 KB for a chip
+// without PIE, which no board has.
 impl Skip for Scalar {
     #[inline]
-    #[cfg_attr(feature = "ram", unsafe(link_section = ".rwtext"))]
     fn first_bright(&self, bytes: &[u8], threshold: u8) -> usize {
         let (add, high) = swar_params(threshold);
         if high {
@@ -54,7 +54,6 @@ impl Skip for Scalar {
     }
 
     #[inline]
-    #[cfg_attr(feature = "ram", unsafe(link_section = ".rwtext"))]
     fn first_bright10(&self, bytes: &[u8], threshold_top8: u8) -> usize {
         let (add, high) = swar_params(threshold_top8);
         if high {
