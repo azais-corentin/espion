@@ -3,6 +3,7 @@
 //! - `run`: a live session with the boards (found on the link, or the addresses given), the
 //!   markers tracked with the rig's calibration, optionally recorded.
 //! - `replay`: a recording through the same pipeline; with the simulation's truth, scored.
+//! - `assess`: a wand take's detection and tracking measured against the wand.
 //! - `check`: a take's blobs found again in its pictures; `export`: a take as plain files.
 //! - `calibrate`: a wand session (live or from a recording) solved into the rig's calibration.
 
@@ -10,8 +11,9 @@ use std::{fs::File, net::SocketAddr, path::PathBuf, time::Instant};
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
-use espion_calib::Rig;
+use espion_calib::{Rig, Wand};
 use espion_server::{
+    assess::{self, Reference, Source},
     link::find,
     pipeline::{Config, Pipeline, TrackedFrame},
     record::{Reader, Recorder},
@@ -72,6 +74,24 @@ enum Command {
         /// The take's folder, or a recording with pictures.
         take: PathBuf,
     },
+    /// Measure how well a wand take is seen and tracked, against the wand itself.
+    Assess {
+        /// The take's folder.
+        take: PathBuf,
+        /// The rig's calibration (TOML); default: the take's own.
+        #[arg(long)]
+        rig: Option<PathBuf>,
+        /// Whose blobs to track.
+        #[arg(long, value_enum, default_value = "again")]
+        blobs: Source,
+        /// Find blobs again with the threshold picked from the pictures, not the cameras'.
+        #[arg(long)]
+        own_threshold: bool,
+        /// The wand's path to measure against; written if there is no such file yet. Default: found
+        /// anew, from the same blobs.
+        #[arg(long, value_name = "FILE")]
+        reference: Option<PathBuf>,
+    },
     /// Write a take as plain files: a folder a camera with its pictures, frames.csv, blobs.csv and
     /// states.jsonl.
     Export {
@@ -117,6 +137,13 @@ fn main() -> Result<()> {
             seconds,
         } => run(&rig, boards, record, seconds),
         Command::Check { take } => check(&recording(take)),
+        Command::Assess {
+            take,
+            rig,
+            blobs,
+            own_threshold,
+            reference,
+        } => measure(&take, rig, blobs, own_threshold, reference),
         Command::Export { take, out } => {
             let r = recording(take);
             take::export(&r, &out).with_context(|| format!("exporting {}", r.display()))
@@ -323,6 +350,62 @@ fn recording(take: PathBuf) -> PathBuf {
     } else {
         take
     }
+}
+
+fn measure(
+    folder: &std::path::Path,
+    rig: Option<PathBuf>,
+    blobs: Source,
+    own_threshold: bool,
+    file: Option<PathBuf>,
+) -> Result<()> {
+    let recording = folder.join(take::RECORDING);
+    let rig = rig.unwrap_or_else(|| folder.join(take::RIG));
+    let rig = Rig::load(&rig).with_context(|| format!("reading {}", rig.display()))?;
+    let reading = || format!("reading {}", recording.display());
+    let reference = match file.as_ref().filter(|f| f.exists()) {
+        Some(f) => Reference::load(f).with_context(|| format!("reading {}", f.display()))?,
+        None => {
+            let path = folder.join(take::WAND);
+            let wand = Wand::load(&path).with_context(|| format!("reading {}", path.display()))?;
+            let all = assess::look(&recording, Source::Every, own_threshold, None);
+            let r = Reference::find(&all.with_context(reading)?.events, &rig, wand);
+            if let Some(f) = &file {
+                r.save(f)
+                    .with_context(|| format!("writing {}", f.display()))?;
+            }
+            r
+        }
+    };
+    let looked = assess::look(&recording, blobs, own_threshold, Some((&reference, &rig)))
+        .with_context(reading)?;
+    let a = assess::assess(&looked, &reference, &rig);
+    let share = |n: u64, of: u64| 100.0 * n as f64 / of.max(1) as f64;
+    println!(
+        "the wand's place is known in {} frames",
+        reference.balls.len()
+    );
+    for (mac, s) in &a.cameras {
+        println!(
+            "{mac}: {} balls visible in {} pictures; missed {:.2} % (frame not sent {:.2} %, not \
+             among its blobs {:.2} %); {:.2} other blobs a picture; centres {:.3} px off in the \
+             median, 95 % within {:.3} px",
+            s.visible,
+            s.pictures,
+            share(s.no_frame + s.no_blob, s.visible),
+            share(s.no_frame, s.visible),
+            share(s.no_blob, s.visible),
+            s.other as f64 / s.pictures.max(1) as f64,
+            s.median_px,
+            s.p95_px
+        );
+    }
+    println!("tracking: {}", a.score.summary());
+    println!(
+        "{} markers in the whole take; {} sightings of a camera's own LEDs",
+        a.tracks, a.lamps
+    );
+    Ok(())
 }
 
 fn check(recording: &std::path::Path) -> Result<()> {

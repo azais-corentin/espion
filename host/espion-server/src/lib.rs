@@ -22,6 +22,7 @@
 //! - [`score`]: the markers against a simulated session's ground truth.
 
 pub mod ambient;
+pub mod assess;
 pub mod calibrate;
 pub mod client;
 pub mod clock;

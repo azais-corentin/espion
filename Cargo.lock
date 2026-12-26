@@ -1537,6 +1537,7 @@ dependencies = [
  "espion-calib",
  "espion-proto",
  "espion-sim",
+ "espion-vision",
  "jpeg-encoder",
  "nalgebra",
  "serde",
