@@ -1540,6 +1540,7 @@ dependencies = [
  "espion-vision",
  "jpeg-encoder",
  "nalgebra",
+ "rustix 1.1.6",
  "serde",
  "serde_json",
  "socket2",

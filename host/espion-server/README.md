@@ -63,7 +63,7 @@ as the true rig `espion-sim record --rig-out` writes.
 | `pipeline` | Datagrams in, tracked frames out: boards known by MAC, their health, the rig's camera per board |
 | `clock` | Network time placed on the host's clock: the smallest (arrival − send) over 2 s, the send time being the capture plus the frame's end plus the board's `queued_us` |
 | `ambient` | Each camera's ambient IR spots, learnt from its dark frames; lit blobs on them are not matched |
-| `group` | Frames by `k`; a set closes when every board sending frames delivered it or 6 ms after its first frame; late and duplicate frames counted |
+| `group` | Frames by `k`; a set closes when no board's frame is still to be waited for (below); late and duplicate frames counted |
 | `reconstruct` | Predictions claim their blobs (4 px), the blobs left are paired by rays passing within 1 cm and supported by the other cameras (3 px); each point's views checked (below) |
 | `triangulate` | Linear (DLT on undistorted rays), then Gauss-Newton on the pixel residuals through the full camera model, Huber at 1 px |
 | `track3d` | Constant velocity, nearest pairs first within an 8 cm gate growing as ½·20 m/s²·t² for a track unseen for t; confirmed after 3 points in 5 frames; coasts 0.25 s |
@@ -71,6 +71,22 @@ as the true rig `espion-sim record --rig-out` writes.
 | `record`, `replay` | The `.esrec` format (in `record.rs`), written on a thread of its own that never holds up the session, and its replay at the recorded arrival times |
 | `calibrate` | The wand session fed from the pipeline (progress, solve) and the online upkeep (drift, bump, refinement); the solver is `espion-calib`'s |
 | `score` | Markers against the simulation's truth: nearest pairs within 5 cm, misses (true markers seen by two cameras or more), ghosts (markers seen in the frame matching nothing), stray predictions (coasting markers matching nothing), ID switches |
+
+**When a set closes.** A camera is waited for until its frame, or a later one, arrives (cameras send in order and skip
+the blobs of frames they have no time for), and no longer than its own wait after the frame's capture. That wait follows
+how late the camera's frames are, so that 1 in 100 comes too late; it is 18 ms at most and starts there. On three real
+takes (each 15 Mbit/s of pictures per camera, boards on the firmware before `d1e90af`), against closing 6 ms after a
+set's first frame:
+
+| Take | Frames too late, of all received | Capture to triangulation: median, 95 % within, max |
+|---|---|---|
+| 158 s, a person in view | 13.0 → 2.1 % | 11.5, 16.2, 33.8 → 12.4, 18.0, 26.2 ms |
+| 30 s, the wand at rest | 0.3 → 0.7 % | 11.1, 16.6, 24.4 → 11.1, 15.5, 18.4 ms |
+| 75 s, the wand waved | 9.7 → 0.8 % | 11.1, 13.9, 23.8 → 11.3, 16.9, 18.0 ms |
+
+Nearly all of it is the cameras' own time: core 1 measures a frame's blobs between the next frame's strips. A picture's
+chunks add little (a blob datagram waits behind those already queued, 0.1 to 0.2 ms each), and no datagram was lost: of
+938 541 chunks all arrived, and the frames without blobs are those the cameras counted as skipped.
 
 A point's views are checked twice: while they disagree by more than 0.5 px RMS, the view
 whose removal leaves the others most consistent goes (a blob of another marker drags the point
@@ -122,7 +138,8 @@ board's: a change of the detector starts from there. `replay` and `calibrate --r
 
 `assess` measures a `wand` take against the wand: rigid and of known size, it says where its four balls are in every
 picture. Per camera: how many visible balls the blobs lack, blobs that are something else, how far off the centres
-are; for the tracking: misses, ghosts, ID switches, errors. `--blobs` takes the boards' blobs, or finds them again with
+are, frames too late for their set; for the tracking: misses, ghosts, ID switches, errors, and the time from capture to
+triangulation. `--blobs` takes the boards' blobs, or finds them again with
 the present detector (`again`: in the frames the boards sent; `every`: in every picture). To compare two versions, give
 both the same `--reference` file (the wand's path, written on the first run). It covers only the moments two cameras or
 more see the whole wand, and is found with the same detector and calibration, so an error they share doesn't show. A ghost
@@ -159,7 +176,7 @@ espion-server --test sim_tracking -- --nocapture`.
 | Run | RMS | p95 | Max | Misses | Ghosts | Stray predictions | ID switches |
 |---|---|---|---|---|---|---|---|
 | 10 markers | 0.29 mm | 0.50 mm | 1.00 mm | 0 | 0 | 0 | 0 |
-| 20 markers, 2 people walking, 2 static + 2 flickering ambient spots per camera, a dark frame every 30, 2 % lost and 2 % late datagrams | 0.40 mm | 0.59 mm | 16.8 mm | 0.20 % | 0 | 55 | 19 |
+| 20 markers, 2 people walking, 2 static + 2 flickering ambient spots per camera, a dark frame every 30, 2 % lost and 2 % late datagrams | 0.39 mm | 0.59 mm | 9.4 mm | 0.20 % | 0 | 54 | 19 |
 | Live over UDP on loopback, 10 markers, 3 s (`live_session`) | 0.28 mm | 0.50 mm | 1.00 mm | 0 | 0 | 0 | 0 |
 
 - The ID switches under faults are markers hidden by a walking person for longer than a track

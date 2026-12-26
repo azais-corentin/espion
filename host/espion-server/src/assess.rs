@@ -495,6 +495,10 @@ pub fn run(events: &[Event], rig: Rig, mut on: impl FnMut(&Pipeline, &TrackedFra
     let mut pipeline = Pipeline::new(Config::default(), rig);
     let mut out = Vec::new();
     for e in events {
+        // Between two events the sets close when their wait ends, as they do live.
+        while let Some(d) = pipeline.deadline().filter(|&d| d < e.at_ns) {
+            pipeline.poll(d, &mut out);
+        }
         pipeline.receive(e.at_ns, e.board, &e.datagram, &mut out);
         for f in out.drain(..) {
             on(&pipeline, &f);
@@ -518,6 +522,8 @@ pub struct Sight {
     /// Visible balls of pictures without any blob list, and those missing from their frame's.
     pub no_frame: u64,
     pub no_blob: u64,
+    /// Frames that arrived after their set had closed, in the whole take.
+    pub late: u64,
     /// Blobs that are no ball, all frames.
     pub other: u64,
     /// Distance of the balls' blobs from their place, px: the median and what 95 % stay within.
@@ -535,6 +541,9 @@ pub struct Assessment {
     pub lamps: u64,
     /// Markers followed in the whole take, each counted once.
     pub tracks: u64,
+    /// From a frame's capture to its set's close ([`TrackedFrame::latency_ns`]), ms: the median,
+    /// what 95 % stay within, and the longest.
+    pub latency_ms: [f64; 3],
 }
 
 /// Runs what was `looked` at through the pipeline with `rig` and measures it against `reference`.
@@ -549,8 +558,10 @@ pub fn assess(looked: &Looked, reference: &Reference, rig: &Rig) -> Assessment {
     let mut errors: HashMap<Mac, Vec<f64>> = HashMap::new();
     let mut listed: HashMap<Mac, BTreeMap<u64, ()>> = HashMap::new();
     let mut last_id = 0;
-    run(&looked.events, rig.clone(), |p, f| {
+    let mut latency = Vec::new();
+    let pipeline = run(&looked.events, rig.clone(), |p, f| {
         let k = f.set.k;
+        latency.extend(f.latency_ns);
         last_id = f.markers.iter().map(|m| m.id).fold(last_id, u32::max);
         let Some(balls) = reference.balls.get(&k) else {
             return;
@@ -608,6 +619,13 @@ pub fn assess(looked: &Looked, reference: &Reference, rig: &Rig) -> Assessment {
             e.sort_by(f64::total_cmp);
             s.p95_px = e.get(e.len() * 95 / 100).copied().unwrap_or(0.0);
         }
+    }
+    for b in pipeline.boards() {
+        a.cameras.entry(b.mac).or_default().late = b.late;
+    }
+    latency.sort_unstable();
+    if let Some(last) = latency.len().checked_sub(1) {
+        a.latency_ms = [50, 95, 100].map(|q| latency[last * q / 100] as f64 * 1e-6);
     }
     a.score = scorer.score().clone();
     a.tracks = u64::from(last_id);

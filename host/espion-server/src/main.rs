@@ -387,14 +387,15 @@ fn measure(
     );
     for (mac, s) in &a.cameras {
         println!(
-            "{mac}: {} balls visible in {} pictures; missed {:.2} % (frame not sent {:.2} %, not \
-             among its blobs {:.2} %); {:.2} other blobs a picture; centres {:.3} px off in the \
-             median, 95 % within {:.3} px",
+            "{mac}: {} balls visible in {} pictures; missed {:.2} % (frame not sent or late {:.2} %, \
+             not among its blobs {:.2} %); {} frames late in the whole take; {:.2} other blobs a \
+             picture; centres {:.3} px off in the median, 95 % within {:.3} px",
             s.visible,
             s.pictures,
             share(s.no_frame + s.no_blob, s.visible),
             share(s.no_frame, s.visible),
             share(s.no_blob, s.visible),
+            s.late,
             s.other as f64 / s.pictures.max(1) as f64,
             s.median_px,
             s.p95_px
@@ -404,6 +405,11 @@ fn measure(
     println!(
         "{} markers in the whole take; {} sightings of a camera's own LEDs",
         a.tracks, a.lamps
+    );
+    let [median, p95, max] = a.latency_ms;
+    println!(
+        "capture to triangulation: {median:.1} ms in the median, 95 % within {p95:.1} ms, {max:.1} ms \
+         at most"
     );
     Ok(())
 }

@@ -17,7 +17,6 @@ use espion_proto::cam::{Blob, FrameBlobs, ImuState, Message, PtpState, Reply, St
 
 use crate::{
     ambient::Ambient,
-    clock::NetClock,
     group::{BoardFrame, FrameSet, GroupStats, Grouper, Pushed},
     reconstruct::{self, Point, Reconstructor},
     track3d::{self, Marker, Tracker},
@@ -27,8 +26,9 @@ use crate::{
 /// How the pipeline runs.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Config {
-    /// Longest wait for a frame set's last boards after its first frame arrived, ns.
-    pub wait_ns: u64,
+    /// Longest wait for a board's frame after its capture, ns. Each board's own wait
+    /// ([`crate::group`]) is shorter while its frames arrive sooner.
+    pub wait_max_ns: u64,
     /// A board that sent no frame for this long is not waited for, ns.
     pub silent_ns: u64,
     pub reconstruct: reconstruct::Params,
@@ -38,7 +38,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            wait_ns: 6_000_000,
+            wait_max_ns: 18_000_000,
             silent_ns: 500_000_000,
             reconstruct: reconstruct::Params::default(),
             track: track3d::Params::default(),
@@ -57,7 +57,8 @@ pub struct BoardHealth {
     pub state: Option<State>,
     /// Frames received.
     pub frames: u64,
-    /// Frames missing from the board's frame counter (lost datagrams).
+    /// Frames missing from the board's frame counter: those it had no time to find the blobs of
+    /// (its `DetectState::frames_skipped`), and lost datagrams.
     pub lost: u64,
     /// Frames arrived after their set closed.
     pub late: u64,
@@ -133,7 +134,7 @@ pub struct TrackedFrame {
     /// Network time of the frame (mid-exposure), ns: the earliest locked board's.
     pub t_ns: u64,
     /// From the frame's capture to its set's close, ns, network time placed on the host's
-    /// clock by [`NetClock`] (short by the smallest one-way transit, which stays unknown);
+    /// clock by [`NetClock`](crate::clock::NetClock) (short by the smallest one-way transit, which stays unknown);
     /// `None` before the first frame of a locked board.
     pub latency_ns: Option<i64>,
     /// The points reconstructed.
@@ -141,10 +142,6 @@ pub struct TrackedFrame {
     /// The confirmed markers.
     pub markers: Vec<Marker>,
 }
-
-/// The window of the [`NetClock`]: long enough to hold a quiet datagram, short enough that a host
-/// clock off by tens of ppm drifts by tens of µs only.
-const CLOCK_WINDOW_NS: u64 = 2_000_000_000;
 
 /// The pipeline.
 pub struct Pipeline {
@@ -159,13 +156,12 @@ pub struct Pipeline {
     tracker: Tracker,
     health: Health,
     closed: Vec<FrameSet>,
-    clock: NetClock,
 }
 
 impl Pipeline {
     pub fn new(config: Config, rig: Rig) -> Self {
         Self {
-            grouper: Grouper::new(config.wait_ns),
+            grouper: Grouper::new(config.wait_max_ns),
             recon: Reconstructor::new(config.reconstruct.clone()),
             tracker: Tracker::new(config.track.clone()),
             config,
@@ -175,7 +171,6 @@ impl Pipeline {
             by_addr: HashMap::new(),
             health: Health::default(),
             closed: Vec::new(),
-            clock: NetClock::new(CLOCK_WINDOW_NS),
         }
     }
 
@@ -352,7 +347,11 @@ impl Pipeline {
         if !size_ok {
             b.size_mismatch += 1;
         }
-        let pushed = self.grouper.push(BoardFrame {
+        // The board queued the datagram `queued_us` after the frame's end (its last rows read
+        // out): what is left of the arrival is the network's transit.
+        let end_ns = b.state.as_ref().map_or(0, frame_end_ns);
+        let sent_ns = sync.capture_ns + end_ns + u64::from(f.timing.queued_us) * 1_000;
+        let frame = BoardFrame {
             board: i,
             k: sync.k,
             capture_ns: sync.capture_ns,
@@ -362,27 +361,19 @@ impl Pipeline {
             blobs,
             ambient,
             arrival_ns: at_ns,
-        });
+        };
+        let pushed = self.grouper.push(frame, sent_ns);
         let b = &mut self.boards[i];
         match pushed {
             Pushed::Added => {}
             Pushed::Late => b.late += 1,
             Pushed::Duplicate => b.duplicate += 1,
             Pushed::Astray => b.astray += 1,
-            Pushed::Restarted => {
-                self.tracker.restart();
-                self.clock = NetClock::new(CLOCK_WINDOW_NS);
-            }
+            Pushed::Restarted => self.tracker.restart(),
         }
+        let clock = self.grouper.clock();
         if pushed != Pushed::Astray {
-            // The board queued the datagram `queued_us` after the frame's end (its last rows
-            // read out): what is left of the arrival is the network's transit.
-            let end_ns = b.state.as_ref().map_or(0, frame_end_ns);
-            let sent_ns = sync.capture_ns + end_ns + u64::from(f.timing.queued_us) * 1_000;
-            if sync.locked {
-                self.clock.sample(at_ns, sent_ns);
-            }
-            b.transit_ns = self.clock.host_ns(sent_ns).map_or(0, |h| at_ns as i64 - h);
+            b.transit_ns = clock.host_ns(sent_ns).map_or(0, |h| at_ns as i64 - h);
         }
         let silent = self.config.silent_ns;
         self.grouper.set_expected(
@@ -413,6 +404,7 @@ impl Pipeline {
         }
         self.closed.clear();
         self.grouper.poll(now_ns, &mut self.closed);
+        let clock = self.grouper.clock();
         for set in self.closed.drain(..) {
             let t_ns = set
                 .frames
@@ -431,7 +423,7 @@ impl Pipeline {
             }
             let markers = self.tracker.update(t_ns, &points);
             out.push(TrackedFrame {
-                latency_ns: self.clock.host_ns(t_ns).map(|h| set.closed_ns as i64 - h),
+                latency_ns: clock.host_ns(t_ns).map(|h| set.closed_ns as i64 - h),
                 set,
                 t_ns,
                 points,

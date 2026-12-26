@@ -440,7 +440,7 @@ mod tests {
                 });
                 let (n, _) = pack_blobs(blobs, &mut blob_bytes);
                 let delay = if i == 1 && k % 5 == 0 {
-                    9_000_000
+                    25_000_000
                 } else {
                     400_000
                 };
@@ -557,7 +557,7 @@ mod tests {
         .unwrap();
         assert_eq!(s.pipeline().boards(), p.boards());
         assert_eq!(s.pipeline().health(), p.health());
-        // The second board's frames 9 ms late every fifth frame missed their sets.
+        // The second board's frames 25 ms late every fifth frame missed their sets.
         assert!(s.pipeline().boards()[1].late >= 7);
     }
 

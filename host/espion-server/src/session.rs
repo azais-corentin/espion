@@ -38,6 +38,11 @@ use espion_proto::{
     },
 };
 
+use rustix::{
+    event::{PollFd, PollFlags, Timespec, poll},
+    io::Errno,
+};
+
 use crate::{
     link::addr,
     pipeline::{Pipeline, TrackedFrame},
@@ -187,6 +192,8 @@ impl Session {
         let socket = UdpSocket::bind(bind)?;
         // The kernel gives what `net.core.rmem_max` allows.
         socket2::SockRef::from(&socket).set_recv_buffer_size(RECEIVE_BUFFER)?;
+        // `step` waits with `wait` instead.
+        socket.set_nonblocking(true)?;
         let links = boards
             .iter()
             .map(|&addr| Link {
@@ -297,34 +304,22 @@ impl Session {
         for i in 0..self.links.len() {
             self.send_due(i, now)?;
         }
-        let deadline = self
-            .pipeline
-            .deadline()
-            .map(|d| Duration::from_nanos(d.saturating_sub(self.now_ns())))
-            .unwrap_or(STEP_MAX)
-            .clamp(Duration::from_micros(100), STEP_MAX);
-        self.socket.set_read_timeout(Some(deadline))?;
+        let longest = self.pipeline.deadline().map_or(STEP_MAX, |d| {
+            Duration::from_nanos(d.saturating_sub(self.now_ns())).min(STEP_MAX)
+        });
+        wait(&self.socket, longest)?;
         loop {
             match self.socket.recv_from(&mut self.buf) {
                 Ok((n, from)) => {
                     let at = self.now_ns();
                     self.handle(at, from, n)?;
-                    self.socket.set_nonblocking(true)?;
                 }
-                Err(e)
-                    if matches!(
-                        e.kind(),
-                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-                    ) =>
-                {
-                    break;
-                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
                 // An ICMP unreachable from a board that is not there yet.
                 Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => break,
                 Err(e) => return Err(e),
             }
         }
-        self.socket.set_nonblocking(false)?;
         let now = self.now_ns();
         self.pipeline.poll(now, &mut self.closed);
         out.append(&mut self.closed);
@@ -468,8 +463,12 @@ impl Session {
             .map_err(|e| io::Error::other(format!("encoding a request: {e:?}")))?;
         match self.socket.send_to(bytes, addr) {
             Ok(_) => {}
-            // A board not there yet: try again at the next repeat.
-            Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => {}
+            // A board not there yet, or no room to send: try again at the next repeat.
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::ConnectionRefused | io::ErrorKind::WouldBlock
+                ) => {}
             Err(e) => return Err(e),
         }
         let at = self.start.elapsed().as_nanos() as u64;
@@ -502,6 +501,17 @@ impl Session {
             }
         }
         Ok(())
+    }
+}
+
+/// Waits until a datagram is there, for `longest` at most. A socket's own receive timeout runs in
+/// the kernel's ticks and came 1.5 to 3.7 ms late (1000 ticks a second), which a frame set
+/// missing a board would close late by.
+fn wait(socket: &UdpSocket, longest: Duration) -> io::Result<()> {
+    let longest = Timespec::try_from(longest).map_err(io::Error::other)?;
+    match poll(&mut [PollFd::new(socket, PollFlags::IN)], Some(&longest)) {
+        Ok(_) | Err(Errno::INTR) => Ok(()),
+        Err(e) => Err(e.into()),
     }
 }
 

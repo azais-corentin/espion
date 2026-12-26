@@ -16,6 +16,7 @@ espion-proto                 = { workspace = true, features = ["std"] }
 espion-sim.workspace         = true
 espion-vision.workspace      = true
 nalgebra.workspace           = true
+rustix.workspace             = true
 serde.workspace              = true
 serde_json.workspace         = true
 socket2.workspace            = true
