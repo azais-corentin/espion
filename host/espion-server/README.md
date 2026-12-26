@@ -34,6 +34,8 @@ espion-server replay session.esrec --rig rig.toml [--realtime] [--truth t.estrut
 espion-server calibrate [--boards ADDR,...] [--replay wand.esrec] [--wand wand-24cm.toml] --out rig.toml [--seconds S]
 # A take: whether its pictures give the boards' blobs back, and its content as plain files.
 espion-server check TAKE
+# How well a wand take is seen and tracked, against the wand itself.
+espion-server assess TAKE [--rig rig.toml] [--blobs sent|again|every] [--reference FILE]
 espion-server export TAKE --out FOLDER
 ```
 
@@ -117,6 +119,14 @@ recorded all the same, so its blobs can be found later.
 `check` finds the blobs again in the pictures with the board's own detector and threshold and compares them with the
 board's: a change of the detector starts from there. `replay` and `calibrate --replay` take a take's
 `recording.esrec`.
+
+`assess` measures a `wand` take against the wand: rigid and of known size, it says where its four balls are in every
+picture. Per camera: how many visible balls the blobs lack, blobs that are something else, how far off the centres
+are; for the tracking: misses, ghosts, ID switches, errors. `--blobs` takes the boards' blobs, or finds them again with
+the present detector (`again`: in the frames the boards sent; `every`: in every picture). To compare two versions, give
+both the same `--reference` file (the wand's path, written on the first run). It covers only the moments two cameras or
+more see the whole wand, and is found with the same detector and calibration, so an error they share doesn't show. A ghost
+is any marker that is not the wand's, a real one in the room too.
 
 A recording is read only by a program with its protocol version (`take.toml` names it). **Before a version change,
 `export` the takes with the old program**: `frames.csv` and `blobs.csv` (full precision), `states.jsonl` and
