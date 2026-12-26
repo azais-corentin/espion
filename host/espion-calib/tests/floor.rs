@@ -15,8 +15,8 @@ use espion_calib::{
 use nalgebra::{Isometry3, Point3, Translation3, UnitQuaternion, Vector2, Vector3};
 
 /// The floor found, and where it is, for the wand at rest for 2 s; `mirror` says in which frames the
-/// first camera shows the wand's mirror image in the floor instead.
-fn floor(seed: u64, mirror: impl Fn(u64) -> bool) -> (World, Isometry3<f64>) {
+/// first camera shows which markers' mirror images in the floor instead.
+fn floor(seed: u64, mirror: impl Fn(u64, usize) -> bool) -> (World, Isometry3<f64>) {
     let wand = Wand::parse(include_str!("../../../hardware/wand/wand-24cm.toml")).unwrap();
     let cameras: Vec<Camera> = [-1.0f64, 0.0, 1.0]
         .iter()
@@ -43,9 +43,9 @@ fn floor(seed: u64, mirror: impl Fn(u64) -> bool) -> (World, Isometry3<f64>) {
                 .enumerate()
                 .map(|(camera, c)| View {
                     camera,
-                    pixels: wand.markers.map(|m| {
-                        let mut p = floor * m;
-                        if camera == 0 && mirror(k) {
+                    pixels: std::array::from_fn(|i| {
+                        let mut p = floor * wand.markers[i];
+                        if camera == 0 && mirror(k, i) {
                             p.z = -p.z;
                         }
                         image(c, &p).expect("in the picture")
@@ -74,7 +74,7 @@ fn floor(seed: u64, mirror: impl Fn(u64) -> bool) -> (World, Isometry3<f64>) {
 #[test]
 fn a_small_wand_at_rest_3_m_away_is_the_floor() {
     for seed in 0..10 {
-        let (w, floor) = floor(seed, |_| false);
+        let (w, floor) = floor(seed, |_, _| false);
         let off = (w.floor_wand.translation.vector - floor.translation.vector).norm();
         assert!(off < 5e-4, "seed {seed}: {off} m off");
     }
@@ -84,7 +84,7 @@ fn a_small_wand_at_rest_3_m_away_is_the_floor() {
 fn mirror_images_in_the_floor_neither_hide_nor_move_it() {
     for seed in 0..10 {
         // One frame in 15, and 0.23 s without a break.
-        let (w, floor) = floor(seed, |k| k % 15 == 3 || (100..128).contains(&k));
+        let (w, floor) = floor(seed, |k, _| k % 15 == 3 || (100..128).contains(&k));
         let off = (w.floor_wand.translation.vector - floor.translation.vector).norm();
         let tilt = w.floor_wand.rotation.angle_to(&floor.rotation).to_degrees();
         assert!(
@@ -93,5 +93,21 @@ fn mirror_images_in_the_floor_neither_hide_nor_move_it() {
         );
         let (first, last) = w.floor_frames;
         assert!(last - first > 200, "seed {seed}: {first}..{last}");
+    }
+}
+
+/// A camera near the floor sees each ball and its mirror image: two of each may look like the wand,
+/// for as long as it lies there.
+#[test]
+fn balls_mixed_with_mirror_images_for_most_of_the_rest_do_not_tilt_it() {
+    for seed in 0..10 {
+        let mixed = |k, marker| k % 5 != 0 && [Wand::LONG, Wand::SIDE].contains(&marker);
+        let (w, floor) = floor(seed, mixed);
+        let off = (w.floor_wand.translation.vector - floor.translation.vector).norm();
+        let tilt = w.floor_wand.rotation.angle_to(&floor.rotation).to_degrees();
+        assert!(
+            off < 5e-4 && tilt < 0.2,
+            "seed {seed}: {off} m, {tilt}° off"
+        );
     }
 }

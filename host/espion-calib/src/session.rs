@@ -451,7 +451,7 @@ impl Session {
 
 /// Every view's markers in normalized coordinates (`None`: a marker outside the lens's
 /// field).
-fn normalize(
+pub(crate) fn normalize(
     frame: &WandFrame,
     intrinsics: impl Fn(usize) -> Intrinsics,
 ) -> Vec<Option<[Vector2<f64>; 4]>> {

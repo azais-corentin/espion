@@ -25,7 +25,7 @@ use std::{
 use espion_calib::{
     Mac, Rig, Wand,
     ba::{self, BaCamera, BaOptions, BaView, Fixed},
-    init::{median, wand_pose},
+    init::{agreed_wand, median},
 };
 use espion_proto::cam::{
     AUTO_MAX_AREA, AUTO_MIN_AREA, BLOB_BYTES, CameraSettings, FRAME_BLOBS_MAX, Format, FrameBlobs,
@@ -37,7 +37,7 @@ use espion_vision::{
     refine::Spot,
     track::{DefaultTracker, Params},
 };
-use nalgebra::{Point2, Point3, Vector2};
+use nalgebra::{Point2, Point3};
 
 use crate::{
     calibrate::{CalibrateOptions, Calibrator},
@@ -361,24 +361,12 @@ impl Reference {
         let Some(cameras) = cameras.into_iter().collect::<Option<Vec<_>>>() else {
             return Self::default();
         };
-        let poses: Vec<_> = cameras.iter().map(|c| c.camera_from_rig).collect();
         let (mut ks, mut wands, mut views) = (Vec::new(), Vec::new(), Vec::new());
         for f in session.frames() {
-            let normalized: Vec<Option<[Vector2<f64>; 4]>> = f
-                .views
-                .iter()
-                .map(|v| {
-                    let n = v.pixels.map(|p| cameras[v.camera].intrinsics.normalized(p));
-                    let [Some(a), Some(b), Some(c), Some(d)] = n else {
-                        return None;
-                    };
-                    Some([a, b, c, d])
-                })
-                .collect();
-            let Some(pose) = wand_pose(&f, &normalized, &poses, &wand, 0.01) else {
+            let Some((pose, agreed)) = agreed_wand(&f, &cameras, &wand) else {
                 continue;
             };
-            views.extend(f.views.iter().map(|v| BaView {
+            views.extend(agreed.iter().map(|v| BaView {
                 frame: wands.len(),
                 camera: v.camera,
                 pixels: v.pixels,

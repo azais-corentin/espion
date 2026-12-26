@@ -16,12 +16,17 @@ use crate::{
     ba::{BaCamera, project},
     camera::Intrinsics,
     geom::{SplitMix, fit_rigid, ray, triangulate_rays},
-    session::WandFrame,
+    session::{View, WandFrame, normalize},
     wand::Wand,
 };
 
 /// A marker seen by two cameras: its normalized point in each.
 type Correspondence = (Vector2<f64>, Vector2<f64>);
+
+/// Views of a solved rig agree on a wand when its markers are this close (px) to where they have
+/// them: far above a blob's noise and a solved rig's errors, yet below the 2.6 px between a small wand's
+/// ball and its mirror image in the floor 3 m away, which the pose moves towards.
+const AGREE_PX: f64 = 1.0;
 
 /// The initialisation's settings.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -270,6 +275,49 @@ pub fn wand_pose(
         / 4.0)
         .sqrt();
     (rms <= max_fit).then_some(pose)
+}
+
+/// The wand pose (rig from wand) that a frame's views agree on, with the cameras of a solved rig, and
+/// those views. While a marker is more than [`AGREE_PX`] from where the pose has it, the view without
+/// which the others agree best is left out: it shows something else, such as some of the wand's balls and
+/// the mirror images of the others in a shiny floor, which may well look like a wand. `None` if no two
+/// views agree.
+pub fn agreed_wand(
+    frame: &WandFrame,
+    cameras: &[BaCamera],
+    wand: &Wand,
+) -> Option<(Isometry3<f64>, Vec<View>)> {
+    let poses: Vec<Isometry3<f64>> = cameras.iter().map(|c| c.camera_from_rig).collect();
+    // The pose of some views, and their marker farthest off, px.
+    let fit = |views: Vec<View>| {
+        let frame = WandFrame { k: frame.k, views };
+        let normalized = normalize(&frame, |c| cameras[c].intrinsics);
+        let pose = wand_pose(&frame, &normalized, &poses, wand, f64::INFINITY)?;
+        let worst = frame
+            .views
+            .iter()
+            .flat_map(|v| wand.markers.iter().zip(v.pixels).map(|m| (v.camera, m)))
+            .map(|(c, (m, p))| {
+                project(&cameras[c], &pose, m).map_or(f64::INFINITY, |q| (q - p).norm())
+            })
+            .fold(0.0, f64::max);
+        Some((worst, pose, frame.views))
+    };
+    let mut best = fit(frame.views.clone())?;
+    while best.0 > AGREE_PX {
+        let views = best.2;
+        if views.len() <= 2 {
+            return None;
+        }
+        best = (0..views.len())
+            .filter_map(|i| {
+                let mut others = views.clone();
+                others.remove(i);
+                fit(others)
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))?;
+    }
+    Some((best.1, best.2))
 }
 
 /// The median of `v` (reordered); `None` when empty.

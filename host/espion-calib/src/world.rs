@@ -9,17 +9,16 @@
 //!
 //! The floor wand is found as the wand held still for at least a second (its markers within
 //! a few millimetres, odd frames aside); of several such spells, the lowest along gravity (the
-//! longest of those as low; the last one without gravity). Its pose is fitted to every view of that
-//! spell, less its first and last tenth of a second, with the rig held.
+//! longest of those as low; the last one without gravity). A view that contradicts what the frame's
+//! other cameras agree on is left out ([`agreed_wand`]). The wand's pose is fitted to every view left
+//! of that spell, less its first and last tenth of a second, with the rig held.
 
-use nalgebra::{
-    Isometry3, Matrix3, Point3, Rotation3, Translation3, UnitQuaternion, Vector2, Vector3,
-};
+use nalgebra::{Isometry3, Matrix3, Point3, Rotation3, Translation3, UnitQuaternion, Vector3};
 
 use crate::{
     ba::{self, BaCamera, BaOptions, BaView, Fixed},
-    init::{median, wand_pose},
-    session::WandFrame,
+    init::{agreed_wand, median},
+    session::{View, WandFrame},
     wand::Wand,
 };
 
@@ -133,23 +132,12 @@ pub fn locate(
     });
 
     // Every frame's wand, from the solved rig.
-    let poses: Vec<Isometry3<f64>> = cameras.iter().map(|c| c.camera_from_rig).collect();
     let mut track: Vec<(usize, [Point3<f64>; 4])> = Vec::new();
+    let mut agreed: Vec<Vec<View>> = Vec::new();
     for (i, f) in frames.iter().enumerate() {
-        let normalized: Vec<Option<[Vector2<f64>; 4]>> = f
-            .views
-            .iter()
-            .map(|v| {
-                let k = &cameras[v.camera].intrinsics;
-                let mut out = [Vector2::zeros(); 4];
-                for (o, p) in out.iter_mut().zip(v.pixels) {
-                    *o = k.normalized(p)?;
-                }
-                Some(out)
-            })
-            .collect();
-        if let Some(p) = wand_pose(f, &normalized, &poses, wand, 0.01) {
+        if let Some((p, views)) = agreed_wand(f, cameras, wand) {
             track.push((i, wand.markers.map(|m| p * m)));
+            agreed.push(views);
         }
     }
 
@@ -214,11 +202,11 @@ pub fn locate(
     // The floor wand fitted to every view of the spell.
     let mut views = Vec::new();
     let mut mean = [Vector3::zeros(); 4];
-    for (fi, pts) in spell.iter().map(|&t| &track[t]) {
-        for (m, p) in mean.iter_mut().zip(pts) {
+    for &t in &spell {
+        for (m, p) in mean.iter_mut().zip(&track[t].1) {
             *m += p.coords;
         }
-        views.extend(frames[*fi].views.iter().map(|v| BaView {
+        views.extend(agreed[t].iter().map(|v| BaView {
             frame: 0,
             camera: v.camera,
             pixels: v.pixels,
