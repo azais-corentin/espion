@@ -47,7 +47,9 @@ threshold that count as peaks (peak at least 5/4 of that threshold above the bac
 least 3 pixels and `min_area`) is replaced by them, each cut the same way in turn. Two
 markers whose light touches come out as two blobs when the dip between them is below 2/5 of
 the lower peak, and never when it is above 4/5. Each blob's centroid, area, peak and
-`sigma` are those of its own component. The higher thresholds read a row's bright runs
+`sigma` are those of its own component. A blob that holds a single such peak is that peak alone
+when it stands on a dim patch, as a marker on a shiny floor does: the peak at least 4 times
+the blob's threshold above the background, and the blob's `sigma` more than 5/4 of the peak's. The higher thresholds read a row's bright runs
 again, at most the row's pixels in all: a run past that counts whole for the next
 threshold, so in a row with that much light peaks may stay together. Their runs share the
 row's run capacity with the frame's own.
@@ -91,6 +93,13 @@ answers `true` it is `push_rows_with`, which is built on it.
   (`firmware/poc-p4-stream/README.md`, "Measured: the noise-floor threshold and the split
   by peaks"). The split by peaks (`set_split` with `bg.median`) keeps a bright marker's
   skirt from joining its neighbours instead.
+
+## Order
+
+`order::Brightest` gives a frame's blobs the brightest first, for a caller that may run out of time while
+measuring them: in the detector's order the markers low in the picture would be left out.
+`order::same_light` tells whether a measured spot is one measured before (centres less than a pixel apart): the
+measure of a dim blob next to a marker can move onto the marker.
 
 ## Refinement
 

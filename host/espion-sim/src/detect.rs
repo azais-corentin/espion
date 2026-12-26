@@ -8,6 +8,7 @@ use espion_proto::cam::{Blob, CameraSettings, Format};
 use espion_vision::{
     DefaultDetector, Split, Stats,
     auto::{self, Background, Histogram},
+    order::{self, Brightest},
     refine,
 };
 
@@ -73,19 +74,36 @@ impl FrameDetector {
         }
     }
 
-    /// The blobs [`find`](Self::find) found in `raw`, each measured on the frame (centre,
-    /// width and flux from `refine`; area and peak from the threshold), into `out` (cleared),
-    /// with ID 0: the tracker gives IDs to the blobs the area filter keeps.
-    pub fn measure(&self, raw: &[u8], c: &CameraSettings, out: &mut Vec<Blob>) {
+    /// The blobs [`find`](Self::find) found in `raw` whose area is within `areas` (both
+    /// inclusive), each measured on the frame (centre, width and flux from `refine`; area and peak
+    /// from the threshold), into `out` (cleared), the brightest first, with ID 0: the tracker gives
+    /// the IDs. A blob whose measure ends on a brighter one's light is left out. Returns how
+    /// many the area filter dropped.
+    pub fn measure(
+        &self,
+        raw: &[u8],
+        c: &CameraSettings,
+        areas: (u16, u16),
+        out: &mut Vec<Blob>,
+    ) -> usize {
         let raw10 = c.format == Format::Raw10;
+        let found = &self.found[..self.n];
+        let keep = |b: &espion_vision::Blob| (areas.0..=areas.1).contains(&b.area);
         out.clear();
-        out.extend(self.found[..self.n].iter().map(|b| {
+        let mut spots = Vec::with_capacity(self.n);
+        let mut order = Brightest::new();
+        while let Some(i) = order.next(found, keep) {
+            let b = &found[usize::from(i)];
             let s = if raw10 {
                 refine::refine_raw10(raw, c.width, c.height, b)
             } else {
                 refine::refine_raw8(raw, c.width, c.height, b)
             };
-            Blob {
+            if order::same_light(&spots, &s) {
+                continue;
+            }
+            spots.push(s);
+            out.push(Blob {
                 id: 0,
                 x: s.x,
                 y: s.y,
@@ -93,8 +111,9 @@ impl FrameDetector {
                 flux: s.flux,
                 area: b.area,
                 peak: b.peak,
-            }
-        }));
+            });
+        }
+        found.iter().filter(|b| !keep(b)).count()
     }
 }
 

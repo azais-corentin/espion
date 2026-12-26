@@ -33,17 +33,21 @@ pub(super) struct Job {
     /// How the blobs are split by their peaks, as on the board: above the last frame's
     /// background, into blobs the area filter keeps.
     pub split: Split,
+    /// The area filter's bounds, both inclusive.
+    pub areas: (u16, u16),
     /// The threshold was chosen automatically.
     pub auto: bool,
     /// The detection epoch the job was made in (the engine's `detect_epoch`).
     pub epoch: u32,
 }
 
-/// A frame through the detector: every blob it found (before the area filter), each measured
+/// A frame through the detector: the blobs the area filter keeps, each measured
 /// on the frame (`espion_vision::refine`), or the sensor's; none when it was cut.
 pub(super) struct Detected {
     pub job: Job,
     pub blobs: Vec<Blob>,
+    /// Blobs the area filter dropped.
+    pub filtered: usize,
     /// Items the detector lost (`Stats::overflow`: runs, components and blobs beyond its
     /// capacity); with the kept blobs beyond `FRAME_BLOBS_MAX` they make `blobs_dropped`.
     pub lost: u32,
@@ -123,11 +127,14 @@ pub(super) fn run(slot: &Slot, tx: &mpsc::Sender<Event>, stop: &AtomicBool, sens
         let asked = Instant::now();
         let analytic =
             c.test_pattern == TestPattern::Off && sensor.blobs(c, &job.capture, &mut blobs);
-        let (started, lost, cut, background, found) = if analytic {
+        let (started, filtered, lost, cut, background, found) = if analytic {
             // What the detector could hold of them.
             let lost = blobs.len().saturating_sub(DETECT_BLOBS);
             blobs.truncate(DETECT_BLOBS);
-            (asked, lost as u32, false, None, Instant::now())
+            let n = blobs.len();
+            blobs.retain(|b| (job.areas.0..=job.areas.1).contains(&b.area));
+            let filtered = n - blobs.len();
+            (asked, filtered, lost as u32, false, None, Instant::now())
         } else {
             blobs.clear();
             let encoding = match c.format {
@@ -141,15 +148,19 @@ pub(super) fn run(slot: &Slot, tx: &mpsc::Sender<Event>, stop: &AtomicBool, sens
             let pixels = usize::from(c.width) * usize::from(c.height);
             let cut = board_detect_ns(c.format, pixels, &f.stats) > f64::from(job.period_us) * 1e3;
             // A cut frame's blobs are not known.
-            if !cut {
-                detector.measure(&raw, c, &mut blobs);
-            }
-            (started, f.stats.overflow, cut, f.background, found)
+            let filtered = if cut {
+                0
+            } else {
+                detector.measure(&raw, c, job.areas, &mut blobs)
+            };
+            let lost = f.stats.overflow;
+            (started, filtered, lost, cut, f.background, found)
         };
         let measured = Instant::now();
         let event = Event::Detected(Detected {
             job,
             blobs,
+            filtered,
             lost,
             cut,
             background,

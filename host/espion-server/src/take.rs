@@ -440,8 +440,8 @@ pub fn check(path: &Path) -> io::Result<Vec<(Mac, Found)>> {
         if let Some(bg) = f.background {
             c.median = bg.median;
         }
-        detector.measure(&pixels, &settings, &mut again);
-        again.retain(|b| (AUTO_MIN_AREA..=AUTO_MAX_AREA).contains(&b.area));
+        let areas = (AUTO_MIN_AREA, AUTO_MAX_AREA);
+        detector.measure(&pixels, &settings, areas, &mut again);
         // More than a datagram holds: which ones the board left out is not known.
         if b.overflow || again.len() > FRAME_BLOBS_MAX {
             return Ok(());

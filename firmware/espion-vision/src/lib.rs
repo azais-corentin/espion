@@ -45,6 +45,7 @@
 extern crate std;
 
 pub mod auto;
+pub mod order;
 pub mod refine;
 pub mod skip;
 pub mod synth;
@@ -111,6 +112,27 @@ pub const SPLIT_NUM: u32 = 5;
 pub const SPLIT_DEN: u32 = 4;
 /// Fewest pixels of a blob that splits another ([`SPLIT_NUM`]).
 pub const SPLIT_MIN_AREA: u32 = 3;
+
+/// A blob with a single peak of its own inside is that peak alone, the rest being a dim patch it
+/// sits on (light on a shiny floor under a marker, a lit sleeve behind it), when the peak is at least
+/// this many times the blob's threshold (both above the background) and the blob is
+/// clearly wider ([`WIDER_NUM`]). Measured with the patch, the window would be the
+/// patch's, and the centre pulled into it.
+pub const PATCH_PEAK: u32 = 4;
+/// The blob's `sigma` is more than `WIDER_NUM / WIDER_DEN` times the peak's. A spot's own skirt does
+/// not make it wider: `sigma` is the same wherever the threshold cuts ([`spot_sigma`]).
+pub const WIDER_NUM: u32 = 5;
+/// Denominator of [`WIDER_NUM`].
+pub const WIDER_DEN: u32 = 4;
+
+/// Whether `peak`, the one peak inside `blob`, stands on a dim patch ([`PATCH_PEAK`]); `level` is
+/// `blob`'s threshold above the background, `height` the peak's.
+#[inline]
+#[cfg_attr(feature = "ram", unsafe(link_section = ".rwtext"))]
+fn on_a_patch(blob: &Blob, peak: &Blob, level: u32, height: u32) -> bool {
+    height >= PATCH_PEAK * level
+        && WIDER_DEN * u32::from(blob.sigma) > WIDER_NUM * u32::from(peak.sigma)
+}
 
 /// How [`Detector::set_split`] splits the blobs of a frame by their peaks.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1003,16 +1025,21 @@ impl<const COMPS: usize, const BLOBS: usize> Labels<COMPS, BLOBS> {
     }
 
     /// The finished component `r` (a root). With two blobs or more from inside it, those
-    /// are the blobs (given out already). Otherwise it is one blob: given out if it is of
+    /// are the blobs (given out already). Otherwise it is one blob ([`Self::single`]): given out if it is of
     /// the frame's threshold (or the component holding it was lost to a full table), else
     /// reported to the component holding it if it counts as a peak ([`SPLIT_NUM`]).
     #[cfg_attr(feature = "ram", unsafe(link_section = ".rwtext"))]
     fn finish(&mut self, r: Slot<COMPS>) {
         let c = self.comps[r];
         let Some(up) = c.up.slot() else {
-            if c.kids < 2 && c.area >= self.min_area && c.area <= self.max_area {
-                let b = self.blob(&c);
-                self.push(b);
+            if c.kids < 2 {
+                match self.single(&c) {
+                    (b, true) => self.give(b),
+                    (b, false) if c.area >= self.min_area && c.area <= self.max_area => {
+                        self.push(b)
+                    }
+                    _ => {}
+                }
             }
             return;
         };
@@ -1031,7 +1058,7 @@ impl<const COMPS: usize, const BLOBS: usize> Labels<COMPS, BLOBS> {
         if SPLIT_DEN * above(c.peak) < SPLIT_NUM * above(level) || c.area < self.piece_min {
             return;
         }
-        let b = self.blob(&c);
+        let (b, _) = self.single(&c);
         match holder.kids {
             0 => {
                 self.comps[up].kids = 1;
@@ -1043,6 +1070,20 @@ impl<const COMPS: usize, const BLOBS: usize> Labels<COMPS, BLOBS> {
                 self.give(b);
             }
             _ => self.give(b),
+        }
+    }
+
+    /// The one blob of component `c`, and whether it is the peak inside it: that peak without
+    /// the dim patch around it ([`PATCH_PEAK`]), else the whole component.
+    #[cfg_attr(feature = "ram", unsafe(link_section = ".rwtext"))]
+    fn single(&self, c: &Comp<COMPS>) -> (Blob, bool) {
+        let b = self.blob(c);
+        let level = self.levels[usize::from(c.level).min(LEVELS - 1)];
+        let above = |v: u16| u32::from(v.saturating_sub(self.background));
+        if c.kids == 1 && on_a_patch(&b, &c.pending, above(level), above(c.peak)) {
+            (c.pending, true)
+        } else {
+            (b, false)
         }
     }
 
@@ -2319,6 +2360,35 @@ mod tests {
         // quarter of 96.
         let f = squares(10, &[(4, 4, 7, 60), (4, 4, 3, 200), (8, 4, 3, 110)]);
         assert_eq!(split(&f, 1).len(), 1);
+    }
+
+    #[test]
+    fn a_marker_on_a_dim_patch_is_the_marker() {
+        // A 4 x 4 marker near the edge of a patch of 35, as light on a shiny floor is.
+        let f = squares(10, &[(2, 1, 13, 35), (4, 9, 4, 250)]);
+        let marker = |got: &[Blob]| match got {
+            [b] => Some((b.x, b.y, b.area, b.peak)),
+            _ => None,
+        };
+        let want = Some((5 * 32 + 16, 10 * 32 + 16, 16, 250));
+        let got = split(&f, 1);
+        assert_eq!(marker(&got), want);
+        // Its own size: a flat square of 4 px has a sigma of 1.2 px, the patch 3.8.
+        assert!(got[0].sigma < 3 * 32, "{got:?}");
+        // The area filter looks at the marker, not at the patch.
+        let mut det = DefaultDetector::new();
+        det.set_split(Some(Split {
+            background: 10,
+            min_area: 0,
+        }));
+        det.set_area_filter(2, 100);
+        let mut out = [Blob::default(); 8];
+        let n = det.process_frame(&f, W as u16, 22, &mut out);
+        assert_eq!(marker(&out[..n]), want);
+        // A brighter spot on a bright marker is not one on a patch.
+        let f = squares(10, &[(2, 1, 13, 120), (4, 9, 4, 250)]);
+        let got = split(&f, 1);
+        assert_eq!((got.len(), got[0].area), (1, 13 * 13));
     }
 
     #[test]

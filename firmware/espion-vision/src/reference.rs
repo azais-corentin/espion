@@ -187,7 +187,7 @@ fn members<T: Copy + Into<u32>>(f: &[T], w: usize, thresholds: &[u32]) -> Vec<Ve
 /// area filter `areas`), in no order: the frame is cut at `t` and at up to `LEVELS - 1`
 /// thresholds each twice as far above `bg` as the one before ([`members`]); a component
 /// that holds blobs of two or more of the next threshold's components that count gives
-/// those, any other gives itself. Also whether every higher threshold was read exactly (no
+/// those; one that holds a single such blob on a dim patch gives that; any other gives itself. Also whether every higher threshold was read exactly (no
 /// run counted whole).
 pub(crate) fn split<T: Copy + Into<u32>>(
     f: &[T],
@@ -241,7 +241,9 @@ pub(crate) fn split<T: Copy + Into<u32>>(
                 found.extend(sub);
             }
         }
-        if found.len() >= 2 {
+        let patch = matches!(&found[..], [peak] if crate::on_a_patch(
+            &node.blob, peak, thresholds[k] - bg, node.peak - bg));
+        if found.len() >= 2 || patch {
             found
         } else {
             vec![node.blob]
@@ -250,7 +252,7 @@ pub(crate) fn split<T: Copy + Into<u32>>(
     let mut out = Vec::new();
     for (i, root) in levels[0].iter().enumerate() {
         let found = blobs(&levels, &thresholds, bg, areas.0.max(piece_min), (0, i));
-        if found.len() >= 2 {
+        if found.len() >= 2 || found[0] != root.blob {
             out.extend(
                 found
                     .into_iter()

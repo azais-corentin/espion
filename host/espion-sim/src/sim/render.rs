@@ -98,7 +98,6 @@ pub struct Renderer {
     picture: Picture,
     frame: Vec<u8>,
     detector: FrameDetector,
-    found: Vec<Blob>,
     wx: Vec<f64>,
     wy: Vec<f64>,
     /// The threshold the next frame is detected with, and the last background's median.
@@ -116,7 +115,6 @@ impl Renderer {
             picture: Picture::new(level, sigma, seed),
             frame: vec![0; n],
             detector: FrameDetector::default(),
-            found: Vec::new(),
             wx: Vec::new(),
             wy: Vec::new(),
             threshold,
@@ -155,7 +153,7 @@ impl Renderer {
 
     /// Detects the last frame rendered as the board does: the blobs at the threshold in use,
     /// split above the last background, measured, then the area filter of `settings`, into
-    /// `blobs` (cleared, ID 0, in the detector's order); then the next threshold from this
+    /// `blobs` (cleared, ID 0, the brightest first); then the next threshold from this
     /// frame's background.
     pub fn detect(&mut self, settings: &DetectSettings, blobs: &mut Vec<Blob>) -> Detected {
         let c = &self.camera;
@@ -163,9 +161,9 @@ impl Renderer {
         let f = self
             .detector
             .find(&self.frame, c, u16::from(self.threshold), split);
-        self.detector.measure(&self.frame, c, &mut self.found);
-        blobs.clear();
-        blobs.extend(self.found.iter().filter(|b| settings.keeps(b.area)));
+        let filtered = self
+            .detector
+            .measure(&self.frame, c, settings.area_bounds(), blobs);
         if let Some(bg) = f.background {
             self.median = bg.median;
             if settings.auto_threshold {
@@ -177,7 +175,7 @@ impl Renderer {
         }
         Detected {
             found: f.blobs,
-            filtered: self.found.len() - blobs.len(),
+            filtered,
         }
     }
 }

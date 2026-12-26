@@ -68,8 +68,8 @@
 //!   released `false` abandons the frame and its buffer goes back.
 //! - **After the last strip** ([`stream_end`]): a reserved result slot, `finish`, the
 //!   background, the frame buffer's lines invalidated; the kept blobs (area filter, at most
-//!   [`StreamDetect::spots`]) are measured on the assembled frame (`espion_vision::refine`) one
-//!   per loop turn between strips, and the result is published after the last, handing the
+//!   [`StreamDetect::spots`]) are measured on the assembled frame (`espion_vision::refine`), the
+//!   brightest first (`espion_vision::order`), one per loop turn between strips, and the result is published after the last, handing the
 //!   buffer to core 0. A frame still waiting when the next one ends goes out first, with the
 //!   spots measured so far.
 //! - **An abort request or a new reader** drops the frame being assembled and the one waiting,
@@ -110,6 +110,7 @@ use esp32p4_cache::prefetch::{self, Autoload, Level, Order, Section, Trigger};
 use esp32p4_csi::{DmaCopy, Released, StripReader, StripRef};
 use esp32p4_perf::{CpuSample, cycles};
 use espion_vision::auto::{self, Background, Histogram};
+use espion_vision::order::{self, Brightest};
 use espion_vision::refine::{self, Spot};
 use espion_vision::{Blob, DefaultDetector, Scalar, Skip, Split, Stats};
 use static_cell::{ConstStaticCell, StaticCell};
@@ -215,6 +216,9 @@ pub struct FrameResult {
     pub spot_count: u16,
     pub spots: [Spot; MAX_SPOTS],
     pub spot_blob: [u8; MAX_SPOTS],
+    /// Kept blobs whose measure ended on a spot measured before (`espion_vision::order`): not in
+    /// `spots`, and not lost.
+    pub doubles: u16,
     /// Core-1 cycles of the frame's end work after its last strip's release and before the
     /// publication: the frame buffer's invalidate and every loop turn's refined measure
     /// ([`refine_step`]) of this frame (0 when not copied). The detector's `finish` and the
@@ -278,6 +282,7 @@ impl FrameResult {
             flux: 0,
         }; MAX_SPOTS],
         spot_blob: [0; MAX_SPOTS],
+        doubles: 0,
         refine_cycles: 0,
         hold_total: 0,
         hold_max: 0,
@@ -894,8 +899,8 @@ enum Jpeg {
 /// A finished frame of the stream job whose result slot is reserved and filled but for the
 /// spots: the kept blobs are measured one per loop turn, between strips.
 struct Pending {
-    /// Next index of the result's `blobs` to look at.
-    next: u16,
+    /// Which of the result's `blobs` is next.
+    order: Brightest,
     buffer: u8,
     area: (u16, u16),
     spots: u16,
@@ -1439,6 +1444,7 @@ fn stream_end(st: &mut Core1State<'_>, queued_at: u32) {
     r.raw10 = format >> 31 != 0;
     r.background = background;
     r.spot_count = 0;
+    r.doubles = 0;
     r.refine_cycles = 0;
     r.hold_total = a.hold_total;
     r.hold_max = a.worst;
@@ -1456,7 +1462,7 @@ fn stream_end(st: &mut Core1State<'_>, queued_at: u32) {
         r.refine_cycles = cycles().wrapping_sub(t);
         if a.detect && n > 0 && a.spots > 0 {
             st.pending = Some(Pending {
-                next: 0,
+                order: Brightest::new(),
                 buffer,
                 area: a.area,
                 spots: a.spots,
@@ -1481,7 +1487,7 @@ fn publish(st: &mut Core1State<'_>) {
     st.out.commit();
 }
 
-/// The next kept blob of the frame waiting for its spots measured on the frame
+/// The brightest kept blob left of the frame waiting for its spots measured on the frame
 /// (`espion_vision::refine`), at most one per call; the result published after the last.
 #[inline(never)]
 fn refine_step(st: &mut Core1State<'_>) {
@@ -1491,36 +1497,31 @@ fn refine_step(st: &mut Core1State<'_>) {
         return;
     };
     let t0 = cycles();
-    let limit = usize::from(p.spots).min(MAX_SPOTS);
-    while p.next < r.blob_count {
-        let i = p.next;
-        p.next += 1;
-        let Some(b) = r.blobs.get(usize::from(i)) else {
-            break;
-        };
-        if b.area < p.area.0 || b.area > p.area.1 {
-            continue;
-        }
-        let n = usize::from(r.spot_count);
-        let (Some(spot), Some(index)) = (r.spots.get_mut(n), r.spot_blob.get_mut(n)) else {
-            p.next = r.blob_count;
-            break;
-        };
-        if n >= limit {
-            p.next = r.blob_count;
-            break;
-        }
-        *spot = if p.raw10 {
+    let n = usize::from(r.spot_count);
+    let blobs = r.blobs.get(..usize::from(r.blob_count)).unwrap_or(&[]);
+    let next = if n < usize::from(p.spots).min(MAX_SPOTS) {
+        p.order
+            .next(blobs, |b| b.area >= p.area.0 && b.area <= p.area.1)
+    } else {
+        None
+    };
+    let blob = next.and_then(|i| Some((i, blobs.get(usize::from(i))?)));
+    if let Some((i, b)) = blob {
+        let spot = if p.raw10 {
             refine::refine_raw10(p.frame, p.width, p.height, b)
         } else {
             refine::refine_raw8(p.frame, p.width, p.height, b)
         };
-        *index = i as u8;
-        r.spot_count += 1;
-        break;
+        if order::same_light(r.spots.get(..n).unwrap_or(&[]), &spot) {
+            r.doubles += 1;
+        } else if let (Some(s), Some(index)) = (r.spots.get_mut(n), r.spot_blob.get_mut(n)) {
+            *s = spot;
+            *index = i;
+            r.spot_count += 1;
+        }
     }
     r.refine_cycles = r.refine_cycles.wrapping_add(cycles().wrapping_sub(t0));
-    if p.next >= r.blob_count {
+    if blob.is_none() {
         *pending = None;
         publish(st);
     }

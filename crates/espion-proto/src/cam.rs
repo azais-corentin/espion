@@ -1595,7 +1595,7 @@ pub struct FrameBlobs<'a> {
     /// (no PTP, or the sensor free-running).
     pub sync: Option<FrameSync>,
     /// The blobs, [`BLOB_BYTES`] each ([`pack_blobs`]; read with [`FrameBlobs::blobs`]), at
-    /// most [`FRAME_BLOBS_MAX`], in the detector's order.
+    /// most [`FRAME_BLOBS_MAX`]; their order means nothing.
     #[serde(serialize_with = "serialize_bytes")]
     pub blobs: &'a [u8],
 }

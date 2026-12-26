@@ -308,13 +308,14 @@ impl Engine {
         }
     }
 
-    /// A frame through the detector: the area filter, the IDs, the next automatic threshold,
+    /// A frame through the detector: the IDs, the next automatic threshold,
     /// the counters, and its blobs to the host while one polls. A cut frame, as on the board:
     /// only counted, and its background moves the automatic threshold.
     fn detected(&mut self, d: Detected) {
         let Detected {
             job,
             blobs,
+            filtered,
             lost,
             cut,
             background,
@@ -342,9 +343,6 @@ impl Engine {
         det.detect_us_max = det.detect_us_max.max(detect_us);
         self.detect_us.0 += u64::from(detect_us);
         self.detect_us.1 += 1;
-        let settings = det.settings;
-        let kept = blobs.iter().filter(|b| settings.keeps(b.area));
-        let filtered = blobs.len() - kept.clone().count();
         // The identities of the blobs a frame can carry, whether a host polls or not. Another
         // generation is another sensor window: its blobs are other blobs.
         if self.tracked_generation != job.generation {
@@ -353,7 +351,7 @@ impl Engine {
         }
         self.spots.clear();
         self.spots
-            .extend(kept.clone().take(FRAME_BLOBS_MAX).map(|b| Spot {
+            .extend(blobs.iter().take(FRAME_BLOBS_MAX).map(|b| Spot {
                 x: b.x,
                 y: b.y,
                 width: b.width,
@@ -365,10 +363,10 @@ impl Engine {
         self.tracker
             .update(job.timestamp_us, w, h, &self.spots, &mut self.ids);
         let ids = self.ids.iter().copied().chain(std::iter::repeat(0));
-        let tracked = kept.clone().zip(ids).map(|(b, id)| Blob { id, ..*b });
+        let tracked = blobs.iter().zip(ids).map(|(b, id)| Blob { id, ..*b });
         let (n, all) = pack_blobs(tracked, &mut self.blob_bytes);
         let sent = &self.blob_bytes[..n];
-        let dropped = lost as usize + (blobs.len() - filtered) - n / BLOB_BYTES;
+        let dropped = lost as usize + blobs.len() - n / BLOB_BYTES;
         det.blobs_filtered = det.blobs_filtered.wrapping_add(filtered as u32);
         det.blobs_dropped = det.blobs_dropped.wrapping_add(dropped as u32);
         follow(det, format, background);
@@ -562,6 +560,7 @@ impl Engine {
                     self.detect.background_median,
                     self.detect.settings.area_bounds().0,
                 ),
+                areas: self.detect.settings.area_bounds(),
                 auto: self.detect.settings.auto_threshold,
                 epoch: self.detect_epoch,
             };

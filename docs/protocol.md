@@ -249,7 +249,7 @@ and by `poc-viewer`; not by the tracking draft above.
 | frames_detected | `u32` | Frames detected since boot. Wraps |
 | frames_skipped | `u32` | Captured frames the detector could not take because it was busy (detection on), and the frames in `frames_cut`. Wraps |
 | frames_cut | `u32` | Frames whose detection stopped part-way because the detector fell behind the strips (a strip would have been held past `hold_budget_us`, or was written over): the rest was copied, not detected, no blobs sent; its background was still sampled (automatic threshold). Wraps |
-| blobs_dropped | `u32` | Items the detector lost: runs and components beyond its capacity (a blob that lost some comes out split, shrunk or not at all), blobs beyond its capacity or `FRAME_BLOBS_MAX`. Wraps |
+| blobs_dropped | `u32` | Items the detector lost: runs and components beyond its capacity (a blob that lost some comes out split, shrunk or not at all), blobs beyond its capacity or `FRAME_BLOBS_MAX`, and the dimmest ones when a frame has more than the board can measure before the next frame ends. Wraps |
 | blobs_filtered | `u32` | Blobs found but dropped by the area filter. Wraps |
 | fault | `bool` | The detector stopped after a fault (the board: its core trapped or stopped beating); nothing is detected until the board restarts |
 | available | `bool` | The running mode can be detected; `false` for the modes the board streams as whole frames only (its detector works on strips of rows): nothing is detected, the settings are kept for the next mode. The fake camera detects every mode |
@@ -462,9 +462,9 @@ detected frame.
 | threshold | `u16` | Threshold the frame was detected with |
 | detect_us | `u32` | Time the detector took for the frame, µs |
 | timing | `DetectTiming` | Where the frame's detection spent its time on the board (below) |
-| flags | `u8` | Bit 0 (`OVERFLOW`): blobs were lost (the detector's capacity or `FRAME_BLOBS_MAX`). Bit 1 (`AUTO_THRESHOLD`): the threshold was chosen automatically. Bit 2 (`DARK`): the LEDs were off for this frame (one dark frame every N, [timing.md](timing.md) section 4): its blobs are ambient light, not markers |
+| flags | `u8` | Bit 0 (`OVERFLOW`): blobs were lost (the detector's capacity, `FRAME_BLOBS_MAX`, or no time left to measure them: the dimmest go). Bit 1 (`AUTO_THRESHOLD`): the threshold was chosen automatically. Bit 2 (`DARK`): the LEDs were off for this frame (one dark frame every N, [timing.md](timing.md) section 4): its blobs are ambient light, not markers |
 | sync | `Option<FrameSync>` | The frame on the rig's timeline (below); `None` when the board triggers no frame schedule (no PTP, or a mode the sensor runs free in: `cam-p4` triggers the 120 Hz ones) |
-| blobs | `[u8]` | The blobs, 21 bytes each (`BLOB_BYTES`), in the detector's order (postcard: length, then the bytes) |
+| blobs | `[u8]` | The blobs, 21 bytes each (`BLOB_BYTES`), in no particular order (postcard: length, then the bytes) |
 
 `FrameSync`:
 
@@ -477,8 +477,8 @@ detected frame.
 A blob is, all little-endian: `id`, `x`, `y` (`u32`), `width` (`u16`), `flux` (`u32`), `area`
 (`u16`), then `peak` (`u8`). `id` is the blob's identity (below, "Identities"): the same from
 frame to frame for as long as the board takes the blob for the same marker, different for
-every blob of a frame, never 0. A blob's place in the list means nothing: the detector's
-order changes from frame to frame, even in a still scene.
+every blob of a frame, never 0. A blob's place in the list means nothing: it
+changes from frame to frame, even in a still scene.
 The threshold only finds the blob: `area` is its pixels at or
 above the threshold that found it (the frame's, or a higher one for a blob split out of
 another: below, "Blobs"), `peak` its brightest pixel, 8-bit (RAW10: its top 8 bits). The
@@ -534,8 +534,14 @@ The fake camera, which detects whole frames, sends one strip of the frame's heig
   background and it has at least 3 pixels and the area filter's fewest. So two markers
   whose light touches come out as two blobs when the dip between them is below 2/5 of the
   lower peak, and never when it is above 4/5. In a row with more bright pixels to read
-  again than the row is wide, peaks may stay together. `threshold` in `FrameBlobs` is the
-  frame's own.
+  again than the row is wide, peaks may stay together. A component with a single such peak
+  inside is that peak alone when it stands on a dim patch, such as a marker on a floor that
+  reflects light: its peak at least 4 times the component's threshold above the background,
+  and the component's `sigma` (its light over its peak's height, as under "Position") more than
+  5/4 of the peak's. `threshold` in `FrameBlobs` is the frame's own.
+- **Order**: the blobs are measured (below) the brightest first. When a frame has more than the board
+  can measure before the next one ends, the dimmest are left out. A blob whose measure ends within
+  a pixel of a brighter one's centre on both axes is that light again, and is left out.
 - **Position** (board and fake camera share `espion_vision::refine`, integer arithmetic, so
   both give the same result for the same frame): for each blob, from its thresholded
   centroid, an iterated Gaussian-weighted centroid on the frame. The window width comes from

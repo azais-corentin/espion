@@ -164,7 +164,7 @@ pub struct BlobFrame {
     pub timing: DetectTiming,
     /// [`FrameBlobs::OVERFLOW`], [`FrameBlobs::AUTO_THRESHOLD`].
     pub flags: u8,
-    /// The blobs, in the detector's order.
+    /// The blobs, in no particular order.
     pub blobs: Vec<Blob>,
     /// When it arrived.
     pub arrived: Instant,

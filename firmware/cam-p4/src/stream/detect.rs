@@ -4,7 +4,8 @@
 //!
 //! - **Per frame on core 1**: the detector and the background sample on each strip while the
 //!   strip is copied into a frame buffer; after the last strip the kept blobs (area filter, at
-//!   most `FRAME_BLOBS_MAX`) measured on the assembled frame (`espion_vision::refine`).
+//!   most `FRAME_BLOBS_MAX`) measured on the assembled frame (`espion_vision::refine`), the brightest
+//!   first: when the next frame ends before they are done, the dim ones are left out.
 //!   Detection does not depend on frames being sent. A frame core 1 could not copy (no free
 //!   frame buffer) is detected but not measured: counted as skipped, no blobs sent.
 //! - **Settings to core 1** ([`core1_settings`], the capture task, every millisecond): on or
@@ -408,7 +409,9 @@ impl Work {
         );
         let packed = (bytes / BLOB_BYTES) as u32;
         let dropped = if measured {
-            r.stats.overflow.saturating_add(kept.saturating_sub(packed))
+            // A blob that is another one's light again is not lost.
+            let left = kept.saturating_sub(packed + u32::from(r.doubles));
+            r.stats.overflow.saturating_add(left)
         } else {
             r.stats.overflow
         };
