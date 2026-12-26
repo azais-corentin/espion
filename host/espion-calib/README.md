@@ -15,7 +15,7 @@ pose, then kept up while tracking. Host only.
 | `select` | At most K frames (2500 by default), spread over each camera's image grid and over the wand's looks in it (bar direction, which side SIDE is on, bar length) |
 | `ba` | The bundle adjustment: per camera fx, fy, cx, cy, k1 to k4, p1, p2 and pose, per frame the wand's 6-DoF pose; Huber loss; any intrinsic can be held (`Fixed`: focal, fy = fx, principal point, k1, k2, k3, k4, p1 and p2); camera 0's pose held (gauge) |
 | `coverage` | Per camera, the image cells the wand has visited and the reprojection RMS of the frames since the last solve, updated as frames come |
-| `world` | Up from the floor wand's plane, checked against the cameras' gravity (rotated by their solved orientations, averaged), which also says which side is up (`WorldOptions::up_from_gravity` takes up from gravity instead); the floor wand found as the wand still (within 5 mm) for 1 s, the lowest such spell; origin at its `ORIGIN` marker lowered by the sphere's radius, +x towards `SHORT`, +y towards `SIDE` |
+| `world` | Up from the floor wand's plane, checked against the cameras' gravity (rotated by their solved orientations, averaged), which also says which side is up (`WorldOptions::up_from_gravity` takes up from gravity instead); the floor wand found as the wand still (within 5 mm, odd frames aside) for 1 s, the lowest such spell, fitted without the views that show something else (a mirror image in a shiny floor); origin at its `ORIGIN` marker lowered by the sphere's radius, +x towards `SHORT`, +y towards `SIDE` |
 | `refine` | Online refinement of the extrinsics from ordinary tracked markers (sightings of 3D points), intrinsics fixed; the cameras' mean centre, spread and mean orientation put back afterwards, so repeated refinements cannot drift. Refused (`RefineError`, the rig kept) unless the points support it: 30 distinct places or more (3 cm clusters), not in a plane (thinnest spread 5 cm or more), every camera seeing 10 of them in 4 of the 16 cells of its image; the fit leaves one place in five out and must lower their reprojection RMS by 2 %; no camera may move more than 10 cm or turn more than 3° |
 | `drift` | Per camera an EWMA of the squared reprojection error against the baseline after calibration; flag at 2× the baseline or above 0.3 px, and at once on a bump-counter change |
 | `geom` | Rotation vectors, triangulation of rays, rigid and similarity fits, SplitMix64 |
@@ -29,7 +29,8 @@ The solve, in order (`session::solve`):
    views beyond 6 robust σ (at least 0.3 px) dropped, then the final pass with Huber at 3 σ.
 4. `world`: the world frame; the rig stays in camera 0's frame if the wand never lay still
    (a `NoFloor` warning). Gravity more than 1° off the floor's normal gives a
-   `GravityDisagrees` warning: an accelerometer misread, or a floor that is not level.
+   `GravityDisagrees` warning: an accelerometer misread, or a floor that is not level. A wand that lay
+   the wrong way up gives `UpsideDown`, a floor above the cameras `CamerasBelow`.
 
 Every intrinsic is free by default but k4 (`SolveOptions::fixed`); see the next section. k3 needs the
 wand in the images' corners.

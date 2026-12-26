@@ -173,8 +173,10 @@ tracked with the solved rig and with the true one.
 | Tracking with | RMS | p95 | Max | Misses | Ghosts | ID switches |
 |---|---|---|---|---|---|---|
 | True rig | 0.29 mm | 0.50 mm | 1.95 mm | 0 | 0 | 0 |
-| Solved rig, world frame | 0.30 mm (×1.015) | 0.51 mm | 1.98 mm | 0 | 0 | 0 |
+| Solved rig, world frame | 0.32 mm (×1.10) | 0.53 mm | 2.1 mm | 0 | 0 | 0 |
 | Solved rig, after the best rigid alignment | 0.29 mm (×1.006) | 0.51 mm | 1.94 mm | 0 | 0 | 0 |
+
+The world frame's part is the noise of the wand's 4 s at rest: ×1.03 to ×1.26 from different parts of them.
 
 Through the command lines (the commands under "Command line", seed 7: the default 46 s wand
 session, then 20 s of 10 markers with 2 static ambient spots per camera, a dark frame every

@@ -8,8 +8,9 @@
 //! than a degree means a misread accelerometer or a floor that is not level.
 //!
 //! The floor wand is found as the wand held still for at least a second (its markers within
-//! a few millimetres); of several such spells, the lowest along gravity (the last one
-//! without gravity). Its pose is fitted to every view of that spell with the rig held.
+//! a few millimetres, odd frames aside); of several such spells, the lowest along gravity (the
+//! longest of those as low; the last one without gravity). Its pose is fitted to every view of that
+//! spell, less its first and last tenth of a second, with the rig held.
 
 use nalgebra::{
     Isometry3, Matrix3, Point3, Rotation3, Translation3, UnitQuaternion, Vector2, Vector3,
@@ -17,10 +18,20 @@ use nalgebra::{
 
 use crate::{
     ba::{self, BaCamera, BaOptions, BaView, Fixed},
-    init::wand_pose,
+    init::{median, wand_pose},
     session::WandFrame,
     wand::Wand,
 };
+
+/// Still spells this close in height are at the same one, metres: the longest of them counts.
+const SAME_HEIGHT_M: f64 = 0.02;
+/// The start and the end of a spell left out of the fit, seconds: the wand is still on its last
+/// millimetres down there, or already being picked up.
+const ENDS_S: f64 = 0.1;
+/// A view of the floor wand with a marker more than this many robust standard deviations (and
+/// [`STRAY_FLOOR_PX`]) from the fit shows something else.
+const STRAY_SIGMAS: f64 = 6.0;
+const STRAY_FLOOR_PX: f64 = 0.3;
 
 /// The world frame's settings.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -142,43 +153,68 @@ pub fn locate(
         }
     }
 
-    // Spells of stillness.
+    // Spells of stillness. An odd frame within one doesn't end it: a camera may now and then take
+    // the wand's mirror image in a shiny floor for the wand.
     let max_gap = (opts.max_gap_s * opts.frame_rate).ceil() as u64;
     let min_len = (opts.still_seconds * opts.frame_rate).ceil() as u64;
-    let mut best: Option<(usize, usize, f64)> = None;
-    let mut i = 0;
-    while i < track.len() {
-        let reference = track[i].1;
-        let mut j = i + 1;
-        while j < track.len()
-            && frames[track[j].0].k - frames[track[j - 1].0].k <= max_gap
-            && track[j]
-                .1
-                .iter()
-                .zip(&reference)
-                .all(|(a, b)| (a - b).norm() <= opts.still_m)
-        {
-            j += 1;
+    let k = |t: usize| frames[track[t].0].k;
+    let mut spells: Vec<(Vec<usize>, f64)> = Vec::new();
+    let mut taken = vec![false; track.len()];
+    for i in 0..track.len() {
+        if taken[i] {
+            continue;
         }
-        let (k0, k1) = (frames[track[i].0].k, frames[track[j - 1].0].k);
-        if k1 - k0 >= min_len {
+        let reference = track[i].1;
+        let mut spell = vec![i];
+        let mut last = i;
+        for j in i + 1..track.len() {
+            if k(j) - k(last) > max_gap {
+                break;
+            }
+            let mut moved = track[j].1.iter().zip(&reference);
+            if !taken[j] && moved.all(|(a, b)| (a - b).norm() <= opts.still_m) {
+                spell.push(j);
+                last = j;
+            }
+        }
+        if k(last) - k(i) >= min_len {
+            for &j in &spell {
+                taken[j] = true;
+            }
             // Lower is better with gravity; later is better without.
             let score = match up_g {
                 Some(u) => -reference[1].coords.dot(&u),
-                None => k1 as f64,
+                None => k(last) as f64,
             };
-            if best.is_none_or(|b| score > b.2) {
-                best = Some((i, j, score));
-            }
+            spells.push((spell, score));
         }
-        i = j;
     }
-    let (i, j, _) = best.ok_or(WorldError::NoFloor)?;
+    let best = spells.iter().map(|s| s.1).max_by(f64::total_cmp);
+    let near = |score: f64| match up_g {
+        Some(_) => best.is_some_and(|b| score >= b - SAME_HEIGHT_M),
+        None => best == Some(score),
+    };
+    let spell = spells
+        .iter()
+        .filter(|s| near(s.1))
+        .max_by_key(|s| s.0.len())
+        .map(|s| &s.0)
+        .ok_or(WorldError::NoFloor)?;
+    let ends = (ENDS_S * opts.frame_rate).ceil() as u64;
+    let (first, last) = (k(spell[0]) + ends, k(spell[spell.len() - 1]) - ends);
+    let spell: Vec<usize> = spell
+        .iter()
+        .copied()
+        .filter(|&t| (first..=last).contains(&k(t)))
+        .collect();
+    if spell.is_empty() {
+        return Err(WorldError::NoFloor);
+    }
 
     // The floor wand fitted to every view of the spell.
     let mut views = Vec::new();
     let mut mean = [Vector3::zeros(); 4];
-    for (fi, pts) in &track[i..j] {
+    for (fi, pts) in spell.iter().map(|&t| &track[t]) {
         for (m, p) in mean.iter_mut().zip(pts) {
             *m += p.coords;
         }
@@ -189,24 +225,31 @@ pub fn locate(
             active: true,
         }));
     }
-    let n = (j - i) as f64;
+    let n = spell.len() as f64;
     let mean = mean.map(|m| Point3::from(m / n));
     let start = crate::geom::fit_rigid(&wand.markers, &mean).ok_or(WorldError::NoFloor)?;
     let mut held = cameras.to_vec();
     let mut floor = [start];
-    ba::adjust(
-        &mut held,
-        &mut floor,
-        &views,
-        wand,
-        &BaOptions {
-            fixed: Fixed::ALL,
-            hold_poses: true,
-            huber_px: 1.0,
-            max_iterations: 20,
-            ..BaOptions::default()
-        },
-    );
+    let fit = BaOptions {
+        fixed: Fixed::ALL,
+        hold_poses: true,
+        huber_px: 1.0,
+        max_iterations: 20,
+        ..BaOptions::default()
+    };
+    ba::adjust(&mut held, &mut floor, &views, wand, &fit);
+    // Again without the views of something else than the wand at rest.
+    let errors = ba::residuals(&held, &floor, &views, wand);
+    let mut all: Vec<f64> = errors.iter().flatten().copied().collect();
+    // The norm of a 2D Gaussian error has median σ √(2 ln 2).
+    let sigma = median(&mut all).unwrap_or(0.0) / (2.0 * std::f64::consts::LN_2).sqrt();
+    let gate = (STRAY_SIGMAS * sigma).max(STRAY_FLOOR_PX);
+    for (v, e) in views.iter_mut().zip(errors) {
+        v.active = e.iter().all(|&e| e <= gate);
+    }
+    if views.iter().any(|v| !v.active) && views.iter().any(|v| v.active) {
+        ba::adjust(&mut held, &mut floor, &views, wand, &fit);
+    }
     let floor_wand = floor[0];
 
     let normal = floor_wand.rotation * Vector3::z();
@@ -229,7 +272,7 @@ pub fn locate(
         up: source,
         disagreement_deg,
         gravity_spread_deg: spread,
-        floor_frames: (frames[track[i].0].k, frames[track[j - 1].0].k),
+        floor_frames: (k(spell[0]), k(spell[spell.len() - 1])),
         floor_wand,
         flipped,
     })

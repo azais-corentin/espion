@@ -84,6 +84,9 @@ const AMBIENT_PX: f64 = 2.0;
 /// A wand marker this close to the window's edge (pixels) has its spot cut.
 pub const EDGE_PX: f64 = 2.0;
 
+/// A camera this close to the floor found, metres, stands on it: neither above nor below.
+const FLOOR_M: f64 = 0.1;
+
 /// The solve's settings.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SolveOptions {
@@ -150,6 +153,12 @@ pub enum SolveWarning {
     /// [`SolveOptions::max_disagreement_deg`]: an accelerometer misread or a floor that is not
     /// level.
     GravityDisagrees { deg: f64 },
+    /// The wand lay on the floor the wrong way up. A wand with a foot under its handle then tips onto the
+    /// handle, and the floor with it.
+    UpsideDown,
+    /// Cameras are lower than the wand at rest and none is above it: it lay on something high, or
+    /// the cameras' gravity points up.
+    CamerasBelow,
     /// The wand never lay still on the floor: the rig is in the frame of camera `reference`
     /// (the session's first).
     NoFloor { reference: Mac },
@@ -162,6 +171,14 @@ impl std::fmt::Display for SolveWarning {
                 f,
                 "gravity and the floor wand disagree by {deg:.2}°: an accelerometer misread, or \
                  the floor is not level"
+            ),
+            Self::UpsideDown => f.write_str(
+                "the wand lay upside down, so the floor may be tilted by a few degrees: lay it with \
+                 the foot of its handle down",
+            ),
+            Self::CamerasBelow => f.write_str(
+                "the cameras are below the floor found: the wand did not lie on the floor, or the \
+                 cameras report gravity upside down (older firmware)",
             ),
             Self::NoFloor { reference } => write!(
                 f,
@@ -610,6 +627,20 @@ pub fn solve(
                 .filter(|&d| d > opts.max_disagreement_deg)
             {
                 warnings.push(SolveWarning::GravityDisagrees { deg });
+            }
+            if w.flipped {
+                warnings.push(SolveWarning::UpsideDown);
+            }
+            let heights = cameras.iter().map(|c| {
+                (w.world_from_rig * c.camera_from_rig.inverse())
+                    .translation
+                    .z
+            });
+            let (low, high) = heights.fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), z| {
+                (l.min(z), h.max(z))
+            });
+            if low < -FLOOR_M && high < FLOOR_M {
+                warnings.push(SolveWarning::CamerasBelow);
             }
         }
         Err(_) => warnings.push(SolveWarning::NoFloor { reference: macs[0] }),

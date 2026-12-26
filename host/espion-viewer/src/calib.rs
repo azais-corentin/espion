@@ -531,7 +531,7 @@ fn world(s: &Solution) -> String {
         Err(_) => {
             let reference = s.report.warnings.iter().find_map(|w| match w {
                 SolveWarning::NoFloor { reference } => Some(*reference),
-                SolveWarning::GravityDisagrees { .. } => None,
+                _ => None,
             });
             match reference {
                 Some(m) => format!("No floor found: the rig keeps camera {m}'s own axes"),

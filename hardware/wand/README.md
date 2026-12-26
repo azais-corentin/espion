@@ -64,8 +64,11 @@ cargo run -p espion-server --release -- calibrate --wand hardware/wand/wand-24cm
 - Hold it by the handle, the handle's end away from the cameras: from behind, the stems hide part of the balls and pull their
   centres by up to 1.5 mm.
 - Wave it through all of every camera's picture, corners too, turning it all the time.
-- Then lay it on the floor or the table for 2 s, **the frame's flat side up**, on its balls and the handle's foot. Turn it so that
+- Then lay it on the floor or the table for 2 s, **the small foot at the end of the handle down**: it stands on its four balls and
+  the foot, the frame's flat side up. The other way up it tips onto the handle by 3°, and the world with it. Turn it so that
   two cameras see the four balls apart. The world's origin is under ORIGIN, +x towards SHORT, +y towards SIDE.
+- A shiny floor (parquet) is fine: the balls' mirror images and the cameras' light on the floor are told from the balls. A camera
+  that looks along the floor sees ball and mirror image alike and can't help there: two others must see the wand.
 
 ## Design
 

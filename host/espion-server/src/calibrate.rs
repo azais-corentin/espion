@@ -147,6 +147,7 @@ struct Still {
     /// The spell's first frame and the wand's pixels then.
     since_k: u64,
     anchor: [Point2<f64>; 4],
+    /// The last frame that found it there.
     last_k: u64,
 }
 
@@ -235,23 +236,22 @@ impl Calibrator {
             let Ok(found) = self.session.add(c, k, &self.spots) else {
                 continue;
             };
-            let still_px = self.opts.still_px;
-            let s = &mut self.still[c];
-            let moved = s.is_none_or(|s| {
-                s.last_k + 2 < k
-                    || s.anchor
-                        .iter()
-                        .zip(&found.pixels)
-                        .any(|(a, b)| (a - b).norm() > still_px)
-            });
-            *s = Some(match *s {
-                Some(st) if !moved => Still { last_k: k, ..st },
-                _ => Still {
-                    since_k: k,
-                    anchor: found.pixels,
-                    last_k: k,
-                },
-            });
+            let (still_px, gap) = (self.opts.still_px, self.still_gap());
+            match &mut self.still[c] {
+                Some(s) if s.last_k + gap >= k => {
+                    let mut moved = s.anchor.iter().zip(&found.pixels);
+                    if moved.all(|(a, b)| (a - b).norm() <= still_px) {
+                        s.last_k = k;
+                    }
+                }
+                s => {
+                    *s = Some(Still {
+                        since_k: k,
+                        anchor: found.pixels,
+                        last_k: k,
+                    });
+                }
+            }
         }
         self.session.close_frame(k);
         if !self.floor {
@@ -262,10 +262,16 @@ impl Calibrator {
         }
     }
 
+    /// Frames without the wand in its place that don't end a spell: as long as the world frame's search
+    /// allows between two of them.
+    fn still_gap(&self) -> u64 {
+        (self.opts.solve.world.max_gap_s * self.opts.frame_rate) as u64
+    }
+
     /// How long the wand has been still in camera `c` up to the last frame, s.
     fn still_s(&self, c: usize) -> f64 {
         self.still[c]
-            .filter(|s| s.last_k + 2 >= self.last_k)
+            .filter(|s| s.last_k + self.still_gap() >= self.last_k)
             .map_or(0.0, |s| {
                 (s.last_k - s.since_k) as f64 / self.opts.frame_rate
             })

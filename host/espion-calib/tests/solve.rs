@@ -10,7 +10,7 @@ use espion_calib::{
     Camera, Intrinsics,
     ba::BaCamera,
     geom::{SplitMix, fit_rigid, triangulate_rays},
-    session::SolveOptions,
+    session::{SolveOptions, SolveWarning},
     world::{self, UpSource, WorldOptions},
 };
 use nalgebra::{Isometry3, Point3, Vector2, Vector3};
@@ -240,4 +240,21 @@ fn recovers_the_rig_from_a_focal_length_20_percent_long() {
 #[test]
 fn recovers_the_rig_from_a_focal_length_20_percent_short() {
     run(1.0 / 1.2, 11);
+}
+
+/// Accelerometers mounted the wrong way round put the world upside down: said, not passed over.
+#[test]
+fn a_world_upside_down_is_told() {
+    let synth = generate(&rig(7), &SynthOptions::default());
+    let mut s = session(&synth, nominal(), true);
+    for (c, g) in synth.gravity.iter().enumerate() {
+        s.set_gravity(c, Some(-g));
+    }
+    let sol = s.solve(&SolveOptions::default()).expect("solves");
+    let warnings = sol.report.warnings;
+    assert!(
+        warnings.contains(&SolveWarning::CamerasBelow),
+        "{warnings:?}"
+    );
+    assert!(warnings.contains(&SolveWarning::UpsideDown), "{warnings:?}");
 }

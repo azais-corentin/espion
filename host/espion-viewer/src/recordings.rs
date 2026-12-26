@@ -16,7 +16,7 @@ const fn how(kind: Kind) -> &'static str {
     match kind {
         Kind::Wand => {
             "First take shiny and bright things out of the cameras' view. Wave the wand through the whole room for about 100 s, into every corner of every \
-             camera's picture. Then lay it flat on the floor and leave it still for 5 s."
+             camera's picture. Then lay it on the floor, the foot of its handle down, and leave it still for 5 s."
         }
         Kind::WandCheck => {
             "The same again, moving differently. It is never calibrated from, so it can check a \

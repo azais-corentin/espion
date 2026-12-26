@@ -320,7 +320,7 @@ fn capture(
         widgets::text(
             ui,
             "Wave the wand through the whole room so each camera sees it everywhere in its \
-             image, then lay it flat on the floor and leave it still.",
+             image, then lay it on the floor, the foot of its handle down, and leave it still.",
             TEXT_DIM,
         );
         if simulated {
