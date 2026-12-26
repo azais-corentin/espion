@@ -67,16 +67,15 @@ pub fn state() -> Option<ImuState> {
 }
 
 /// Down in the camera's axes (x right in the picture, y down it, z out of the lens), from the sensor's
-/// reading at rest, which points up. The module sits turned by 180° about the lens axis against U12
-/// (`docs/hardware/imu.md`, Axes).
+/// reading at rest, which points up. U12's axes are the camera's (`docs/hardware/imu.md`, Axes).
 const fn down([x, y, z]: [i32; 3]) -> [i32; 3] {
-    [x, y, -z]
+    [-x, -y, -z]
 }
 
-// Lens up: down is behind the camera. On its side, the picture's right edge up: down is to the left.
+// Lens up: down is behind the camera. The picture upright: the sensor reads +1 g up it, down is +y.
 const _: () = {
     assert!(matches!(down([0, 0, 1000]), [0, 0, -1000]));
-    assert!(matches!(down([-1000, 0, 0]), [-1000, 0, 0]));
+    assert!(matches!(down([0, -1000, 0]), [0, 1000, 0]));
 };
 
 type Imu = Msa3s02<I2c<'static, Async>>;

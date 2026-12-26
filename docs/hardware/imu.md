@@ -25,10 +25,11 @@ p.13), the gravity vector from the static acceleration. Sensor axes: datasheet �
 sits on the top side at 0°, pin 1 at the north-west corner.
 
 **Axes.** At rest the sensor reads +1 g on the axis that points up. The camera's axes are the picture's:
-x right, y down, z out of the lens. The camera module sits turned by 180° about the lens axis against U12, so
-sensor (x, y, z) = camera (−x, −y, z), and down in the camera's axes is the reading's (x, y, −z). z was seen with the
-board lying lens up; x with three boards lying on their sides, against what stands upright in their pictures; y
-follows, both sets of axes being right-handed.
+x right, y down, z out of the lens. The sensor's are the same, so down in the camera's axes is the reading's
+(−x, −y, −z). y and z were measured with three cameras calibrated together and the wand on the floor
+(2026-12-26): down as reported is within 0.05 g of the floor's normal along y in all three, 0.01 to 0.08 g along z (the
+sensors' own offsets). x follows, both sets of axes being right-handed and the pictures not mirrored (writing reads the right way
+round); it was too small to measure in those three.
 
 **Pins** (datasheet p.5 Table 1, application circuit p.30 Fig. 8):
 
