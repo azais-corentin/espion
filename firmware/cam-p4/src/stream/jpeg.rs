@@ -248,7 +248,10 @@ fn keep_waiting(input: Side, want: &Want, bound: &mut Option<Instant>) -> bool {
             let since = *bound.get_or_insert(now);
             let late = ENCODE_TIMEOUT + Duration::from_micros(u64::from(want.run.period_us));
             if now - since > late {
-                log::warn!("jpeg: no end of an encode within {} ms", late.as_millis());
+                log::warn!(
+                    "jpeg: no end of an encode within {} ms ({input:?})",
+                    late.as_millis()
+                );
                 count_error();
                 return false;
             }
@@ -311,9 +314,7 @@ fn prepare(enc: &mut Encoder, want: &Want) -> Option<(Blank, usize)> {
 #[inline(never)]
 fn finish(want: &Want, frame: LiveFrame, blank: Blank, len: usize, now: Instant) {
     let mhz = esp_hal::clock::cpu_clock().as_mhz();
-    let timestamp_us = now
-        .as_micros()
-        .saturating_sub(u64::from(espion_core1::age(frame.capture) / mhz));
+    let timestamp_us = shared(|s| s.core1_time.time_of(frame.capture, now.as_micros()));
     let rel = |c: u32| (c.wrapping_sub(frame.capture) as i32) / mhz as i32;
     let end_us = (now.as_micros() - timestamp_us) as u32;
     let span = EncodeSpan {

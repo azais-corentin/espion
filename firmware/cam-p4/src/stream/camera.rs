@@ -287,7 +287,6 @@ impl<'d> Camera<'d> {
             },
             late_cycles: (strip_ns * u64::from(mhz) / 1000) as u32,
             budget_cycles: hold_budget_cycles(mode, plan, mhz),
-            autoload: true,
             run: self.run,
         });
         control.start().map_err(StartError::Receiver)?;

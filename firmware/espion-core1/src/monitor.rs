@@ -1,12 +1,59 @@
-//! Core 0's side: the hand-over of a strip reader, and the watch over core 1 (its trap record
-//! and heartbeat). Core 0 only: everything here may log, wait and use embassy-time; none of it
-//! is reachable from core 1's entry.
+//! Core 0's side: the hand-over of a strip reader, the interrupt that core 1 raises with each result,
+//! and the watch over core 1 (its trap record and heartbeat). Core 0 only: everything here may log,
+//! wait and use embassy-time; none of it is reachable from core 1's entry.
+
+use core::future::poll_fn;
+use core::sync::atomic::{AtomicBool, Ordering};
+use core::task::Poll;
 
 use embassy_time::{Duration, Instant, Timer};
+use esp_hal::asynch::AtomicWaker;
+use esp_hal::interrupt::Priority;
+use esp_hal::interrupt::software::SoftwareInterrupt;
+use esp_hal::peripherals::FROM_CPU_INTR2;
 use esp32p4_csi::{CsiStrips, StripControl};
 use log::{error, warn};
 
-use crate::runner::{Core1, Trap, heartbeat, trap};
+use crate::runner::{Core1, RESULT_INTERRUPT, Trap, heartbeat, step, trap};
+
+/// Core 1 published a result since [`result_ready`] returned last, and who waits for it.
+static READY: AtomicBool = AtomicBool::new(false);
+static WAKER: AtomicWaker = AtomicWaker::new();
+
+/// Lets core 1's results wake [`result_ready`] on this core. Once.
+pub fn watch_results(interrupt: FROM_CPU_INTR2<'static>) {
+    SoftwareInterrupt::<{ RESULT_INTERRUPT as u8 }>::new(interrupt)
+        .set_interrupt_handler(result_published);
+}
+
+#[esp_hal::ram]
+#[esp_hal::handler(priority = Priority::Priority1)]
+fn result_published() {
+    // SAFETY: the register of this crate's own interrupt; cleared before the flag is set, so that a
+    // result published meanwhile raises it again.
+    unsafe { &*esp32p4::HP_SYS::ptr() }
+        .cpu_intr_from_cpu(RESULT_INTERRUPT)
+        .write(|w| w.cpu_intr().clear_bit());
+    READY.store(true, Ordering::Release);
+    WAKER.wake();
+}
+
+/// Waits until core 1 publishes a result ([`Core1::pop_with`]; one or more, and maybe taken
+/// already). One task at a time, after [`watch_results`].
+pub async fn result_ready() {
+    poll_fn(|cx| {
+        WAKER.register(cx.waker());
+        if READY.swap(false, Ordering::Acquire) {
+            Poll::Ready(())
+        } else {
+            Poll::Pending
+        }
+    })
+    .await;
+}
+
+/// Longer than any turn of core 1's loop, its bounded waits included.
+const TURN_MAX: Duration = Duration::from_millis(20);
 
 impl Core1 {
     /// Waits up to `timeout` for core 1 to have taken the last reader posted, checking every
@@ -21,6 +68,14 @@ impl Core1 {
             Timer::after_millis(1).await;
         }
         true
+    }
+
+    /// Whether core 1 still turns its loop, within [`TURN_MAX`]. `false` (logged) if it trapped or
+    /// stopped.
+    pub async fn turns(&self) -> bool {
+        let mut before = heartbeat();
+        Timer::after(TURN_MAX).await;
+        health(&mut before) == Health::Alive
     }
 
     /// Splits `cs` and hands the reader to core 1 (the mailbox must be free:
@@ -55,12 +110,13 @@ pub fn report_trap(t: &Trap) {
     );
 }
 
-/// Logs that core 1 stopped: `what`, its heartbeat.
+/// Logs that core 1 stopped: `what`, its heartbeat and what it was doing.
 #[inline(never)]
 pub fn report_dead(what: &str) {
     warn!(
-        "core 1 stalled: {what} (heartbeat {}, no trap recorded)",
-        heartbeat()
+        "core 1 stalled: {what} (heartbeat {}, in {:?}, no trap recorded)",
+        heartbeat(),
+        step()
     );
 }
 
@@ -76,7 +132,7 @@ pub enum Health {
 
 /// Core 1's trap record, then whether its heartbeat moved since `last` (which becomes the
 /// heartbeat now). A trap or a stall is logged ([`report_trap`], [`report_dead`]). Core 0,
-/// about once a second.
+/// with [`TURN_MAX`] or more between two looks.
 #[inline(never)]
 pub fn health(last: &mut u32) -> Health {
     if let Some(t) = trap() {
@@ -85,7 +141,7 @@ pub fn health(last: &mut u32) -> Health {
     }
     let now = heartbeat();
     if now == *last {
-        report_dead("heartbeat stopped for 1 s");
+        report_dead("its loop stands still");
         return Health::Stalled;
     }
     *last = now;

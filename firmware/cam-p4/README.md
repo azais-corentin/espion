@@ -102,7 +102,12 @@ cargo run -p espion-viewer --release      # from the repository root: every boar
   with the first host that asks; a board nobody watches stays in bring-up mode's quiet state.
 - Core 1 detects the blobs on the camera's strips (`espion-core1`); the hardware encoder makes the JPEG
   pictures. Only modes the detector can take in strips are accepted, the others refused as `Receiver`.
-- The pictures keep to the bandwidth the host sets (`max_kbps`).
+- The pictures keep to the bandwidth the host sets (`max_kbps`). Under a limit, a picture's datagram is
+  handed to the Ethernet DMA only once the one before has left, so blobs wait behind one at most.
+- A frame with more light than the detector takes at the camera's pace is detected on from its copy in
+  PSRAM, until the next frame begins. What is left then is missing from its blobs (`OVERFLOW`).
+- Without core 1 there are no frames. If it traps or hangs, the board panics and restarts
+  ([crash report](#crash-reports): the log names what core 1 was doing).
 - An update, or going back to the previous image, stops the camera and core 1 until the restart; a refused
   request does not.
 - A camera that doesn't answer is tried again every second, and one that fails to start five times in a row is
@@ -448,7 +453,8 @@ pictures at 60 fps at most, 28 Mbit/s allowed each. Mbit/s received, headers inc
   Not measured again with 32.
 - **Blobs with the room's exposure:** a bright area whose level is at the threshold makes so many
   specks that the detector stops part-way (`frames_cut`): 13 to 19 % of 78:74's frames, with daylight
-  on a wall at 8.1 ms and 15.5×. None with the board's own exposure (0.5 ms at most).
+  on a wall at 8.1 ms and 15.5×. None with the board's own exposure (0.5 ms at most). Since 2026-12-26
+  the detector goes on from the frame's copy instead; not measured yet.
 
 ## LEDs in normal operation on three boards (2026-12-24)
 

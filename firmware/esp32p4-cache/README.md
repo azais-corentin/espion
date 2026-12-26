@@ -99,7 +99,7 @@ Caveats:
 Run on the board on 2026-11-11 in two places, each limited to a buffer the DMA had finished
 and that was invalidated, with no prefetch in flight at that buffer's next invalidate:
 
-- **Per-strip L1 data autoload** (`poc-p4-eth`; now `espion-core1`): miss+hit, ascending,
+- **Per-strip L1 data autoload** (`poc-p4-eth`; in `espion-core1` until 2026-12-26): miss+hit, ascending,
   one section over exactly the strip the detector holds, set before `push_rows_with` and
   disabled right after it (`autoload_disable` waits for `DONE`). Strip check with the sensor's
   random test pattern in four modes, 30 s each: 10 874 992 rows, 0 bad. Live strip soak,
@@ -107,6 +107,9 @@ and that was invalidated, with no prefetch in flight at that buffer's next inval
   takes the PIE dark frame from 985 to 753 us (-23.6 %) and the scalar one by 8.9 %
   (`firmware/poc-p4-eth/README.md`, "L1 data autoload on the strip path", "Live strip soak,
   final configuration").
+  **Not used any more:** on 2026-12-25 core 1 of a board stopped for good, probably in
+  `autoload_disable`'s wait for `DONE`, which has no limit (`espion-core1` README, "The stall of
+  2026-12-25").
 - **Manual L1 data preload of the next chunk** (`poc-p4-stream`, mode `preload_ahead`;
   now `cam-p4`'s `src/prefetch.rs`): once a datagram is queued, the next datagram's bytes of
   the same PSRAM buffer (camera frame or JPEG file) are preloaded; the reader waits for the preload before
@@ -127,11 +130,10 @@ Beside the network on the other core (2026-11-11, `poc-p4-stream`'s `Service::Be
   pass, the manual preload of the next chunk, the Ethernet rings' maintenance): 10 min,
   57 824 000 rows, 0 bad; 4 879 045 datagrams, every byte right. Lock maxima under that
   load: hold 14 us on each core, wait 10 us (core 0) and 19 us (core 1).
-- **Prefetch owners, settled**: the L1 data autoload registers belong to core 1 while its
-  run has the autoload on; core 0 keeps the manual L1 data preload and the L2 autoload.
-  `cam-p4` keeps to that split. The two register groups are separate (preload 0xD8-0xE0,
-  autoload 0x134-0x154), so no register has two writers. Measured combinations, every byte the host
-  received right: core 1's autoload beside core 0's preload ahead, preload of the same
+- **Prefetch owners**: in these runs the L1 data autoload registers belonged to core 1, the manual
+  L1 data preload and the L2 autoload to core 0. `cam-p4` has only core 0's manual preload now. The two
+  register groups are separate (preload 0xD8-0xE0, autoload 0x134-0x154), so no register has two
+  writers. Measured combinations, every byte the host received right: core 1's autoload beside core 0's preload ahead, preload of the same
   chunk, L2 autoload, prefetch off; core 0's L1+L2 autoload beside core 1 without autoload.
 - **They interact in time**: core 0's manual preload waits while core 1's autoload section
   is open. Core 0's TX cycles per datagram with the preload ahead: 15 183 with core 1's

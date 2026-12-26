@@ -248,7 +248,7 @@ and by `poc-viewer`; not by the tracking draft above.
 | detect_us_mean, detect_us_max | `u32`, `u32` | Detect time of the frames detected since the previous state was made, µs (0 when none) |
 | frames_detected | `u32` | Frames detected since boot. Wraps |
 | frames_skipped | `u32` | Captured frames the detector could not take because it was busy (detection on), and the frames in `frames_cut`. Wraps |
-| frames_cut | `u32` | Frames whose detection stopped part-way because the detector fell behind the strips (a strip would have been held past `hold_budget_us`, or was written over): the rest was copied, not detected, no blobs sent; its background was still sampled (automatic threshold). Wraps |
+| frames_cut | `u32` | Frames the detector lost rows of (it fell behind the strips without a copy of the frame to go on from, or a strip was written over while it read it): no blobs sent; the background was still sampled (automatic threshold). Wraps |
 | blobs_dropped | `u32` | Items the detector lost: runs and components beyond its capacity (a blob that lost some comes out split, shrunk or not at all), blobs beyond its capacity or `FRAME_BLOBS_MAX`, and the dimmest ones when a frame has more than the board can measure before the next frame ends. Wraps |
 | blobs_filtered | `u32` | Blobs found but dropped by the area filter. Wraps |
 | fault | `bool` | The detector stopped after a fault (the board: its core trapped or stopped beating); nothing is detected until the board restarts |
@@ -462,7 +462,7 @@ detected frame.
 | threshold | `u16` | Threshold the frame was detected with |
 | detect_us | `u32` | Time the detector took for the frame, µs |
 | timing | `DetectTiming` | Where the frame's detection spent its time on the board (below) |
-| flags | `u8` | Bit 0 (`OVERFLOW`): blobs were lost (the detector's capacity, `FRAME_BLOBS_MAX`, or no time left to measure them: the dimmest go). Bit 1 (`AUTO_THRESHOLD`): the threshold was chosen automatically. Bit 2 (`DARK`): the LEDs were off for this frame (one dark frame every N, [timing.md](timing.md) section 4): its blobs are ambient light, not markers |
+| flags | `u8` | Bit 0 (`OVERFLOW`): blobs were lost (the detector's capacity, `FRAME_BLOBS_MAX`, or no time left: to measure them, and the dimmest go, or to detect the frame's last rows). Bit 1 (`AUTO_THRESHOLD`): the threshold was chosen automatically. Bit 2 (`DARK`): the LEDs were off for this frame (one dark frame every N, [timing.md](timing.md) section 4): its blobs are ambient light, not markers |
 | sync | `Option<FrameSync>` | The frame on the rig's timeline (below); `None` when the board triggers no frame schedule (no PTP, or a mode the sensor runs free in: `cam-p4` triggers the 120 Hz ones) |
 | blobs | `[u8]` | The blobs, 21 bytes each (`BLOB_BYTES`), in no particular order (postcard: length, then the bytes) |
 
@@ -512,7 +512,7 @@ saturate.
 | detect_max_us | `u16` | Longest detector time on one strip |
 | copy_wait_max_us | `u16` | Longest wait for a strip's copy after the detector |
 | hold_max_us | `u16` | Longest hold of a strip, from its block end to its release |
-| hold_budget_us | `u16` | The hold a strip is allowed; past it the detector stops for the rest of the frame (`frames_cut`) |
+| hold_budget_us | `u16` | The hold a strip is allowed; past it the detector lets the strip go and takes its rows from the frame's copy |
 
 The fake camera, which detects whole frames, sends one strip of the frame's height: lead 0,
 `strips_end_us` its detect time.
@@ -593,7 +593,7 @@ The fake camera, which detects whole frames, sends one strip of the frame's heig
 - **Automatic exposure** (`CameraSettings::auto_exposure` on): at the end of every 100 ms
   (`AUTO_EXPOSURE_PERIOD_MS`) the board takes one step of
   `cam::auto_exposure(now, peak, cap)`, shared with the fake camera. `peak` is the highest
-  blob peak sent in the period (255 with a cut frame, which has more bright specks than the detector
+  blob peak sent in the period (255 with a cut frame or one whose last rows went undetected, which have more bright specks than the detector
   can take; `None` without a blob); `cam-p4` leaves out frames it still took with the exposure before. `cap` is `auto_exposure_cap(line_ns,
   max_exposure_lines)`: 0.5 ms (`AUTO_EXPOSURE_CAP_NS`, the product's LED pulse) in whole
   lines, within the mode's longest exposure. It holds with no blob or a peak within

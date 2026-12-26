@@ -1,16 +1,20 @@
 //! The capture task: owns the camera, the receiver and core 1's results.
 //!
 //! It waits for the first host, then starts core 1, powers the module and captures. Every
-//! millisecond it services the strip receiver, counts its frame ends and errors, gives core 1 the
-//! detection settings when they change, and takes core 1's results: each an assembled frame in a
-//! buffer of the pool (or none: core 1 found no free buffer) with its detection, which goes to
-//! [`detect::Work`]. A raw frame goes to the send task by the stream rules ([`Capture::deliver`]);
+//! millisecond it services the strip receiver, counts its frame ends and errors, and gives core 1 the
+//! detection settings when they change. It takes each result when core 1 publishes it: an assembled
+//! frame in a buffer of the pool (or none: core 1 found no free buffer) with its detection, which goes
+//! to [`detect::Work`]. A raw frame goes to the send task by the stream rules ([`Capture::deliver`]);
 //! JPEG files come from the encode task. It also steps the automatic exposure, every
-//! `AUTO_EXPOSURE_PERIOD_MS`: nobody else writes the sensor. When frames stop, a capture error is counted and the
-//! camera restarted. The task also runs the mode changes, and ends for good with [`Cmd::Off`].
+//! `AUTO_EXPOSURE_PERIOD_MS`: nobody else writes the sensor. When frames stop, a capture error is
+//! counted and the camera restarted; if core 1 is what stopped, the board ([`core1_dead`]). The task
+//! also runs the mode changes, and ends for good with [`Cmd::Off`].
+
+use core::future::pending;
 
 use cam_logic::camera::strip_plan;
-use embassy_futures::select::{Either, select};
+use cam_logic::clock::Clock;
+use embassy_futures::select::{Either, Either3, select, select3};
 use embassy_time::{Duration, Instant, Timer};
 use esp32p4_csi::{LdoChannel, enable_ldo};
 use espion_core1::{NO_BUFFER, StreamDetect, give_frame};
@@ -60,6 +64,13 @@ async fn off() {
     refuse(CamError::Receiver).await;
 }
 
+/// Core 1 trapped or hangs. It copies the strips, so there are no frames without it, and nothing but a
+/// restart of the chip starts it again. The panic puts the LEDs out, keeps the log and the report for
+/// `espion-bringup crash`, and counts as a crash of this image.
+fn core1_dead() -> ! {
+    panic!("core 1 is dead (the log says where): no frames without it")
+}
+
 /// Without a camera: refuses the mode changes with `why` until [`Cmd::Off`].
 async fn refuse(why: CamError) {
     loop {
@@ -84,6 +95,8 @@ async fn run(res: &mut CaptureResources) {
         return;
     };
     let watch = detect::Watch::new(core1);
+    let mhz = esp_hal::clock::cpu_clock().as_mhz();
+    shared(|s| s.core1_time = Clock::new(mhz));
     let mut kept = Kept {
         watch,
         auto_exposure: res.auto_exposure,
@@ -228,13 +241,9 @@ impl Capture<'_> {
     async fn run(&mut self) -> End {
         let mut failed = 0;
         loop {
-            // Without core 1 there are no frames (it copies the strips), only answers.
             let core1 = self.cam.core1();
             if !self.watch.look(Instant::now(), core1, &mut self.work) {
-                shared(|s| s.detect.fault = true);
-                self.stop().await;
-                refuse(CamError::Receiver).await;
-                return End::Off;
+                core1_dead();
             }
             let wait = if self.cam.running().is_some() {
                 failed = 0;
@@ -259,13 +268,22 @@ impl Capture<'_> {
                     }
                 }
             };
-            match select(CMDS.receive(), Timer::after(wait)).await {
-                Either::First(Cmd::Off) => {
+            let running = self.run.is_some();
+            let result = async {
+                if running {
+                    espion_core1::result_ready().await;
+                } else {
+                    pending::<()>().await;
+                }
+            };
+            match select3(CMDS.receive(), result, Timer::after(wait)).await {
+                Either3::First(Cmd::Off) => {
                     self.stop().await;
                     return End::Off;
                 }
-                Either::First(cmd) => self.command(cmd).await,
-                Either::Second(()) => {
+                Either3::First(cmd) => self.command(cmd).await,
+                Either3::Second(()) => self.results(),
+                Either3::Third(()) => {
                     if self.run.is_some() && !self.tick() {
                         log::warn!(
                             "stream: no frame within {} ms, restarting the camera",
@@ -275,6 +293,9 @@ impl Capture<'_> {
                             let c = &mut s.counters;
                             c.capture_errors = c.capture_errors.wrapping_add(1);
                         });
+                        if !self.cam.core1().turns().await {
+                            core1_dead();
+                        }
                         self.stop().await;
                     }
                     if self.run.is_some() {
@@ -533,12 +554,23 @@ impl Capture<'_> {
                 return false;
             }
         }
-        while let Some(taken) = self.take_result(now) {
+        // Core 1's interrupt brings them here as well: nothing waits longer than this if it is lost.
+        self.results();
+        true
+    }
+
+    /// Takes core 1's results.
+    fn results(&mut self) {
+        // The counter first, then the time (`Clock::read`).
+        let cycles = espion_core1::now_cycles();
+        let now = Instant::now().as_micros();
+        shared(|s| s.core1_time.read(cycles, now));
+        // The time again for each: the one before took a while.
+        while let Some(taken) = self.take_result(Instant::now()) {
             if let Some((f, d)) = taken {
-                self.deliver(f, &d, now);
+                self.deliver(f, &d, Instant::now());
             }
         }
-        true
     }
 
     /// Core 1's oldest result: `None` if there is none; else its frame to hand on, if it has
@@ -546,7 +578,7 @@ impl Capture<'_> {
     fn take_result(&mut self, now: Instant) -> Option<Option<(FrameBuf, Delivery)>> {
         let triggered = self.mode.trigger().is_some();
         let set = camera::setting(&self.mode, self.exposure().lines);
-        let (work, pool, mhz) = (&mut self.work, self.pool, self.mhz);
+        let (work, pool) = (&mut self.work, self.pool);
         let (width, height) = (self.mode.width(), self.mode.height());
         let run = self.run.as_mut()?;
         self.cam.core1().pop_with(|r| {
@@ -563,13 +595,16 @@ impl Capture<'_> {
                 .map_or(0, |l| r.frame.wrapping_sub(l).saturating_sub(1));
             run.last_frame = Some(r.frame);
             let copied = r.buffer != NO_BUFFER;
-            let age_us = u64::from(espion_core1::age(r.queued_at) / mhz);
-            let end = Instant::from_micros(now.as_micros().saturating_sub(age_us));
+            let (timestamp_us, generation) = shared(|s| {
+                let t = s.core1_time.time_of(r.queued_at, now.as_micros());
+                (t, s.generation)
+            });
+            let end = Instant::from_micros(timestamp_us);
             let place = triggered.then(|| trigger::frame(end)).flatten();
             let d = Delivery {
                 number: run.base.wrapping_add(r.frame),
-                generation: shared(|s| s.generation),
-                timestamp_us: now.as_micros().saturating_sub(age_us),
+                generation,
+                timestamp_us,
             };
             work.result(
                 r,

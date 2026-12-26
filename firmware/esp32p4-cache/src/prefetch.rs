@@ -50,9 +50,8 @@
 //! statistics"); the data on that path was not checked]. Each register set exists once
 //! for the whole chip (the L1 data cache is shared by both cores), so one context, on one
 //! core, owns the autoload set-up and the manual preloads; these functions do not guard
-//! against a second owner. In `cam-p4` core 1 owns the L1 data autoload (`espion-core1`, per
-//! strip) and core 0 the manual L1 data preload (the stream's next datagram): separate
-//! registers, so none has two writers (crate README, "Under live DMA").
+//! against a second owner. `cam-p4` uses the manual L1 data preload only, from core 0 (the
+//! stream's next datagram; crate README, "Under live DMA").
 
 use esp32p4::cache::RegisterBlock;
 
@@ -214,6 +213,9 @@ pub fn autoload_enable(level: Level) {
 /// (bit 1) is set, so no prefetch is still in flight on return. The register reads 0x2
 /// (disabled, done) at reset and read 0x2 on the board right after autoload was turned off;
 /// that the bit also covers a fetch in flight is \[INFERENCE\] from its PAC description.
+///
+/// The wait has no limit, and a core 1 probably stopped in it for good, beside core 0's manual
+/// preloads (`espion-core1` README, "The stall of 2026-12-25").
 pub fn autoload_disable(level: Level) {
     let c = regs();
     match level {

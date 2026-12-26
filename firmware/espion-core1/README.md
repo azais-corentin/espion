@@ -31,11 +31,15 @@ Everything reachable from core 1's entry (`runner::entry`, run by esp-hal's
 - **Allowed:** atomics, `mcycle`/`minstret` and the event counters (`esp32p4-perf`), the
   strip reader (`poll`, `intact`, `release`, `release_copied`), the copier (`DmaCopy::start`,
   `poll`, `wait`, `abort`, `is_busy`: register accesses only), `esp32p4-cache` (the strip's
-  invalidate, the frame buffer's invalidate, the L1 data autoload registers), the detector,
+  invalidate and the frame buffer's), the detector,
   the background sample (`espion_vision::auto`) and the refined measure
   (`espion_vision::refine`), the live JPEG encode's input side (`esp32p4_jpeg::live`: `begin`,
   `Feeding::append`, `abandon`: atomics, descriptor writes through the non-cacheable alias,
-  2D-DMA and JPEG register writes), and PIE through core 1's own token.
+  2D-DMA and JPEG register writes), PIE through core 1's own token, and one write to the register
+  that raises core 0's interrupt for a result (`FROM_CPU_INTR2`).
+- **No wait without a limit.** A core 1 that hangs takes the camera with it until the board restarts. The
+  copies are waited for 4 ms at most. The one exception is the cache lock with the ROM's own wait in it.
+  No L1 data autoload: turning it off waits for the cache controller ([below](#the-stall-of-2026-12-25)).
 - **Traps** go to the crate's own vector (`core1_trap`, in RAM, no stack): it stores
   `mcause`, `mepc` and `mtval` and waits for ever; core 0 reports them. esp-hal's default
   path would `panic!` and print from core 1.
@@ -51,30 +55,33 @@ Everything reachable from core 1's entry (`runner::entry`, run by esp-hal's
 |---|---|---|
 | `start(cpu, det, scratch, skip, copy) -> Option<&'static mut Core1>` | core 0, once | Paints core 1's 16 KiB static stack, then starts core 1 (`CpuControl::start_app_core`) with the detector `det`, a blob scratch for frames whose result could not be queued, the dark skip (`SkipChoice::Pie` or `Scalar`) and `copy`, the `DmaCopy` of the strip copies (`None`: nothing is copied). The `AppCoreGuard` lives in a static and is never dropped (dropping it parks core 1, possibly inside the cache lock) |
 | `Core1::hand_over(CsiStrips) -> Option<StripControl>` | core 0 | Splits the strip receiver, copies the `StripReader` into core 1's two-slot mailbox (core 1 uses it in place) and returns the control half. `Core1::wait_mailbox(timeout)` (async) before a second one |
-| `Core1::set_stream(&StreamRun)` | core 0, strip path stopped | The next run: width, height, format, row bytes, rows of a full strip, the frame buffers (`FrameBuffers`: base, stride, count up to `MAX_FRAME_BUFFERS` = 8, bytes per frame), late-strip limit (one strip period), `budget_cycles`, the L1 data autoload, a run number echoed in the results |
+| `Core1::set_stream(&StreamRun)` | core 0, strip path stopped | The next run: width, height, format, row bytes, rows of a full strip, the frame buffers (`FrameBuffers`: base, stride, count up to `MAX_FRAME_BUFFERS` = 8, bytes per frame), late-strip limit (one strip period), `budget_cycles`, a run number echoed in the results |
 | `Core1::set_detect(&StreamDetect)` | core 0, any time | The detection settings, taken at each frame's first strip: on or off, threshold (clamped to the format), the background its blobs are split above by their peaks (or none: connected components), area bounds, most blobs measured (up to `MAX_SPOTS` = 128), a serial echoed in the results |
 | `give_frame(index)` | core 0 | Puts a frame buffer in the free set: each buffer once at the start, then each one a result handed over, once core 0 is done with it. A buffer the live JPEG encode still reads goes back once that encode ended too |
 | `release_encoder(index)`, `live_frame() -> LiveFrame` | core 0 | The live JPEG encode's hold on the frame buffer core 1 bound to it, ended once the encode ended or was cancelled; the bound frame: run, frame number, buffer, and in core 1's cycles its first and last feed and its capture (the last strip's bound) |
 | `Core1::abort_stream() -> u32`, `Core1::stream_idle(req)` | core 0 | Asks core 1 to drop what it holds (below); `stream_idle` says it has: no buffer held, no copy running |
 | `FrameResult`, `Core1::pop_with`, `Core1::dropped` | core 0 | One frame's result, read in place: frame and run number, the frame buffer handed over (`NO_BUFFER` if not copied), `detected`, `cut`, the detection serial, threshold and format; the blobs (up to `MAX_BLOBS` = 256), the detector's counters, the background (`Option<Background>`) and each kept blob's refined measure (`spots`, `spot_blob`); the detector's cycles and instructions, the refine cycles (the frame end's invalidate and every blob's measure, over all its loop turns), late strips, the longest start latency, per strip the hold, the detector's time and the wait for the copy, the lead (core 1's start on the first strip to the last strip's bound, 0 if later), the last strip's hold; whether the live JPEG encode got every row (`jpeg`) and its longest feed after a strip (`feed_max`). `dropped`: results lost to a full queue |
-| `age(then)` | core 0 | Cycles since a core-1 `mcycle` reading, as of core 1's last loop turn |
+| `now_cycles()` | core 0 | Core 1's `mcycle` at its last loop turn: the counter its times are on, late by what it does in a turn (`cam_logic::clock` makes the board's time of them) |
+| `watch_results(FROM_CPU_INTR2)`, `result_ready()` | core 0 | Binds the interrupt that core 1 raises with each result; waits for the next one |
 | `Core1::stack_unused()` | core 0 | Bytes of core 1's stack never written since `start` painted it |
-| `health(&mut last_heartbeat) -> Health` | core 0, about once a second | Core 1's trap record, then whether its heartbeat moved since the last call; a trap or a stall is logged (`Alive`, `Trapped`, `Stalled`) |
-| `heartbeat`, `trap`, `report_trap`, `report_dead` | core 0 | What `health` is made of: the turns of core 1's loop, its trap record (`Trap`), and the log line of a trap and of a stall |
+| `health(&mut last_heartbeat) -> Health`, `Core1::turns()` | core 0 | Core 1's trap record, then whether its heartbeat moved since the last call (20 ms or more before), or within 20 ms; a trap or a stall is logged (`Alive`, `Trapped`, `Stalled`) |
+| `heartbeat`, `trap`, `report_trap`, `report_dead` | core 0 | What `health` is made of: the turns of core 1's loop, its trap record (`Trap`), and the log line of a trap and of a stall, which names what core 1 was doing (`Poll`, `Strip`, `Detect`, `Release`, `Feed`, `End`, `Measure`) |
+| `rows` | both | How far the detector has come with a frame against its copy (`Rows`) |
 | `copy_counts` | core 0 | Frames not copied (no free buffer) and failed copies |
 | `spsc` | both | Single-producer single-consumer queue on two atomic indices, overwrite-never (a full queue counts a drop), items filled and read in place (`push_with`, `pop_with`); a slot can be reserved, filled over several steps and published later (`reserve`, `reserved`, `commit`) or given up (`cancel`) |
 
 Core 1's loop: take a new reader from the mailbox if core 0 posted one (the frame in work is
 dropped), handle an abort request, poll; on a strip do the stream job and release the strip;
-without one, measure the next blob of a frame waiting for its measure, or wait 10 us (polls
-share the L2MEM bus with the DMA). Its heartbeat counts the turns.
+without one, detect rows the detector is behind with, or measure the next blob of a frame waiting for
+its measure, or wait 10 us (polls share the L2MEM bus with the DMA). Its heartbeat counts the turns.
 
 ### The stream job
 
 - **First strip of a frame** (row 0): the detection settings of `set_detect`, a buffer
   claimed from the free set (none free, or no copier: the frame is detected but not copied,
-  `NO_BUFFER`), the detector and the background sample begun. A frame still open is
-  abandoned.
+  `NO_BUFFER`), the detector and the background sample begun. The frame before, if the detector is
+  still behind with it, ends with the rows detected so far (`detected` and `cut`); one whose strips
+  did not all come is abandoned.
 - **Strip age** counts from a lower bound of the end of the strip's block (`strip_bound`):
   the reader's (`StripRef::queued_at_cycles`), or, if later, the previous strip's bound plus
   this strip's rows at 15/16 of the line time (from the late-strip limit). Time the strip lay
@@ -84,12 +91,16 @@ share the L2MEM bus with the DMA). Its heartbeat counts the turns.
   one bounded call (`push_rows_until`, `espion-vision` README) while the copy runs: it stops
   at a row boundary once the strip's age passes `budget_cycles` less the detector's longest
   step, the larger of one worst-case row (width x 160 cycles) and one skip over the strip (1
-  cycle a byte). Stopped short, detection stops for the rest of the frame; the frame is still
-  copied, the background sample still takes its other strips (so the result has the whole
-  frame's background, for core 0's automatic threshold) and its result says `cut`. Once the
-  strip is past half its budget the detector's stop check also polls the copy. Then the wait
-  for the copy (at most 4 ms; a failed copy counts in `copy_counts` and the frame goes out as
-  not copied) and the release.
+  cycle a byte). Once the strip is past half its budget the detector's stop check also polls the
+  copy. Then the wait for the copy (at most 4 ms; a failed copy counts in `copy_counts` and the frame
+  goes out as not copied) and the release.
+- **A detector that falls behind** (light on a few strips takes it longer than the strips take to come)
+  goes on from the frame buffer: during the copies of the next strips, and between them, at most a
+  strip's rows at a time, until it is level again. After the last strip it has until the next
+  frame's first. The blobs are the same as from the strips. The budget is thus how long it may hold one
+  strip, not the end of the frame. Rows that are not in the frame buffer (no free one, a failed copy)
+  are lost: the frame is `cut` and not `detected`, still copied, and its background sample goes on over
+  the other strips, for core 0's automatic threshold.
 - **JPEG feed**, after the release (never inside the hold): if core 0 armed a live encode
   (`esp32p4_jpeg::Encoder::arm`) and the frame has its buffer and no failed copy, core 1
   binds the encode to the frame at whichever strip it is on (`live::begin`; a frame of
@@ -100,16 +111,16 @@ share the L2MEM bus with the DMA). Its heartbeat counts the turns.
   in the free set (`give_frame`, `release_encoder`).
 - **Release:** a strip whose copy ended while it was still intact (`StripRef::intact`) is
   released with `release_copied`. If the DMA lapped it after that (`Released::Lapped`), the
-  frame goes on, without detection for the rest of it (`cut`). Any other strip released
-  `false` (lapped, or the run stopped) abandons the frame and its buffer goes back; a live
-  JPEG encode bound to it is abandoned too (`live::abandon`), and core 0 counts the frame as
-  skipped by the encoder.
-- **Last strip:** a result slot reserved in the queue (a full queue: counted as dropped, the
-  buffer goes back), the detector's `finish`, the background, the frame buffer's cache lines
+  frame goes on, without detection for the rest of it (`cut`) if the detector read that strip. Any
+  other strip released `false` (lapped, or the run stopped) abandons the frame and its buffer goes
+  back; a live JPEG encode bound to it is abandoned too (`live::abandon`), and core 0 counts the frame
+  as skipped by the encoder.
+- **After the last strip**, once the detector is through: a result slot reserved in the queue (a full
+  queue: counted as dropped, the buffer goes back), the detector's `finish`, the background, the frame buffer's cache lines
   invalidated. If the frame was detected and has blobs, the kept ones (area bounds, at most
   the settings' limit) are measured on the frame (`espion_vision::refine`), one per loop turn
   between strips; the result is published after the last, else at once. Publishing hands the
-  buffer to core 0.
+  buffer to core 0, and raises its interrupt.
 - **A frame still being measured when the next frame ends** is published first, with the
   blobs measured so far: measuring the rest there would hold the new frame's strips past
   their budget. Core 0 counts the rest as dropped.
@@ -118,16 +129,24 @@ share the L2MEM bus with the DMA). Its heartbeat counts the turns.
   measured (its reserved slot given up, a live encode bound to it abandoned), gives their
   buffers back, then acknowledges.
 
-The L1 data autoload registers exist once for the chip (the L1 data cache is shared): while a
-run has the autoload on, core 1 owns them and the firmware on core 0 must not write them.
-Core 1 sets one section over the strip it reads and turns it off (waiting until no fetch is
-in flight) before it releases the strip.
+### The stall of 2026-12-25
+
+Core 1 of 78:74 stopped for good after 315 022 frames, on a frame's last strip: the strip taken from
+the reader, the JPEG encoder without its last rows, no trap recorded. Core 0 went on, its cache
+operations too, and the board stayed without a camera until a restart over the network. In that window
+the build had one hardware wait without a limit, the end of the L1 data autoload
+(`prefetch::autoload_disable`, after every strip). [INFERENCE: the autoload never reported its
+end. Core 0's manual preload runs beside it, and the two seem to share one engine
+(`esp32p4-cache` README, "Under live DMA"). Not reproduced; a stuck bus access would look the same.]
+
+Since then the detector runs without the autoload, the report of a stall names the step, and `cam-p4`
+restarts the board when core 1 is dead.
 
 ## Build and test
 
 ```sh
 cargo build --release && cargo clippy --release     # in this directory (target in .cargo/config.toml)
-rustc --edition 2024 --test src/spsc.rs -o /tmp/spsc-test && /tmp/spsc-test   # host tests of the queue
+for m in spsc rows; do rustc --edition 2024 --test src/$m.rs -o /tmp/$m-test && /tmp/$m-test; done   # host tests: the queue, the detector behind the strips
 ```
 
 The call-graph walk of a firmware that uses the crate, after `cargo build --release` in `firmware/cam-p4`:

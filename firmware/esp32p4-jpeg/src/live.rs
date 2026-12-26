@@ -154,14 +154,21 @@ pub(crate) fn arm(width: u16, height: u16, local: bool) -> Option<Feeding> {
     }
 }
 
+/// Looks at the busy bit before [`revoke`] takes the input side all the same: some milliseconds,
+/// where an append takes a few microseconds.
+const REVOKE_LOOKS: u32 = 200_000;
+
 /// Takes the input side back (the arming core): waits while a feeder holds it, then
-/// [`IDLE`]. Returns the input side as it was.
+/// [`IDLE`]. Returns the input side as it was. A feeder that never lets go is dead (its core
+/// trapped or hangs), and must not take this core with it.
 pub(crate) fn revoke() -> Input {
+    let mut looks = REVOKE_LOOKS;
     let mut s = STATE.load(Ordering::Acquire);
     loop {
-        if s & BUSY != 0 {
+        if s & BUSY != 0 && looks > 0 {
             // A feeder is inside an append: a few register and descriptor writes.
             core::hint::spin_loop();
+            looks -= 1;
             s = STATE.load(Ordering::Acquire);
             continue;
         }

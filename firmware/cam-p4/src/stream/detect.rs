@@ -3,11 +3,13 @@
 //! and core 0's side of it.
 //!
 //! - **Per frame on core 1**: the detector and the background sample on each strip while the
-//!   strip is copied into a frame buffer; after the last strip the kept blobs (area filter, at
+//!   strip is copied into a frame buffer (from which the detector goes on if it falls behind the
+//!   strips); after the last strip the kept blobs (area filter, at
 //!   most `FRAME_BLOBS_MAX`) measured on the assembled frame (`espion_vision::refine`), the brightest
 //!   first: when the next frame ends before they are done, the dim ones are left out.
 //!   Detection does not depend on frames being sent. A frame core 1 could not copy (no free
-//!   frame buffer) is detected but not measured: counted as skipped, no blobs sent.
+//!   frame buffer) is detected but not measured: counted as skipped, no blobs sent. One whose
+//!   detection the next frame ended goes out with the blobs of its upper rows, as `OVERFLOW`.
 //! - **Settings to core 1** ([`core1_settings`], the capture task, every millisecond): on or
 //!   off, the threshold of the next frame, the background its blobs are split above, the
 //!   area bounds, the detection serial.
@@ -19,16 +21,15 @@
 //! - **Peak** ([`Work::take_peak`]): the highest of the blobs sent, for the automatic exposure (the
 //!   capture task).
 //! - **Watch** ([`Watch`], the capture task, once a second): core 1's trap record and heartbeat.
-//!   Core 1 also copies the strips, so a fault ends the stream until the restart
-//!   (`DetectState::fault`). The second's figures go to the log at debug level (`espion-bringup
-//!   level`).
+//!   Core 1 also copies the strips, so without it there are no frames: the board restarts.
+//!   The second's figures go to the log at debug level (`espion-bringup level`).
 
 use core::cell::UnsafeCell;
 
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Instant};
-use esp_hal::peripherals::{CPU_CTRL, VDMA_CH1};
+use esp_hal::peripherals::{CPU_CTRL, FROM_CPU_INTR2, VDMA_CH1};
 use esp32p4_csi::DmaCopy;
 use espion_core1::spsc::{Consumer, Producer, Spsc};
 use espion_core1::{
@@ -91,15 +92,18 @@ static BLOBS: Spsc<BlobsOut, BLOBS_QUEUE> = Spsc::new(
 /// Raised after a datagram was queued in [`BLOBS`].
 pub(super) static BLOBS_READY: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 
-/// What core 1 needs: the core, and the DW-GDMA channel of its strip copies.
+/// What core 1 needs: the core, the interrupt it raises here with each result, and the DW-GDMA
+/// channel of its strip copies.
 pub(super) struct Core1Resources {
     pub cpu: CPU_CTRL<'static>,
+    pub irq: FROM_CPU_INTR2<'static>,
     pub vdma1: VDMA_CH1<'static>,
 }
 
 impl Core1Resources {
     /// Starts core 1, bare: no scheduler, no interrupts. `None` (logged) if it did not start.
     pub fn start(self) -> Option<&'static mut Core1> {
+        core1::watch_results(self.irq);
         let core1 = core1::start(
             self.cpu,
             DETECTOR.take(),
@@ -221,9 +225,10 @@ struct Second {
     stale: u32,
     /// Results of frames core 1 did not copy (detected, not measured, not sent).
     unmeasured: u32,
-    /// Frames whose detection core 1 cut short to keep up with the strips (copied, not
-    /// detected).
+    /// Frames whose detection core 1 did not finish: rows lost (not detected, not sent), and rows
+    /// left when the next frame came (sent as `OVERFLOW`).
     cut: u32,
+    partial: u32,
     /// Every result of the second (detection on or off): frames, strips, and per strip the
     /// hold (take to release), the detector and the wait for the copy (cycles).
     results: u32,
@@ -261,6 +266,7 @@ impl Second {
         stale: 0,
         unmeasured: 0,
         cut: 0,
+        partial: 0,
         results: 0,
         copied: 0,
         strips: 0,
@@ -354,10 +360,9 @@ impl Work {
         }
         if !r.detected {
             if r.cut && on {
-                // Core 1 fell behind the strips on this frame and copied it without
-                // detecting the rest: not detected. Its background still moves the automatic
-                // threshold, or a threshold that let the background in would cut every
-                // frame from then on.
+                // Rows were lost before core 1 detected them: not detected. Its background still
+                // moves the automatic threshold, or a threshold that let the background in would
+                // cut every frame from then on.
                 let current = r.serial == serial;
                 shared(|s| {
                     let d = &mut s.detect;
@@ -411,7 +416,9 @@ impl Work {
         let dropped = if measured {
             // A blob that is another one's light again is not lost.
             let left = kept.saturating_sub(packed + u32::from(r.doubles));
-            r.stats.overflow.saturating_add(left)
+            // The rows left out may have held any number; one says that it is not all.
+            let below = u32::from(r.cut);
+            r.stats.overflow.saturating_add(left).saturating_add(below)
         } else {
             r.stats.overflow
         };
@@ -444,6 +451,7 @@ impl Work {
             return;
         }
         s.frames += 1;
+        s.partial += u32::from(r.cut);
         s.cycles_total += u64::from(r.cycles);
         s.cycles_max = s.cycles_max.max(r.cycles);
         s.instructions_total += u64::from(r.instructions);
@@ -494,7 +502,10 @@ impl Work {
         });
         if queued {
             if m.current {
-                self.peak = self.peak.max(blobs.blobs().map(|b| b.peak).max());
+                let peak = blobs.blobs().map(|b| b.peak).max();
+                // Too bright to be judged by the rows detected.
+                let peak = if r.cut { Some(u8::MAX) } else { peak };
+                self.peak = self.peak.max(peak);
             }
             self.second.sent += 1;
             BLOBS_READY.signal(());
@@ -598,7 +609,7 @@ impl Watch {
         self.due = now + WATCH;
         let h = core1::health(&mut self.heartbeat);
         if h != Health::Alive {
-            error!("detect: core 1 {h:?}: no camera stream until the restart");
+            error!("detect: core 1 {h:?}");
             return false;
         }
         let m = Marks::now(core1);
@@ -682,7 +693,7 @@ fn log_second2(a: &Second, before: &Marks, now: &Marks) {
         )
     });
     debug!(
-        "detect:   blobs {}..{} kept {} sent {}, threshold {}{}, background {} sigma {}, exposure {} gain {}, stale {} unmeasured {} cut {}, capture errors {}, heartbeat {}/s",
+        "detect:   blobs {}..{} kept {} sent {}, threshold {}{}, background {} sigma {}, exposure {} gain {}, stale {} unmeasured {} cut {} partial {}, capture errors {}, heartbeat {}/s",
         if a.frames == 0 { 0 } else { a.blobs_min },
         a.blobs_max,
         a.kept,
@@ -696,6 +707,7 @@ fn log_second2(a: &Second, before: &Marks, now: &Marks) {
         a.stale,
         a.unmeasured,
         a.cut,
+        a.partial,
         now.errors.wrapping_sub(before.errors),
         now.heartbeat.wrapping_sub(before.heartbeat),
     );

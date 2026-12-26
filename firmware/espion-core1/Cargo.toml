@@ -8,8 +8,10 @@ license      = "MIT OR Apache-2.0"
 publish      = false
 
 [dependencies]
-# `CpuControl::start_app_core` and its stack.
+# `CpuControl::start_app_core` and its stack; core 0's interrupt for the results.
 esp-hal = { version = "~1.2.2", features = ["esp32p4", "unstable"] }
+# The register that raises that interrupt, which core 1 writes itself.
+esp32p4 = "0.3.0"
 esp32p4-cache = { path = "../esp32p4-cache" }
 esp32p4-csi   = { path = "../esp32p4-csi" }
 # The live JPEG encode's input side (`live`): core 1 feeds the frames it copies.

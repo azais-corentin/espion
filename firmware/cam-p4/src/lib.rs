@@ -27,7 +27,7 @@ use embassy_futures::join::join4;
 use embassy_time::{Duration, Instant, Timer};
 use esp_hal::clock::CpuClock;
 use esp_hal::gpio::Io;
-use esp_hal::peripherals::{CPU_CTRL, I2C1, VDMA_CH0, VDMA_CH1};
+use esp_hal::peripherals::{CPU_CTRL, FROM_CPU_INTR2, I2C1, VDMA_CH0, VDMA_CH1};
 use esp_hal::rmt::Rmt;
 use esp_hal::rtc_cntl::Rtc;
 use esp_hal::time::Rate;
@@ -84,6 +84,7 @@ struct Board {
     etm: Etm,
     boost: Option<boost::Boost>,
     cpu: CPU_CTRL<'static>,
+    core1_irq: FROM_CPU_INTR2<'static>,
     i2c1: I2C1<'static>,
     vdma0: VDMA_CH0<'static>,
     vdma1: VDMA_CH1<'static>,
@@ -106,6 +107,7 @@ pub async fn product(spawner: Spawner) -> ! {
             pins: b.camera,
             psram,
             cpu: b.cpu,
+            core1_irq: b.core1_irq,
             i2c1: b.i2c1,
             vdma0: b.vdma0,
             vdma1: b.vdma1,
@@ -277,6 +279,7 @@ async fn boot(spawner: Spawner, image: Image) -> Board {
         etm,
         boost: rmt_bst.and_then(boost::Boost::new),
         cpu: p.CPU_CTRL,
+        core1_irq: p.FROM_CPU_INTR2,
         i2c1: p.I2C1,
         vdma0: p.VDMA_CH0,
         vdma1: p.VDMA_CH1,

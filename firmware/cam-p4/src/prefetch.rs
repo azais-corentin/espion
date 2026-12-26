@@ -8,9 +8,9 @@
 //! lines were invalidated after the DMA's last write and which its holder keeps until it calls
 //! [`settle`]; nobody writes or invalidates it in between.
 //!
-//! **Beside core 1.** The chip has one set of each prefetch register group. The manual preload is
-//! this side's; the L1 data autoload is core 1's (`espion-core1` sets it around every strip).
-//! Nothing on core 0 may write the autoload registers.
+//! **Beside core 1.** The chip has one set of each prefetch register group, and seemingly one engine
+//! for both. Only this side uses it: core 1 has no autoload (`espion-core1` README, "The stall of
+//! 2026-12-25").
 
 use core::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 

@@ -37,6 +37,7 @@ use core::future::poll_fn;
 use core::sync::atomic::AtomicU32;
 
 use cam_logic::camera::{self as settings, DEFAULT as DEFAULT_CAMERA};
+use cam_logic::clock::Clock;
 use cam_logic::lamp::Host;
 use critical_section::Mutex;
 use embassy_executor::Spawner;
@@ -46,7 +47,7 @@ use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::Channel;
 use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Instant, Timer, with_timeout};
-use esp_hal::peripherals::{CPU_CTRL, I2C1, VDMA_CH0, VDMA_CH1};
+use esp_hal::peripherals::{CPU_CTRL, FROM_CPU_INTR2, I2C1, VDMA_CH0, VDMA_CH1};
 use esp32p4_pie::Pie;
 use espion_proto::cam::{
     CAM_PORT, CamError, CameraSettings, Counters, DetectSettings, DetectState, EncodeSpan,
@@ -108,6 +109,8 @@ pub struct Resources {
     /// PSRAM for the frame and file buffers, 128-byte aligned.
     pub psram: &'static mut [u8],
     pub cpu: CPU_CTRL<'static>,
+    /// Core 1 raises it with each result.
+    pub core1_irq: FROM_CPU_INTR2<'static>,
     /// The sensor's bus.
     pub i2c1: I2C1<'static>,
     /// The strips from the receiver.
@@ -161,6 +164,8 @@ struct Shared {
     detect_format: Format,
     /// Exposure and gain in use (the capture task keeps it).
     exposure: Exposure,
+    /// Core 1's cycle counter, which times the frames (the capture task keeps it).
+    core1_time: Clock,
     /// A host turned the LEDs on.
     leds: bool,
     /// How often one turned them off, or fell silent, since boot.
@@ -262,6 +267,8 @@ static SHARED: Mutex<RefCell<Shared>> = Mutex::new(RefCell::new(Shared {
         lines: DEFAULT_CAMERA.exposure_lines,
         gain_sixteenths: DEFAULT_CAMERA.gain_sixteenths,
     },
+    // The capture task sets it with core 1.
+    core1_time: Clock::new(0),
     leds: false,
     leds_off: 0,
     live: None,
@@ -442,6 +449,7 @@ fn open(spawner: Spawner, stack: Stack<'static>, res: Resources) {
             auto_exposure: applied.auto_exposure,
             core1: Some(detect::Core1Resources {
                 cpu: res.cpu,
+                irq: res.core1_irq,
                 vdma1: res.vdma1,
             }),
             work: Some(detect::Work::new(blobs_tx)),

@@ -3,6 +3,7 @@
 //!
 //! - [`budget`]: the times of a frame, and the relations between them, checked by the compiler.
 //! - [`camera`]: the camera settings a board takes, and how it cuts their frames.
+//! - [`clock`]: the second core's cycle counter on the board's own time.
 //! - [`frames`]: which frame is triggered next, and which reading and picture is whose.
 //! - [`servo`]: network time against the capture timer, and the frame schedule.
 //! - [`steering`]: the controller that keeps a slave's PTP clock on its master's.
@@ -14,6 +15,7 @@
 
 pub mod budget;
 pub mod camera;
+pub mod clock;
 pub mod frames;
 pub mod headroom;
 pub mod lamp;

@@ -276,8 +276,8 @@ pub const fn auto_exposure_cap(line_ns: u32, max_lines: u16) -> u16 {
 ///
 /// - `now`: the exposure and gain in use.
 /// - `peak`: the highest [`Blob::peak`] of the blobs sent in the period (8-bit; a RAW10
-///   blob's top 8 bits); 255 when a frame's detection was stopped part-way
-///   ([`DetectState::frames_cut`]: more bright specks than it can take); `None` when no blob was
+///   blob's top 8 bits); 255 when rows of a frame went undetected (more bright
+///   specks than the detector can take); `None` when no blob was
 ///   found.
 /// - `cap_lines`: [`auto_exposure_cap`] of the mode.
 ///
@@ -810,11 +810,9 @@ pub struct DetectState {
     /// (detection on), and the frames counted in [`DetectState::frames_cut`]. Wraps at
     /// `u32::MAX`.
     pub frames_skipped: u32,
-    /// Frames whose detection was stopped part-way since boot because the detector fell
-    /// behind the strips (a strip would have been held past
-    /// [`DetectTiming::hold_budget_us`], or was written over): the rest of the frame was copied
-    /// but not detected, and no blobs were sent. Also counted in `frames_skipped`. Wraps at
-    /// `u32::MAX`.
+    /// Frames the detector lost rows of since boot (it fell behind the strips without a copy of
+    /// the frame to go on from, or a strip was written over while it read it): no blobs were sent.
+    /// Also counted in `frames_skipped`. Wraps at `u32::MAX`.
     pub frames_cut: u32,
     /// Items the detector lost since boot: runs and components beyond its capacity (a blob
     /// that lost some comes out split, shrunk or not at all), blobs beyond its capacity or
@@ -1543,8 +1541,8 @@ pub struct DetectTiming {
     pub copy_wait_max_us: u16,
     /// The longest hold of a strip, from its block end to its release, µs.
     pub hold_max_us: u16,
-    /// The hold a strip is allowed before the detector stops for the rest of the frame
-    /// ([`DetectState::frames_cut`]), µs.
+    /// The hold a strip is allowed, µs: past it the detector lets the strip go and takes its rows
+    /// from the frame's copy.
     pub hold_budget_us: u16,
 }
 
@@ -1601,7 +1599,8 @@ pub struct FrameBlobs<'a> {
 }
 
 impl<'a> FrameBlobs<'a> {
-    /// Flag: blobs were lost (beyond the detector's capacity or [`FRAME_BLOBS_MAX`]).
+    /// Flag: blobs were lost (beyond the detector's capacity or [`FRAME_BLOBS_MAX`], or no time was
+    /// left to measure them or to detect the frame's last rows).
     pub const OVERFLOW: u8 = 1;
     /// Flag: the threshold was chosen automatically.
     pub const AUTO_THRESHOLD: u8 = 2;

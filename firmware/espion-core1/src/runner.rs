@@ -45,9 +45,9 @@
 //!
 //! Take a new [`StripReader`] from the mailbox if core 0 left one; handle an abort request
 //! ([`Core1::abort_stream`]); poll; on a strip, do the stream job and release the strip;
-//! without one, measure the next blob of a frame waiting for its spots ([`refine_step`]), or
-//! wait [`POLL_GAP_CYCLES`]. Every turn it increments [`HEARTBEAT`] and stores its `mcycle` in
-//! [`NOW`].
+//! without one, detect the rows the detector is behind with ([`catch_up`]), or measure the next
+//! blob of a frame waiting for its spots ([`refine_step`]), or wait [`POLL_GAP_CYCLES`]. Every turn
+//! it increments [`HEARTBEAT`] and stores its `mcycle` in [`NOW`]; what it is doing is in [`STEP`].
 //!
 //! # The stream job ([`Core1::set_stream`], [`stream_strip`])
 //!
@@ -57,21 +57,23 @@
 //! - **Each strip:** its hold counts from a lower bound of its block's end ([`strip_bound`]).
 //!   The DMA copy of the strip to its rows in the frame buffer is started ([`DmaCopy`], one
 //!   block), then the background sample (`espion_vision::auto`) and the detector run on the
-//!   strip while the copy does (with the L1 data autoload over the strip if the run asks for
-//!   it). The detector is one bounded call (`push_rows_until`) that stops at a row boundary
-//!   once its next step could end past [`StreamRun::budget_cycles`]; stopped short, the rest of
-//!   the frame is copied and sampled only ([`FrameResult::cut`]; its background still covers
-//!   the whole frame). Then the copy is waited for (at most [`COPY_MAX_CYCLES`]) and the strip
-//!   released, and the live JPEG encode gets the rows copied ([`feed_jpeg`]).
+//!   strip while the copy does. The detector is one bounded call (`push_rows_until`) that stops at
+//!   a row boundary once its next step could end past [`StreamRun::budget_cycles`]. Then the copy
+//!   is waited for (at most [`COPY_MAX_CYCLES`]) and the strip released, and the live JPEG encode
+//!   gets the rows copied ([`feed_jpeg`]).
+//! - **A detector that falls behind** ([`crate::rows`]) goes on from the frame buffer
+//!   ([`detect_copied`]): while the next strips are copied, and between them, until it is level with
+//!   the strips again; what is left after the last strip, until the next frame's first one. Rows
+//!   still left then, or that were not copied, are lost ([`FrameResult::cut`]).
 //! - **Release:** a strip whose copy ended while it was intact is released with
 //!   `release_copied`: lapped after that, the frame goes on without detection. Any other strip
 //!   released `false` abandons the frame and its buffer goes back.
-//! - **After the last strip** ([`stream_end`]): a reserved result slot, `finish`, the
-//!   background, the frame buffer's lines invalidated; the kept blobs (area filter, at most
-//!   [`StreamDetect::spots`]) are measured on the assembled frame (`espion_vision::refine`), the
-//!   brightest first (`espion_vision::order`), one per loop turn between strips, and the result is published after the last, handing the
-//!   buffer to core 0. A frame still waiting when the next one ends goes out first, with the
-//!   spots measured so far.
+//! - **After the last strip**, once the detector is through ([`stream_end`]): a reserved result
+//!   slot, `finish`, the background, the frame buffer's lines invalidated; the kept blobs (area
+//!   filter, at most [`StreamDetect::spots`]) are measured on the assembled frame
+//!   (`espion_vision::refine`), the brightest first (`espion_vision::order`), one per loop turn
+//!   between strips, and the result is published after the last, handing the buffer to core 0. A
+//!   frame still waiting when the next one ends goes out first, with the spots measured so far.
 //! - **An abort request or a new reader** drops the frame being assembled and the one waiting,
 //!   with their buffers, once the copy in flight has ended ([`stream_drop`]).
 //!
@@ -80,17 +82,15 @@
 //! Atomics, `mcycle`/`minstret`, the strip reader (no critical section, no esp-hal driver
 //! call, see `esp32p4-csi`'s README), the copier's register accesses (`DmaCopy::start`, `poll`,
 //! `wait`, `abort`, `is_busy`: no critical section, no interrupt), `esp32p4-cache` (the reader's
-//! invalidate, the frame buffer's invalidate and the autoload registers), `esp32p4-perf`, the
-//! detector, the background sample, the refined measure and the live JPEG encode's input side
-//! (`esp32p4_jpeg::live`). Never `critical_section`, `log`/`esp-println`, esp-rtos, embassy or
-//! an esp-hal driver.
+//! invalidate and the frame buffer's), `esp32p4-perf`, the detector, the background sample, the
+//! refined measure and the live JPEG encode's input side (`esp32p4_jpeg::live`), and one write of
+//! the register that raises core 0's interrupt ([`publish`]). Never `critical_section`,
+//! `log`/`esp-println`, esp-rtos, embassy or an esp-hal driver.
 //!
-//! # L1 data autoload on core 1
-//!
-//! The autoload registers exist once for the chip (the L1 data cache is shared by both
-//! cores), so one context owns them: here core 1 while its run has the autoload on, and core
-//! 0 never touches them meanwhile. The section is the strip being read and nothing else,
-//! turned off (waiting until no fetch is in flight) before the strip is released.
+//! No wait here is without a limit but the cache lock's and the ROM's own in it, and those core 0
+//! shares. The L1 data autoload is not used: turning it off means waiting for a bit of the cache
+//! controller (`prefetch::autoload_disable`), the one wait without a limit where core 1 stopped for
+//! good on 2026-12-25 (README, "The stall of 2026-12-25").
 //!
 //! # A trap inside the cache lock
 //!
@@ -102,13 +102,12 @@ use core::arch::{asm, global_asm};
 use core::cell::UnsafeCell;
 use core::mem::MaybeUninit;
 use core::ptr;
-use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering, fence};
 
 use esp_hal::peripherals::CPU_CTRL;
 use esp_hal::system::{AppCoreGuard, CpuControl, Stack};
-use esp32p4_cache::prefetch::{self, Autoload, Level, Order, Section, Trigger};
-use esp32p4_csi::{DmaCopy, Released, StripReader, StripRef};
-use esp32p4_perf::{CpuSample, cycles};
+use esp32p4_csi::{CopyError, DmaCopy, Released, StripReader, StripRef};
+use esp32p4_perf::{CpuDelta, CpuSample, cycles};
 use espion_vision::auto::{self, Background, Histogram};
 use espion_vision::order::{self, Brightest};
 use espion_vision::refine::{self, Spot};
@@ -116,6 +115,7 @@ use espion_vision::{Blob, DefaultDetector, Scalar, Skip, Split, Stats};
 use static_cell::{ConstStaticCell, StaticCell};
 
 use crate::SkipChoice;
+use crate::rows::Rows;
 use crate::spsc::{Consumer, Producer, Spsc};
 
 /// Core 1's stack. The detector state and the result slots are statics, so the loop needs
@@ -153,6 +153,9 @@ const SKIP_CYCLES_PER_BYTE: u32 = 1;
 const PAINT: u32 = 0x5A5A_C0DE;
 /// Bytes at the bottom of core 1's stack the scan skips: esp-hal's closure and guard word.
 const PAINT_SKIP: usize = 256;
+/// Which of the chip's four interrupts between the cores core 1 raises with each result:
+/// `FROM_CPU_INTR2` (esp-rtos has 0, and 1 for a second core).
+pub(crate) const RESULT_INTERRUPT: usize = 2;
 
 static STACK: ConstStaticCell<Stack<STACK_BYTES>> = ConstStaticCell::new(Stack::new());
 static CORE1: StaticCell<Core1> = StaticCell::new();
@@ -171,10 +174,9 @@ pub struct FrameResult {
     /// came with ([`StreamDetect::serial`]).
     pub detected: bool,
     pub serial: u32,
-    /// Detection was on but cut short for this frame: the detector's next step on a strip
-    /// could have ended past the hold the ring allows ([`StreamRun::budget_cycles`]), or a
-    /// strip was lapped after its copy, so the rest of the frame was copied but not detected
-    /// (`detected` is false).
+    /// Detection was on but did not get every row. `detected` too: the next frame came first, and
+    /// the blobs are those of the rows above. Not `detected`: rows were lost that the frame buffer
+    /// does not have (no buffer, a failed copy, a strip written over while the detector read it).
     pub cut: bool,
     /// Strips of the frame taken.
     pub strips: u16,
@@ -305,6 +307,8 @@ struct StreamParams {
     format: AtomicU32,
     height: AtomicU32,
     line_bytes: AtomicU32,
+    /// Rows of a full strip.
+    strip_lines: AtomicU32,
     /// The frame buffers: the first's address, the distance between two, their count, and the
     /// bytes of a frame.
     base: AtomicUsize,
@@ -318,6 +322,7 @@ static STREAM: StreamParams = StreamParams {
     format: AtomicU32::new(0),
     height: AtomicU32::new(0),
     line_bytes: AtomicU32::new(0),
+    strip_lines: AtomicU32::new(0),
     base: AtomicUsize::new(0),
     stride: AtomicUsize::new(0),
     count: AtomicU32::new(0),
@@ -387,8 +392,10 @@ static ABORT_ACK: AtomicU32 = AtomicU32::new(0);
 
 /// Writer: core 1, once per turn of its loop. Core 0 reports core 1 stalled when it stops.
 static HEARTBEAT: AtomicU32 = AtomicU32::new(0);
-/// Writer: core 1, once per turn of its loop: its `mcycle` then ([`age`]).
+/// Writer: core 1, once per turn of its loop: its `mcycle` then ([`now_cycles`]).
 static NOW: AtomicU32 = AtomicU32::new(0);
+/// Writer: core 1. What it is doing ([`Step`]), for the report of a stall.
+static STEP: AtomicU32 = AtomicU32::new(Step::Poll as u32);
 /// Writer: core 1. Frames begun without a free frame buffer (detected, not copied), and copies
 /// that failed (the channel's error or [`COPY_MAX_CYCLES`]).
 static NOT_COPIED: AtomicU32 = AtomicU32::new(0);
@@ -403,7 +410,7 @@ struct TrapRecord([AtomicU32; 4]);
 /// Word 0: 1 once core 1 trapped; 1: `mcause`; 2: `mepc`; 3: `mtval`.
 static TRAP: TrapRecord = TrapRecord([const { AtomicU32::new(0) }; 4]);
 
-/// The run's cycle limits and its autoload. Writer: core 0 ([`Core1::set_stream`]), only while
+/// The run's cycle limits. Writer: core 0 ([`Core1::set_stream`]), only while
 /// the strip path is stopped; the reader's start publishes them to core 1 (they are stored
 /// before the start's SeqCst run number, which core 1 loads before it uses them).
 struct Params {
@@ -413,8 +420,6 @@ struct Params {
     /// Cycles of sensor time per row, 15/16 of the mode's line time: a block finishes at least
     /// its rows' time after the block before it.
     row: AtomicU32,
-    /// 1: L1 data autoload (miss and hit) over each strip the detector reads.
-    autoload: AtomicU32,
     /// Cycles from the end of a strip's block within which the detector ends
     /// ([`StreamRun::budget_cycles`]).
     budget: AtomicU32,
@@ -426,7 +431,6 @@ struct Params {
 static PARAMS: Params = Params {
     late: AtomicU32::new(u32::MAX),
     row: AtomicU32::new(0),
-    autoload: AtomicU32::new(0),
     budget: AtomicU32::new(u32::MAX),
     step: AtomicU32::new(0),
 };
@@ -552,6 +556,8 @@ impl Core1 {
         );
         s.height.store(u32::from(run.height), Ordering::Relaxed);
         s.line_bytes.store(run.line_bytes, Ordering::Relaxed);
+        s.strip_lines
+            .store(u32::from(run.strip_lines), Ordering::Relaxed);
         s.base.store(run.frames.base, Ordering::Relaxed);
         s.stride.store(run.frames.stride, Ordering::Relaxed);
         s.count.store(
@@ -570,7 +576,6 @@ impl Core1 {
         let row = u32::from(run.width) * STEP_CYCLES_PER_PIXEL;
         let skip = run.line_bytes * u32::from(run.strip_lines) * SKIP_CYCLES_PER_BYTE;
         p.step.store(row.max(skip), Ordering::Relaxed);
-        p.autoload.store(u32::from(run.autoload), Ordering::Relaxed);
     }
 
     /// The detection settings of the stream job's next frames (any time; a frame takes them
@@ -650,14 +655,10 @@ pub struct StreamRun {
     /// Cycles after which a strip counts as late.
     pub late_cycles: u32,
     /// Cycles from the end of a strip's block (as [`strip_bound`] bounds it) within which the
-    /// detector must end: the ring's hold ((strips - 1) strip periods) less a margin for the
-    /// copy's end and the release. The detector starts no step later than this less its
-    /// longest step ([`STEP_CYCLES_PER_PIXEL`]); stopped short, it stops for the rest of the
-    /// frame ([`FrameResult::cut`]), which is still copied.
+    /// detector must be off the strip: the ring's hold ((strips - 1) strip periods) less a margin
+    /// for the copy's end and the release. The detector starts no step later than this less its
+    /// longest step ([`STEP_CYCLES_PER_PIXEL`]); stopped short, it goes on from the frame buffer.
     pub budget_cycles: u32,
-    /// L1 data autoload over each strip the detector reads: core 0 must have given the
-    /// autoload registers to core 1 (module docs).
-    pub autoload: bool,
     /// Core 0's number for the run, echoed in its results ([`FrameResult::run`]).
     pub run: u32,
 }
@@ -680,12 +681,10 @@ pub struct StreamDetect {
     pub serial: u32,
 }
 
-/// Cycles since core 1's `mcycle` read `then` (a [`FrameResult::queued_at`]), as of core 1's
-/// last loop turn (at most one strip's or one blob's work late, 10 us when idle). 0 if `then`
-/// is later than that turn (a strip's bound can be, by up to one poll).
-pub fn age(then: u32) -> u32 {
-    let d = NOW.load(Ordering::Relaxed).wrapping_sub(then);
-    if (d as i32) < 0 { 0 } else { d }
+/// Core 1's `mcycle` at its last loop turn: late by at most what it does in a turn, 10 us
+/// when idle. The counter its times are on ([`FrameResult::queued_at`]).
+pub fn now_cycles() -> u32 {
+    NOW.load(Ordering::Relaxed)
 }
 
 /// Gives frame buffer `index` to the stream job (core 0: every buffer once at the start,
@@ -726,7 +725,7 @@ pub struct LiveFrame {
     /// Its frame buffer, which the encode holds until [`release_encoder`].
     pub buffer: u8,
     /// Core 1's `mcycle` at the first band fed, at the last, and the last strip's bound (the
-    /// frame's capture time, as [`FrameResult::queued_at`]); see [`age`].
+    /// frame's capture time, as [`FrameResult::queued_at`]); on [`now_cycles`]'s counter.
     pub first_feed: u32,
     pub last_feed: u32,
     pub capture: u32,
@@ -743,6 +742,14 @@ pub fn live_frame() -> LiveFrame {
         last_feed: l.last_feed.load(Ordering::Relaxed),
         capture: l.capture.load(Ordering::Relaxed),
     }
+}
+
+/// What core 1 is doing.
+pub(crate) fn step() -> Step {
+    use Step::{Detect, End, Feed, Measure, Poll, Release, Strip};
+    let steps = [Poll, Strip, Detect, Release, Feed, End, Measure];
+    let now = STEP.load(Ordering::Relaxed) as usize;
+    steps.get(now).copied().unwrap_or(Poll)
 }
 
 /// Core 1's heartbeat (turns of its loop).
@@ -852,8 +859,10 @@ struct Asm {
     buffer: u8,
     /// Every copy so far completed.
     copy_ok: bool,
-    /// Detection on, with these settings ([`DETECT`] at the first strip).
+    /// Detection on, with these settings ([`DETECT`] at the first strip), and no row lost yet.
     detect: bool,
+    /// The rows copied, and those detected.
+    rows: Rows,
     /// Detection was on at the first strip: the background sample takes every strip of the
     /// frame, also those after a cut, so a cut frame still has its background.
     sample: bool,
@@ -869,8 +878,9 @@ struct Asm {
     start: u32,
     /// `mcycle` at the detector's start on the frame's first strip (row 0).
     first_start: u32,
-    /// The hold of the frame's last strip, from its bound to its release.
+    /// The hold of the frame's last strip, from its bound to its release, and that bound.
     last_hold: u32,
+    captured: u32,
     hold_total: u32,
     detect_max: u32,
     copy_wait_total: u32,
@@ -881,6 +891,15 @@ struct Asm {
     jpeg: Jpeg,
     /// Longest [`feed_jpeg`] call of the frame, cycles.
     feed_max: u32,
+}
+
+impl Asm {
+    /// The detector's time `d` on some of its rows.
+    fn detected(&mut self, d: &CpuDelta) {
+        self.cycles = self.cycles.wrapping_add(d.cycles);
+        self.instructions = self.instructions.wrapping_add(d.instructions);
+        self.detect_max = self.detect_max.max(d.cycles);
+    }
 }
 
 /// A frame's part in the live JPEG encode (`esp32p4_jpeg::live`).
@@ -952,16 +971,45 @@ fn run<S: Skip>(skip: &S, mut st: Core1State<'_>) -> ! {
             stream_drop(&mut st);
             ABORT_ACK.store(abort, Ordering::Release);
         }
+        at(Step::Poll);
         let strip = match reader.as_mut() {
             Some(r) => r.poll(),
             None => None,
         };
         match strip {
             Some(s) => stream_strip(skip, &mut st, s),
+            // Rows before blobs: a row lost may hold a marker, a blob not measured is a dim one.
+            None if catch_up(skip, &mut st) => {}
             None if st.pending.is_some() => refine_step(&mut st),
             None => pause(),
         }
     }
+}
+
+/// What core 1 is doing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub(crate) enum Step {
+    /// Its loop, or a look for the next strip.
+    Poll,
+    /// A strip: its copy started, sampled.
+    Strip,
+    /// The detector, on a strip or on the frame buffer.
+    Detect,
+    /// Waiting for a strip's copy, releasing the strip.
+    Release,
+    /// Feeding the JPEG encoder.
+    Feed,
+    /// Closing a frame.
+    End,
+    /// Measuring a blob.
+    Measure,
+}
+
+/// Notes that core 1 begins `step`.
+#[inline(always)]
+fn at(step: Step) {
+    STEP.store(step as u32, Ordering::Relaxed);
 }
 
 /// Waits [`POLL_GAP_CYCLES`].
@@ -1040,8 +1088,12 @@ fn drop_frame(a: &Asm) {
 
 /// The first strip of stream frame `frame`: its detection settings, a free frame buffer (if
 /// any; else the frame is detected but not copied), the detector and the background sample
-/// begun. A frame still open is abandoned.
+/// begun. The frame before, if the detector is still behind with it, ends with the rows detected;
+/// one whose strips did not all come is abandoned.
 fn stream_begin(st: &mut Core1State<'_>, frame: u32) {
+    if st.asm.as_ref().is_some_and(|a| a.rows.whole()) {
+        stream_end(st);
+    }
     if let Some(a) = st.asm.take() {
         drop_frame(&a);
     }
@@ -1083,6 +1135,10 @@ fn stream_begin(st: &mut Core1State<'_>, frame: u32) {
         buffer,
         copy_ok: true,
         detect,
+        rows: Rows::new(
+            STREAM.height.load(Ordering::Relaxed) as u16,
+            STREAM.strip_lines.load(Ordering::Relaxed) as u16,
+        ),
         sample: detect,
         serial,
         threshold,
@@ -1096,6 +1152,7 @@ fn stream_begin(st: &mut Core1State<'_>, frame: u32) {
         start: 0,
         first_start: 0,
         last_hold: 0,
+        captured: 0,
         hold_total: 0,
         detect_max: 0,
         copy_wait_total: 0,
@@ -1106,9 +1163,126 @@ fn stream_begin(st: &mut Core1State<'_>, frame: u32) {
     });
 }
 
-/// One strip of the stream job: the copy into the frame's buffer started, the detector and
-/// the background sample on the strip meanwhile, the copy waited for, the release check, and
-/// after the last strip the frame's end ([`stream_end`]).
+/// When the detector stops taking rows ([`detect`]).
+struct Until<'a, 's> {
+    /// The `mcycle` its time counts from, and how long after it the last row may be started.
+    since: u32,
+    limit: u32,
+    /// The strip being copied, by whom, and how long after `since` its end is worth a look (a
+    /// register read).
+    copy: Option<(&'a mut DmaCopy<'static>, &'a StripRef<'s>)>,
+    look: u32,
+    /// It stops when the copy ends, too.
+    copy_only: bool,
+    /// The copy's end, once seen, and whether the strip was intact right after: then the frame
+    /// buffer holds the strip's rows whatever the DMA writes into the strip later.
+    end: Option<Result<(), CopyError>>,
+    intact: bool,
+}
+
+impl Until<'_, '_> {
+    /// Asked before each row.
+    #[inline(always)]
+    fn now(&mut self) -> bool {
+        let age = cycles().wrapping_sub(self.since);
+        if self.end.is_none()
+            && age > self.look
+            && let Some((c, s)) = self.copy.as_mut()
+        {
+            self.end = c.poll();
+            self.intact = self.end == Some(Ok(())) && s.intact();
+        }
+        age > self.limit || self.copy_only && self.end.is_some()
+    }
+}
+
+/// The detector on `rows` (whole rows, the first being row `first`) until `until`; returns the
+/// rows it took. The one place that calls it: each other one would have the detector once more in RAM.
+#[inline(never)]
+fn detect<S: Skip>(
+    skip: &S,
+    det: &mut DefaultDetector,
+    rows: &[u8],
+    first: u16,
+    until: &mut Until<'_, '_>,
+) -> u16 {
+    at(Step::Detect);
+    det.push_rows_until(skip, rows, first, || until.now()) as u16
+}
+
+/// The detector on the rows of frame `a` it is behind with, from the frame buffer, at most one
+/// strip's and until `until`. `false` if it is not behind.
+fn detect_copied<S: Skip>(
+    skip: &S,
+    det: &mut DefaultDetector,
+    a: &mut Asm,
+    until: &mut Until<'_, '_>,
+) -> bool {
+    let Some((first, rows)) = a.rows.behind() else {
+        return false;
+    };
+    let row = STREAM.line_bytes.load(Ordering::Relaxed) as usize;
+    let base = buffer_addr(a.buffer);
+    if let Some((from, n)) = a.rows.refresh() {
+        // The copies wrote PSRAM behind the caches. Whole cache lines: one that also holds the
+        // first bytes of a row not copied yet is dropped again with that row.
+        let line = esp32p4_cache::line_size(base);
+        let start = (base + usize::from(from) * row) & !(line - 1);
+        let end = (base + usize::from(from + n) * row + line - 1) & !(line - 1);
+        esp32p4_cache::invalidate(start, end - start);
+    }
+    // SAFETY: rows of the frame buffer claimed for this frame (`FREE`), their copies complete
+    // (`Rows::copied_to`) and their lines dropped since; nobody writes them until it is given back.
+    let data = unsafe {
+        core::slice::from_raw_parts(
+            (base + usize::from(first) * row) as *const u8,
+            usize::from(rows) * row,
+        )
+    };
+    let taken = detect(skip, det, data, first, until);
+    a.rows.took(taken);
+    true
+}
+
+/// How long after a strip's block ended the detector may still start a row on it: its next step
+/// (one row's worst case, or one skip over the rest of the strip) then ends within the budget.
+fn last_start() -> u32 {
+    let budget = PARAMS.budget.load(Ordering::Relaxed);
+    budget.saturating_sub(PARAMS.step.load(Ordering::Relaxed))
+}
+
+/// Between two strips: the detector on the rows it is behind with ([`detect_copied`]), and the
+/// frame's end once it is through a whole one. `false` if it is not behind. A strip that comes
+/// meanwhile waits no longer than the detector may hold one.
+#[inline(never)]
+fn catch_up<S: Skip>(skip: &S, st: &mut Core1State<'_>) -> bool {
+    let Some(a) = st.asm.as_mut().filter(|a| a.detect) else {
+        return false;
+    };
+    let t0 = CpuSample::now();
+    let mut until = Until {
+        since: t0.cycles,
+        limit: last_start(),
+        copy: None,
+        look: 0,
+        copy_only: false,
+        end: None,
+        intact: false,
+    };
+    if !detect_copied(skip, st.det, a, &mut until) {
+        return false;
+    }
+    a.detected(&CpuSample::now().since(&t0));
+    if a.rows.whole() && a.rows.done() {
+        stream_end(st);
+    }
+    true
+}
+
+/// One strip of the stream job: the copy into the frame's buffer started, the background sample and
+/// the detector meanwhile (on the strip, or on the rows it is behind with), the copy waited for, the
+/// release check, and after the last strip the frame's end ([`stream_end`]) unless the detector
+/// is still behind.
 #[inline(never)]
 fn stream_strip<S: Skip>(skip: &S, st: &mut Core1State<'_>, s: StripRef<'_>) {
     let queued_at = strip_bound(&mut st.bound, &s);
@@ -1127,6 +1301,7 @@ fn stream_strip<S: Skip>(skip: &S, st: &mut Core1State<'_>, s: StripRef<'_>) {
         let _ = s.release();
         return;
     };
+    at(Step::Strip);
     let t0 = CpuSample::now();
     a.start = a.start.max(t0.cycles.wrapping_sub(queued_at));
     if s.first_row() == 0 {
@@ -1152,49 +1327,40 @@ fn stream_strip<S: Skip>(skip: &S, st: &mut Core1State<'_>, s: StripRef<'_>) {
             bump(&COPY_ERRORS, 1);
         }
     }
-    // The copy's end, once seen (while the detector runs, between its rows, or after it), and
-    // whether the strip was intact right after: then the frame buffer holds the strip's rows
-    // whatever the DMA writes into the strip later.
-    let mut copy_end = None;
-    let mut copy_intact = false;
-    if a.detect {
-        let autoload = PARAMS.autoload.load(Ordering::Relaxed) != 0;
-        if autoload {
-            autoload_on(&s);
-        }
-        let budget = PARAMS.budget.load(Ordering::Relaxed);
-        // The strip must be released within the budget: the detector stops at a row boundary
-        // once its next step (one row's worst case, or one skip over the rest of the strip)
-        // could end past it; the rest of the frame is then copied and sampled only.
-        let last_start = budget.saturating_sub(PARAMS.step.load(Ordering::Relaxed));
-        // The background sample first, over the whole strip.
-        sample_strip(&s, hist);
-        let rows = det.push_rows_until(skip, &s, s.first_row(), || {
-            let age = cycles().wrapping_sub(queued_at);
-            // No lap before the budget: the copy's end is worth a look (a register read) only
-            // once the strip is past half of it, for a detector that might still overrun.
-            if copying
-                && copy_end.is_none()
-                && age > budget / 2
-                && let Some(c) = copy.as_mut()
-            {
-                copy_end = c.poll();
-                copy_intact = copy_end == Some(Ok(())) && s.intact();
-            }
-            age > last_start
-        });
-        if rows < usize::from(s.rows()) {
-            a.detect = false;
-            a.cut = true;
-        }
-        if autoload {
-            prefetch::autoload_disable(Level::L1Data);
-        }
-    } else if a.sample {
-        // Cut: the background sample goes on over the rest of the frame (cheap: a sparse
-        // sample), so the automatic threshold sees a cut frame's background too.
+    // The background sample goes on over the rest of a cut frame (cheap: a sparse sample), so the
+    // automatic threshold sees its background too.
+    if a.sample {
         sample_strip(&s, hist);
     }
+    let mut copy_end = None;
+    let mut copy_intact = false;
+    // The detector reads the strip itself.
+    let direct = a.detect && a.rows.at_strip(s.first_row());
+    if a.detect {
+        let mut until = Until {
+            since: queued_at,
+            limit: last_start(),
+            copy: copy.as_mut().filter(|_| copying).map(|c| (c, &s)),
+            // On the strip, no lap before the budget: its copy's end is worth a look only for a
+            // detector that might still overrun.
+            look: if direct {
+                PARAMS.budget.load(Ordering::Relaxed) / 2
+            } else {
+                0
+            },
+            copy_only: !direct,
+            end: None,
+            intact: false,
+        };
+        if direct {
+            let rows = detect(skip, det, &s, s.first_row(), &mut until);
+            a.rows.took(rows);
+        } else if copying {
+            detect_copied(skip, det, a, &mut until);
+        }
+        (copy_end, copy_intact) = (until.end, until.intact);
+    }
+    at(Step::Release);
     let d = CpuSample::now().since(&t0);
     let w0 = cycles();
     if copying
@@ -1208,18 +1374,25 @@ fn stream_strip<S: Skip>(skip: &S, st: &mut Core1State<'_>, s: StripRef<'_>) {
         a.copy_ok = false;
         bump(&COPY_ERRORS, 1);
     }
-    let wait = cycles().wrapping_sub(w0);
-    let last = s.is_last();
     // Rows of the frame in its buffer once this strip's copy is in (the strip is gone after
     // its release).
     let copied = s.first_row() + s.rows();
+    if copying && a.copy_ok {
+        a.rows.copied_to(copied);
+    }
+    if a.detect && a.rows.lost(copied) {
+        a.detect = false;
+        a.cut = true;
+    }
+    let wait = cycles().wrapping_sub(w0);
+    let last = s.is_last();
     let kept = if copy_intact {
         match s.release_copied() {
             Released::Intact => true,
             Released::Lapped => {
                 // The copy is the strip's, the detector's reads after its check may not be:
                 // the frame goes on without detection.
-                if a.detect {
+                if direct && a.detect {
                     a.detect = false;
                     a.cut = true;
                 }
@@ -1233,9 +1406,7 @@ fn stream_strip<S: Skip>(skip: &S, st: &mut Core1State<'_>, s: StripRef<'_>) {
     let hold = cycles().wrapping_sub(queued_at);
     a.strips = a.strips.wrapping_add(1);
     if a.detect {
-        a.cycles = a.cycles.wrapping_add(d.cycles);
-        a.instructions = a.instructions.wrapping_add(d.instructions);
-        a.detect_max = a.detect_max.max(d.cycles);
+        a.detected(&d);
     }
     a.worst = a.worst.max(hold);
     a.hold_total = a.hold_total.wrapping_add(hold);
@@ -1251,14 +1422,32 @@ fn stream_strip<S: Skip>(skip: &S, st: &mut Core1State<'_>, s: StripRef<'_>) {
         return;
     }
     if matches!(a.jpeg, Jpeg::Unbound | Jpeg::Bound) {
+        at(Step::Feed);
         let t = cycles();
         feed_jpeg(a, copied, last, queued_at);
         a.feed_max = a.feed_max.max(cycles().wrapping_sub(t));
     }
     if last {
-        a.last_hold = hold;
-        stream_end(st, queued_at);
+        (a.last_hold, a.captured) = (hold, queued_at);
+        let behind = a.detect && !a.rows.done();
+        if pending_out(st) && !behind {
+            stream_end(st);
+        }
     }
+}
+
+/// The next frame ended: the frame still waiting for its spots goes out with those measured so far,
+/// the rest counted as dropped by core 0. Measuring them all first would hold the strips to come
+/// past their budget. `false` if core 0 asks for an abort, which drops both frames.
+fn pending_out(st: &mut Core1State<'_>) -> bool {
+    if st.pending.is_some() {
+        if ABORT_REQ.load(Ordering::Acquire) != ABORT_ACK.load(Ordering::Relaxed) {
+            return false;
+        }
+        st.pending = None;
+        publish(st);
+    }
+    true
 }
 
 /// Feeds the live JPEG encode (`esp32p4_jpeg::live`) frame `a`'s rows copied so far (up to
@@ -1355,27 +1544,17 @@ fn strip_bound(prev: &mut Option<u32>, s: &StripRef<'_>) -> u32 {
     b
 }
 
-/// The stream frame's last strip was released: the frame waiting for its spots is finished
-/// first (unless core 0 asks for an abort); then a result slot, `finish`, the background, the
-/// copied frame's lines invalidated, and the spots measured one per loop turn
-/// ([`refine_step`]) or the result published at once (nothing to measure).
+/// The end of a stream frame whose last strip was released, with every row detected or no time left
+/// for the others: a result slot, `finish`, the background, the copied frame's lines invalidated,
+/// and the spots measured one per loop turn ([`refine_step`]) or the result published at once
+/// (nothing to measure). No other frame waits for its spots ([`pending_out`]).
 #[inline(never)]
-fn stream_end(st: &mut Core1State<'_>, queued_at: u32) {
+fn stream_end(st: &mut Core1State<'_>) {
     let Some(a) = st.asm.take() else {
         return;
     };
-    if st.pending.is_some() {
-        if ABORT_REQ.load(Ordering::Acquire) != ABORT_ACK.load(Ordering::Relaxed) {
-            // The loop's abort drops the waiting frame.
-            drop_frame(&a);
-            return;
-        }
-        // The frame before still has blobs to measure (strips came back to back since):
-        // it goes out with the spots measured so far, the rest counted as dropped by core 0.
-        // Measuring them all here would hold the next frame's strips past their budget.
-        st.pending = None;
-        publish(st);
-    }
+    at(Step::End);
+    let queued_at = a.captured;
     let buffer = if a.copy_ok {
         a.buffer
     } else {
@@ -1422,8 +1601,8 @@ fn stream_end(st: &mut Core1State<'_>, queued_at: u32) {
     r.frame = a.frame;
     r.run = STREAM.run.load(Ordering::Relaxed);
     r.buffer = buffer;
-    r.detected = a.detect;
-    r.cut = a.cut;
+    r.detected = a.detect && a.rows.detected() > 0;
+    r.cut = a.cut || a.detect && !a.rows.done();
     r.serial = a.serial;
     r.strips = a.strips;
     r.late_strips = a.late;
@@ -1479,12 +1658,21 @@ fn stream_end(st: &mut Core1State<'_>, queued_at: u32) {
     publish(st);
 }
 
-/// Publishes the reserved result.
+/// Publishes the reserved result, and raises core 0's interrupt for it ([`crate::result_ready`]):
+/// one register write. esp-hal's `raise` would wait for the interrupt to show, which core 0 may
+/// already have cleared.
 fn publish(st: &mut Core1State<'_>) {
+    let now = cycles();
     if let Some(r) = st.out.reserved() {
-        r.ready = cycles().wrapping_sub(r.queued_at);
+        r.ready = now.wrapping_sub(r.queued_at);
     }
     st.out.commit();
+    fence(Ordering::SeqCst);
+    // SAFETY: the register only raises this interrupt, which is this crate's alone
+    // (`monitor::watch_results`).
+    unsafe { &*esp32p4::HP_SYS::ptr() }
+        .cpu_intr_from_cpu(RESULT_INTERRUPT)
+        .write(|w| w.cpu_intr().set_bit());
 }
 
 /// The brightest kept blob left of the frame waiting for its spots measured on the frame
@@ -1496,6 +1684,7 @@ fn refine_step(st: &mut Core1State<'_>) {
         *pending = None;
         return;
     };
+    at(Step::Measure);
     let t0 = cycles();
     let n = usize::from(r.spot_count);
     let blobs = r.blobs.get(..usize::from(r.blob_count)).unwrap_or(&[]);
@@ -1525,28 +1714,6 @@ fn refine_step(st: &mut Core1State<'_>) {
         *pending = None;
         publish(st);
     }
-}
-
-/// The L1 data autoload (miss and hit, ascending) over `strip` and nothing else.
-#[inline(always)]
-fn autoload_on(strip: &[u8]) {
-    prefetch::autoload_configure(
-        Level::L1Data,
-        &Autoload {
-            trigger: Trigger::MissHit,
-            order: Order::Ascending,
-            sections: [
-                Some(Section {
-                    addr: strip.as_ptr() as usize,
-                    len: strip.len(),
-                }),
-                None,
-                None,
-                None,
-            ],
-        },
-    );
-    prefetch::autoload_enable(Level::L1Data);
 }
 
 /// The background sample (`espion_vision::auto`) of one strip of the stream run's format into

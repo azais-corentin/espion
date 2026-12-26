@@ -1,12 +1,15 @@
 //! The send task: the only sender on the camera port. Answers go first, through the
 //! socket; then the `FrameBlobs` datagrams; the frame in flight (a raw frame or a JPEG file)
-//! goes out chunk by chunk on the protocol's grid. Blobs and chunks go beside smoltcp ([`chunk`]): `espion_proto` writes the header into a
-//! TX descriptor's buffer and PIE copies the bytes from PSRAM after it. Until a frame from the
-//! peer was received (its MAC unknown), they go through the socket.
+//! goes out chunk by chunk on the protocol's grid. Blobs and chunks go beside smoltcp ([`chunk`]):
+//! `espion_proto` writes the header into a TX descriptor's buffer and PIE copies the bytes from
+//! PSRAM after it. Until a frame from the peer was received (its MAC unknown), they go through the
+//! socket.
 //!
 //! **The host's bandwidth limit** (`StreamSettings::max_kbps`): each chunk waits for its turn
 //! ([`Pacer`]). Several boards share the host's link, and none of them sees the others: the
-//! host gives each its share. Answers and blobs do not wait, also while a chunk does.
+//! host gives each its share. Answers and blobs do not wait, also while a chunk does. Nor do they
+//! wait behind a burst of chunks on the TX ring, which nothing overtakes: under a limit, a chunk
+//! goes there only once the one before it has left ([`wire_us`]).
 
 use core::cell::RefCell;
 use core::future::{Future, poll_fn};
@@ -20,6 +23,7 @@ use embassy_time::{Instant, Timer};
 use esp32p4_pie::Pie;
 use espion_proto::cam::{
     CAM_PORT, CHUNK_MAX, CHUNK_OVERHEAD_MAX, FrameChunk, FrameTiming, MAX_DATAGRAM, Pacer, Span,
+    WIRE_OVERHEAD,
 };
 use static_cell::ConstStaticCell;
 
@@ -36,6 +40,13 @@ struct Sender {
     blobs: BlobsRx,
     blobs_buf: &'static mut [u8; MAX_DATAGRAM],
     pacer: Pacer,
+    /// When the last chunk has left the board, µs since boot.
+    wire_free_us: u64,
+}
+
+/// How long a datagram of `payload` bytes is on the board's link (100 Mbit/s), µs.
+const fn wire_us(payload: usize) -> u64 {
+    ((payload + WIRE_OVERHEAD) as u64 * 8).div_ceil(100)
 }
 
 #[allow(
@@ -56,6 +67,7 @@ pub(super) async fn task(
         blobs,
         blobs_buf: BLOBS_BUF.take(),
         pacer: Pacer::new(),
+        wire_free_us: 0,
     };
     loop {
         match select3(RESPONSES.receive(), BLOBS_READY.wait(), JOB.wait()).await {
@@ -145,8 +157,8 @@ impl Sender {
         SEND_BUSY_US.fetch_add(start.elapsed().as_micros() as u32, Ordering::Relaxed);
     }
 
-    /// Waits until the bandwidth limit lets the next chunk go, sending answers and blobs as they
-    /// come.
+    /// Waits until the bandwidth limit lets the next chunk go, and under one until the chunk before
+    /// has left the board; sends answers and blobs as they come.
     #[allow(
         clippy::large_stack_frames,
         reason = "polled inside the send task's future, see `task`"
@@ -160,7 +172,11 @@ impl Sender {
                 self.send_blobs().await;
             }
             let kbps = shared(|s| s.stream.max_kbps);
-            let wait = self.pacer.wait_us(Instant::now().as_micros(), kbps);
+            let now = Instant::now().as_micros();
+            let mut wait = self.pacer.wait_us(now, kbps);
+            if kbps != 0 {
+                wait = wait.max(self.wire_free_us.saturating_sub(now));
+            }
             if wait == 0 {
                 return;
             }
@@ -215,7 +231,9 @@ impl Sender {
                 give_up(job);
                 return;
             }
-            self.pacer.sent(now.as_micros(), n + CHUNK_OVERHEAD_MAX);
+            let bytes = n + CHUNK_OVERHEAD_MAX;
+            self.pacer.sent(now.as_micros(), bytes);
+            self.wire_free_us = now.as_micros() + wire_us(bytes);
             count_datagram();
             offset += n as u32;
             if !job.high_bits {
