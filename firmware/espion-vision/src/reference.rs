@@ -11,59 +11,11 @@ use crate::{Blob, LEVELS, SPLIT_DEN, SPLIT_MIN_AREA, SPLIT_NUM};
 /// column in that row. `Blob::peak` is the brightest value shifted right by `peak_shift`
 /// (2 for 10-bit values).
 pub(crate) fn flood<T: Copy + Into<u32>>(f: &[T], w: usize, t: u32, peak_shift: u32) -> Vec<Blob> {
-    let h = f.len() / w;
-    let px = |p: usize| f[p].into();
-    let mut seen = vec![false; w * h];
-    let mut stack = Vec::new();
-    let mut found = Vec::new();
-    for start in 0..w * h {
-        if seen[start] || px(start) < t {
-            continue;
-        }
-        let (mut area, mut sw, mut sx, mut sy, mut peak) = (0u32, 0u64, 0u64, 0u64, 0);
-        // The leftmost pixel of the last row: (row, column).
-        let mut last = (start / w, start % w);
-        seen[start] = true;
-        stack.push(start);
-        while let Some(p) = stack.pop() {
-            let (x, y, v) = (p % w, p / w, px(p));
-            area += 1;
-            sw += v as u64;
-            sx += v as u64 * x as u64;
-            sy += v as u64 * y as u64;
-            peak = peak.max(v);
-            if y > last.0 || (y == last.0 && x < last.1) {
-                last = (y, x);
-            }
-            for ny in y.saturating_sub(1)..=(y + 1).min(h - 1) {
-                for nx in x.saturating_sub(1)..=(x + 1).min(w - 1) {
-                    let q = ny * w + nx;
-                    if !seen[q] && px(q) >= t {
-                        seen[q] = true;
-                        stack.push(q);
-                    }
-                }
-            }
-        }
-        let q5 = |s: u64| ((s * 32 + sw / 2) / sw) as u16;
-        let blob = Blob {
-            x: q5(sx),
-            y: q5(sy),
-            area: area as u16,
-            peak: (peak >> peak_shift) as u8,
-            sigma: sigma(sw, area, peak, t, 0),
-        };
-        found.push((last, blob));
-    }
+    let member: Vec<_> = f.iter().map(|&v| (v.into() >= t).then_some(t)).collect();
+    let (nodes, _) = components(f, w, &member, (t, 0), 0, peak_shift);
+    let mut found: Vec<_> = nodes.into_iter().map(|n| (n.last, n.blob)).collect();
     found.sort_unstable_by_key(|&(last, _)| last);
     found.into_iter().map(|(_, b)| b).collect()
-}
-
-/// `Blob::sigma` of a component cut at `t` above the background `bg`: its pixels sum to
-/// `sw`, `area` of them, the brightest `peak`.
-fn sigma(sw: u64, area: u32, peak: u32, t: u32, bg: u32) -> u16 {
-    let flux = (sw as u32).saturating_sub(bg.saturating_mul(area));
-    crate::spot_sigma(flux, (peak - t).max((peak - bg) / 4))
 }
 
 /// A component of one threshold of a split frame.
@@ -71,19 +23,23 @@ struct Node {
     area: u32,
     /// Brightest value.
     peak: u32,
+    /// The leftmost pixel of the last row: (row, column).
+    last: (usize, usize),
     blob: Blob,
     /// The components of the next threshold inside it.
     inside: Vec<usize>,
 }
 
-/// The components of the pixels of `member` (the pixels the detector takes as `>= t`) and
-/// each pixel's component (`usize::MAX`: none); their blobs are cut at `t` above the
-/// background `bg`.
+/// The components of the pixels of `member` (the pixels the detector takes as `>= t`, each with
+/// the threshold its weight is counted from: `t`, or a lower one in a run taken whole) and
+/// each pixel's component (`usize::MAX`: none); their blobs are cut at `t`, threshold `k`, above
+/// the background `bg`.
 fn components<T: Copy + Into<u32>>(
     f: &[T],
     w: usize,
-    member: &[bool],
+    member: &[Option<u32>],
     (t, bg): (u32, u32),
+    k: usize,
     peak_shift: u32,
 ) -> (Vec<Node>, Vec<usize>) {
     let h = f.len() / w;
@@ -92,40 +48,60 @@ fn components<T: Copy + Into<u32>>(
     let mut stack = Vec::new();
     let mut nodes = Vec::new();
     for start in 0..w * h {
-        if of[start] != usize::MAX || !member[start] {
+        if of[start] != usize::MAX || member[start].is_none() {
             continue;
         }
         let (mut area, mut sw, mut sx, mut sy, mut peak) = (0u32, 0u64, 0u64, 0u64, 0);
+        let mut light = 0;
+        let mut last = (start / w, start % w);
+        let (mut left, mut right) = (w, 0);
         of[start] = nodes.len();
         stack.push(start);
         while let Some(p) = stack.pop() {
             let (x, y, v) = (p % w, p / w, px(p));
             area += 1;
-            sw += v as u64;
-            sx += v as u64 * x as u64;
-            sy += v as u64 * y as u64;
+            let weight = u64::from(v + 1 - member[p].unwrap());
+            sw += weight;
+            sx += weight * x as u64;
+            sy += weight * y as u64;
+            light += v - bg;
             peak = peak.max(v);
+            (left, right) = (left.min(x), right.max(x));
+            if y > last.0 || (y == last.0 && x < last.1) {
+                last = (y, x);
+            }
             for ny in y.saturating_sub(1)..=(y + 1).min(h - 1) {
                 for nx in x.saturating_sub(1)..=(x + 1).min(w - 1) {
                     let q = ny * w + nx;
-                    if of[q] == usize::MAX && member[q] {
+                    if of[q] == usize::MAX && member[q].is_some() {
                         of[q] = nodes.len();
                         stack.push(q);
                     }
                 }
             }
         }
-        let q5 = |s: u64| ((s * 32 + sw / 2) / sw).min(u16::MAX as u64) as u16;
+        let centre = |s: u64| ((s * 256 + sw / 2) / sw) as u32;
+        // The first pixel of a component in raster order is in its first row.
+        let top = start / w;
         let blob = Blob {
-            x: q5(sx),
-            y: q5(sy),
+            x: centre(sx),
+            y: centre(sy),
+            light,
             area: area.min(u16::MAX as u32) as u16,
+            sigma: crate::spot_sigma(light, (peak.saturating_sub(t)).max((peak - bg) / 4)),
+            background: bg as u16,
+            level: t as u16,
+            left: left as u16,
+            top: top as u16,
+            cols: (right - left + 1).min(255) as u8,
+            rows: (last.0 - top + 1).min(255) as u8,
             peak: (peak >> peak_shift) as u8,
-            sigma: sigma(sw, area, peak, t, bg),
+            piece: k > 0,
         };
         nodes.push(Node {
             area,
             peak,
+            last,
             blob,
             inside: Vec::new(),
         });
@@ -150,12 +126,13 @@ fn thresholds(t: u32, bg: u32, max: u32) -> Vec<u32> {
 /// the frame's threshold are exact. In each row, threshold by threshold and left to right,
 /// a run of one threshold that reaches the next is read again while the pixels read again
 /// in the row stay within the row's pixels; a longer run counts whole for the next
-/// threshold.
-fn members<T: Copy + Into<u32>>(f: &[T], w: usize, thresholds: &[u32]) -> Vec<Vec<bool>> {
-    let mut members = vec![vec![false; f.len()]; thresholds.len()];
+/// threshold, its weights as they were. Each pixel taken comes with the threshold its weight is
+/// counted from.
+fn members<T: Copy + Into<u32>>(f: &[T], w: usize, thresholds: &[u32]) -> Vec<Vec<Option<u32>>> {
+    let mut members = vec![vec![None; f.len()]; thresholds.len()];
     for (y, row) in f.chunks_exact(w).enumerate() {
         for (x, &v) in row.iter().enumerate() {
-            members[0][y * w + x] = v.into() >= thresholds[0];
+            members[0][y * w + x] = (v.into() >= thresholds[0]).then_some(thresholds[0]);
         }
         let mut room = w;
         for k in 1..thresholds.len() {
@@ -163,15 +140,18 @@ fn members<T: Copy + Into<u32>>(f: &[T], w: usize, thresholds: &[u32]) -> Vec<Ve
             let (below, this) = (&below[k - 1][y * w..][..w], &mut this[0][y * w..][..w]);
             let mut x = 0;
             while x < w {
-                let len = below[x..].iter().take_while(|&&m| m == below[x]).count();
+                let len = below[x..]
+                    .iter()
+                    .take_while(|m| m.is_some() == below[x].is_some());
+                let len = len.count();
                 let run = &row[x..x + len];
-                if below[x] && run.iter().any(|&v| v.into() >= thresholds[k]) {
+                if below[x].is_some() && run.iter().any(|&v| v.into() >= thresholds[k]) {
                     if len > room {
-                        this[x..x + len].fill(true);
+                        this[x..x + len].copy_from_slice(&below[x..x + len]);
                     } else {
                         room -= len;
                         for (m, &v) in this[x..x + len].iter_mut().zip(run) {
-                            *m = v.into() >= thresholds[k];
+                            *m = (v.into() >= thresholds[k]).then_some(thresholds[k]);
                         }
                     }
                 }
@@ -199,14 +179,16 @@ pub(crate) fn split<T: Copy + Into<u32>>(
 ) -> (Vec<Blob>, bool) {
     let thresholds = thresholds(t, bg, max);
     let members = members(f, w, &thresholds);
-    let exact = members
-        .iter()
-        .zip(&thresholds)
-        .all(|(member, &t)| member.iter().zip(f).all(|(&m, &v)| m == (v.into() >= t)));
+    let exact = members.iter().zip(&thresholds).all(|(member, &t)| {
+        member
+            .iter()
+            .zip(f)
+            .all(|(m, &v)| m.is_some() == (v.into() >= t))
+    });
     let mut levels: Vec<Vec<Node>> = Vec::new();
     let mut below: Vec<usize> = Vec::new();
     for (k, &t) in thresholds.iter().enumerate() {
-        let (nodes, of) = components(f, w, &members[k], (t, bg), peak_shift);
+        let (nodes, of) = components(f, w, &members[k], (t, bg), k, peak_shift);
         if k > 0 {
             // Each component lies in the one of the threshold below that holds its pixels.
             let mut holder = vec![usize::MAX; nodes.len()];

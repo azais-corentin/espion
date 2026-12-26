@@ -75,9 +75,10 @@ impl FrameDetector {
     }
 
     /// The blobs [`find`](Self::find) found in `raw` whose area is within `areas` (both
-    /// inclusive), each measured on the frame (centre, width and flux from `refine`; area and peak
+    /// inclusive), each measured (centre, width and flux from `refine`; area and peak
     /// from the threshold), into `out` (cleared), the brightest first, with ID 0: the tracker gives
-    /// the IDs. A blob whose measure ends on a brighter one's light is left out. Returns how
+    /// the IDs. One that is two touching markers is two blobs; one whose measure ends on a brighter
+    /// one's light, or that does not stand out of what is around it, is left out. Returns how
     /// many the area filter dropped.
     pub fn measure(
         &self,
@@ -94,24 +95,26 @@ impl FrameDetector {
         let mut order = Brightest::new();
         while let Some(i) = order.next(found, keep) {
             let b = &found[usize::from(i)];
-            let s = if raw10 {
+            let measured = if raw10 {
                 refine::refine_raw10(raw, c.width, c.height, b)
             } else {
                 refine::refine_raw8(raw, c.width, c.height, b)
             };
-            if order::same_light(&spots, &s) {
-                continue;
+            for s in measured.iter() {
+                if order::same_light(&spots, s) {
+                    continue;
+                }
+                spots.push(*s);
+                out.push(Blob {
+                    id: 0,
+                    x: s.x,
+                    y: s.y,
+                    width: s.width,
+                    flux: s.flux,
+                    area: b.area,
+                    peak: b.peak,
+                });
             }
-            spots.push(s);
-            out.push(Blob {
-                id: 0,
-                x: s.x,
-                y: s.y,
-                width: s.width,
-                flux: s.flux,
-                area: b.area,
-                peak: b.peak,
-            });
         }
         found.iter().filter(|b| !keep(b)).count()
     }

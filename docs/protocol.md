@@ -538,13 +538,17 @@ The fake camera, which detects whole frames, sends one strip of the frame's heig
   inside is that peak alone when it stands on a dim patch, such as a marker on a floor that
   reflects light: its peak at least 4 times the component's threshold above the background,
   and the component's `sigma` (its light over its peak's height, as under "Position") more than
-  5/4 of the peak's. `threshold` in `FrameBlobs` is the frame's own.
+  5/4 of the peak's or its area more than 3 times the peak's. `threshold` in `FrameBlobs` is the frame's own.
 - **Order**: the blobs are measured (below) the brightest first. When a frame has more than the board
   can measure before the next one ends, the dimmest are left out. A blob whose measure ends within
   a pixel of a brighter one's centre on both axes is that light again, and is left out.
 - **Position** (board and fake camera share `espion_vision::refine`, integer arithmetic, so
-  both give the same result for the same frame): for each blob, from its thresholded
-  centroid, an iterated Gaussian-weighted centroid on the frame. The window width comes from
+  both give the same result for the same frame). A blob is bright when its peak is at least 8 times
+  its threshold above the background, or saturated. Its centre is the centroid of its pixels, each
+  weighing what it has above the threshold; `width` is its light above the background over
+  its peak's height, as a Gaussian's sigma (a disc of radius R gives about R / √2); `flux` is that
+  light. A dim blob is measured on the frame: from its thresholded
+  centroid, an iterated Gaussian-weighted centroid. The window width comes from
   the blob's light above the background over its peak's height (a Gaussian's sigma whatever
   the threshold cut off), the window spans 4 widths each side, and the local background is the
   median of the pixels on a square just outside it. Each pixel weighs (value − background)
@@ -553,9 +557,13 @@ The fake camera, which detects whole frames, sends one strip of the frame's heig
   centre of any symmetric spot, whatever the threshold or the window width. `width` is the
   standard deviation of the Gaussian spot with the same Gaussian-weighted second moments
   (background-subtracted, the window's width and the pixel's own size removed); `flux` the
-  sum over the final window above the background. A spot within 4
+  sum over the final window above the background. A dim spot within 4
   widths of the frame's edge has its window clipped, so its centre may be biased towards the
-  inside.
+  inside. A dim blob wider than 4 px (its sigma) has the bright ones' measure.
+- **Touching markers**: a bright blob whose shape has a waist is two markers side by side, and is sent
+  as two blobs, each with its own centre, width and flux and with the `area` and `peak` of both.
+- **Left out**: a dim blob that is not above what is around it by as much as the threshold is above the
+  frame's background, such as the crest of a glow on the floor. It is not counted as dropped.
 - **Identities** (board and fake camera share `espion_vision::track`, integer arithmetic, so
   both give the same IDs for the same blobs): the board follows the blobs of every measured
   frame, whether a host polls or not, so no lost datagram and no host restart changes an

@@ -1,23 +1,23 @@
-//! Sub-pixel measurement of each blob on the frame: centre, width and flux, integer math
-//! only, `core` only, no heap.
+//! The spots of each blob: centre, width and flux, integer math only, `core` only, no heap.
 //!
-//! The detector's centroid weighs the pixels above the threshold only, so it is pulled
-//! towards the pixel centres (0.07 to 0.15 px of pixel locking) and every pixel crossing
-//! the threshold jumps it. The threshold only finds the blobs; [`refine_raw8`] and
-//! [`refine_raw10`] then measure each one on the frame:
+//! [`refine_raw8`] and [`refine_raw10`] read as little of the frame as the blob needs: on the
+//! board it lies in PSRAM, and core 1 cannot stop in the middle of a blob.
+//!
+//! - **Bright** (its peak at least [`BRIGHT`] times its threshold above the background, or
+//!   saturated): the detector's sums are its measure. The light the threshold cuts off is little, a
+//!   pixel that crosses the threshold weighs next to nothing, and a neighbour's light is not in
+//!   them. One that is not round may be two markers that touch (`touching`).
+//! - **Dim**: a crest of wide light that reaches the threshold is no spot. The blob must be above
+//!   what is around it by what its threshold is above the background. One with a sigma up to 4 px is
+//!   then measured on the frame, below; in a wider one the threshold's bias is lost in its size, and
+//!   the sums do.
+//!
+//! On the frame:
 //!
 //! 1. Start at the blob's centroid. The window sigma `s` is the blob's own estimate of the
 //!    spot's ([`Blob::sigma`], from its light and its peak: right for a Gaussian spot
-//!    wherever the threshold cut it), at least 0.75 px. A spot with `s` above 4 px
-//!    is measured on bins of `2^k` x `2^k` pixels, `k` the smallest
-//!    (at most 5, with at least one bin per row and column) that brings `s / 2^k` to 4 or
-//!    below: each bin is the rounded mean of its pixels (RAW8 with 2 fraction bits), bin
-//!    centres at `(2^k - 1) / 2` px from their first pixel's, the partial bins of the
-//!    frame's right and bottom edges left out. Everything below is then in bins, the
-//!    result scaled back to pixels. A window too narrow for the spot would see only its
-//!    top: the width blows up (step 4) and the centre follows the top's unevenness. The
-//!    square of half-size `ceil(4 s) + 1` around the start pixel (at most 35 x 35) is read
-//!    from the frame once into a stack buffer (binned: each of its `4^k` pixels once);
+//!    wherever the threshold cut it), 0.75 to 4 px. The square of half-size `ceil(4 s) + 1`
+//!    around the start pixel (at most 35 x 35) is read from the frame once into a stack buffer;
 //!    everything below works on that buffer.
 //! 2. Local background: the median of the pixels on the perimeter of that square (the
 //!    pixels of it in the frame; if none, the border of the square clipped to the frame),
@@ -36,12 +36,12 @@
 //!    the weighted second moment `m = sum(w d^2) / sum(w)` (x and y averaged), `w` the
 //!    unclipped `(value - background) * G`, so the noise does not bias it. A Gaussian spot
 //!    of sigma `sigma` under the window gives `m = sigma^2 s^2 / (sigma^2 + s^2)`, so
-//!    `sigma^2 = m s^2 / (s^2 - m)`, less the 1/12 px^2 that the pixel's own width adds
-//!    (binned: the bin's, 1/12 bin^2). For any other profile this is the sigma of the
+//!    `sigma^2 = m s^2 / (s^2 - m)`, less the 1/12 px^2 that the pixel's own width adds.
+//!    For any other profile this is the sigma of the
 //!    Gaussian with the same weighted moment. `m <= 0` or weights summing to zero or less
 //!    give 0; `m >= s^2` (a spot far wider than the window) or a width past 255 px gives
 //!    `u16::MAX`. `flux` is the sum of `value - background` over the window, unweighted,
-//!    clamped to 0 and up (binned: times the pixels per bin).
+//!    clamped to 0 and up.
 //!
 //! The weights are separable, `G = gx(dx) gy(dy)`: each step builds `gx` and `gy` once
 //! (at most 33 entries each) at the current sub-pixel estimate, and makes one pass over
@@ -52,11 +52,11 @@
 //! a table of `exp(-t)`, `t` in steps of 1/32 up to 16, in Q15 with linear interpolation;
 //! the table is built at compile time with integer math (`EXP`). Divisions are 32-bit
 //! (the 64-bit totals are narrowed first): two per step, three per blob; one integer
-//! square root per blob (and one for the window sigma); no sort. Every input is clipped
+//! square root per blob; no sort. Every input is clipped
 //! to the frame (blobs at the edge, frames shorter than `width * height`), so no input
 //! panics, and host and target give the same result bit for bit.
 
-use crate::{Blob, raw10};
+use crate::{Blob, raw10, touching};
 
 /// Units per pixel of [`Spot::x`], [`Spot::y`] and [`Spot::width`].
 pub const SUBPIXEL: u32 = 256;
@@ -71,44 +71,75 @@ pub struct Spot {
     pub x: u32,
     /// Centre row in 1/256 px.
     pub y: u32,
-    /// Sigma of the spot in 1/256 px (the pixel's own width removed): the Gaussian sigma
-    /// with the spot's Gaussian-weighted second moment, so for a non-Gaussian spot the
-    /// equivalent Gaussian's. 0 if it cannot be measured, `u16::MAX` if the spot is far
+    /// Sigma of the spot in 1/256 px: from the sums [`Blob::sigma`]; on the frame (the pixel's
+    /// own width removed) the Gaussian sigma with the spot's Gaussian-weighted second moment, so
+    /// for a non-Gaussian spot the equivalent Gaussian's. 0 if it cannot be measured, `u16::MAX` if the spot is far
     /// wider than the window.
     pub width: u16,
-    /// Sum of `value - background` over the window, at least 0, in frame units (RAW10:
+    /// Sum of `value - background` over the blob or the window, at least 0, in frame units (RAW10:
     /// 10-bit).
     pub flux: u32,
+}
+
+/// The spots one blob gave: none (light that does not stand out of what is around it), one, or
+/// the two of markers that touch.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Spots {
+    spots: [Spot; 2],
+    n: u8,
+}
+
+impl Spots {
+    fn one(spot: Spot) -> Self {
+        Self {
+            spots: [spot, Spot::default()],
+            n: 1,
+        }
+    }
+}
+
+impl core::ops::Deref for Spots {
+    type Target = [Spot];
+
+    #[inline]
+    fn deref(&self) -> &[Spot] {
+        self.spots.get(..usize::from(self.n)).unwrap_or(&[])
+    }
 }
 
 /// Measures `blob` on a RAW8 frame of `width` x `height` pixels (fewer rows if `frame` is
 /// shorter).
 #[cfg_attr(feature = "ram", unsafe(link_section = ".rwtext"))]
-pub fn refine_raw8(frame: &[u8], width: u16, height: u16, blob: &Blob) -> Spot {
+pub fn refine_raw8(frame: &[u8], width: u16, height: u16, blob: &Blob) -> Spots {
     let view = View::new(frame, width as usize, width as usize, height, false);
-    refine(&view, blob).0
+    refine(&view, blob)
 }
 
 /// Measures `blob` on a packed CSI-2 RAW10 frame ([`raw10`], rows of `width / 4 * 5`
 /// bytes, `width` a multiple of 4; the pixels of a partial last group are not used) of
 /// `height` rows (fewer if `frame` is shorter). Values, background and flux are 10-bit.
 #[cfg_attr(feature = "ram", unsafe(link_section = ".rwtext"))]
-pub fn refine_raw10(frame: &[u8], width: u16, height: u16, blob: &Blob) -> Spot {
+pub fn refine_raw10(frame: &[u8], width: u16, height: u16, blob: &Blob) -> Spots {
     let groups = width as usize / 4;
     let view = View::new(frame, groups * raw10::GROUP_BYTES, groups * 4, height, true);
-    refine(&view, blob).0
+    refine(&view, blob)
 }
+
+/// A blob whose peak is this many times its threshold or more (both above the background), or
+/// saturated, is measured by its sums.
+pub const BRIGHT: u32 = 8;
+/// Pixels [`around`] reads on each side of its square.
+const AROUND: usize = 16;
+/// How far outside a wide blob's box, in pixels: past the blur of a marker's edge.
+const EDGE: usize = 3;
 
 /// Fraction bits of positions and sigmas.
 const Q: u32 = 12;
 /// One pixel.
 const ONE: i32 = 1 << Q;
-/// Window sigma bounds, in pixels of the frame or, for wider spots, of its bins.
+/// Window sigma bounds; a wider blob is measured by its sums.
 const SIGMA_MIN: i32 = 3 * ONE / 4;
 const SIGMA_MAX: i32 = 4 * ONE;
-/// Most bin shift: bins of 32 x 32 pixels bring a window sigma of 128 px to [`SIGMA_MAX`];
-/// a wider one counts as that.
-const MAX_SHIFT: u32 = 5;
 /// Largest window half-size: `ceil(4 * SIGMA_MAX)` px.
 const MAX_HALF: usize = 16;
 const MAX_SIDE: usize = 2 * MAX_HALF + 1;
@@ -118,7 +149,7 @@ const BUF_SIDE: usize = MAX_SIDE + 2;
 const MAX_RING: usize = 4 * (BUF_SIDE - 1);
 /// Steps below this (1/512 px) end the iteration.
 const STOP: i32 = ONE / 512;
-/// 1/12 px^2 in Q15 px^2: the variance of a uniform pixel (or bin, in bins).
+/// 1/12 px^2 in Q15 px^2: the variance of a uniform pixel.
 const PIXEL_VAR: i64 = (32768 + 6) / 12;
 
 /// Table steps per unit of `t` in [`EXP`].
@@ -194,23 +225,27 @@ pub(crate) fn sqrt_round(v: u32) -> u32 {
     if rem > root { root + 1 } else { root }
 }
 
-/// A frame: rows of `stride` bytes holding `width` pixels, `rows` of them in `data`; seen
-/// through bins of `2^shift` x `2^shift` pixels, `width` and `rows` counting bins.
-struct View<'a> {
+/// A frame: rows of `stride` bytes holding `width` pixels, `rows` of them in `data`.
+pub(crate) struct View<'a> {
     data: &'a [u8],
     stride: usize,
-    width: usize,
-    rows: usize,
+    pub(crate) width: usize,
+    pub(crate) rows: usize,
     raw10: bool,
-    shift: u32,
-    /// Fraction bits of a bin's value: 2 for binned RAW8 (a bin's mean in 1/4 DN, still
-    /// 10 bits), else 0.
-    frac: u32,
+    /// Pixels read.
+    #[cfg(test)]
+    read: core::cell::Cell<usize>,
 }
 
 impl<'a> View<'a> {
     #[cfg_attr(feature = "ram", unsafe(link_section = ".rwtext"))]
-    fn new(data: &'a [u8], stride: usize, width: usize, height: u16, raw10: bool) -> Self {
+    pub(crate) fn new(
+        data: &'a [u8],
+        stride: usize,
+        width: usize,
+        height: u16,
+        raw10: bool,
+    ) -> Self {
         let rows = data
             .len()
             .checked_div(stride)
@@ -221,27 +256,16 @@ impl<'a> View<'a> {
             width,
             rows,
             raw10,
-            shift: 0,
-            frac: 0,
+            #[cfg(test)]
+            read: Default::default(),
         }
     }
 
-    /// The frame (`shift` 0) seen through bins of `2^shift` x `2^shift` pixels; the pixels
-    /// of a partial last bin column or row are not used.
-    #[cfg_attr(feature = "ram", unsafe(link_section = ".rwtext"))]
-    fn binned(&self, shift: u32) -> Self {
-        Self {
-            width: self.width >> shift,
-            rows: self.rows >> shift,
-            shift,
-            frac: if shift == 0 || self.raw10 { 0 } else { 2 },
-            ..*self
-        }
-    }
-
-    /// `f(i, value)` for the frame pixels `x0 + i`, `i < n`, of frame row `y` (`< rows`).
+    /// `f(i, value)` for the pixels `x0 + i`, `i < n`, of row `y` (`< rows`).
     #[inline(always)]
-    fn pixels(&self, y: usize, x0: usize, n: usize, mut f: impl FnMut(usize, u16)) {
+    pub(crate) fn pixels(&self, y: usize, x0: usize, n: usize, mut f: impl FnMut(usize, u16)) {
+        #[cfg(test)]
+        self.read.set(self.read.get() + n);
         let row = self
             .data
             .get(y * self.stride..(y + 1) * self.stride)
@@ -268,32 +292,10 @@ impl<'a> View<'a> {
         }
     }
 
-    /// Bins `x0..x0 + out.len()` of bin row `y` (`< rows`) into `out`: each the rounded
-    /// mean of its pixels with `frac` fraction bits, at most 10 bits like the pixels.
-    #[cfg_attr(feature = "ram", unsafe(link_section = ".rwtext"))]
-    fn load(&self, y: usize, x0: usize, out: &mut [u16]) {
-        if self.shift == 0 {
-            self.pixels(y, x0, out.len(), |i, v| {
-                if let Some(o) = out.get_mut(i) {
-                    *o = v;
-                }
-            });
-            return;
-        }
-        let shift = self.shift;
-        let mut acc = [0u32; BUF_SIDE];
-        for j in 0..1 << shift {
-            self.pixels((y << shift) + j, x0 << shift, out.len() << shift, |i, v| {
-                if let Some(a) = acc.get_mut(i >> shift) {
-                    *a += v as u32;
-                }
-            });
-        }
-        let drop = 2 * shift - self.frac;
-        let round = (1 << drop) >> 1;
-        for (o, &a) in out.iter_mut().zip(&acc) {
-            *o = ((a + round) >> drop) as u16;
-        }
+    /// A blob's peak ([`Blob::peak`]) in the units of the frame, its unknown low bits set.
+    pub(crate) fn peak(&self, blob: &Blob) -> u16 {
+        let peak = u16::from(blob.peak);
+        if self.raw10 { peak << 2 | 3 } else { peak }
     }
 }
 
@@ -302,29 +304,6 @@ impl<'a> View<'a> {
 fn span(p: usize, half: usize, lo: usize, hi: usize) -> Option<(usize, usize)> {
     let (a, b) = (p.saturating_sub(half).max(lo), (p + half).min(hi));
     (a <= b).then_some((a, b))
-}
-
-/// The window sigma for a blob, in frame pixels (1/4096 px): [`Blob::sigma`] (1/32 px), at
-/// least [`SIGMA_MIN`].
-#[cfg_attr(feature = "ram", unsafe(link_section = ".rwtext"))]
-fn window_sigma(blob: &Blob) -> i32 {
-    ((blob.sigma as i32) << (Q - 5)).max(SIGMA_MIN)
-}
-
-/// The fewest bins, `2^shift` x `2^shift` pixels, that bring the window sigma `s` (frame
-/// pixels) to [`SIGMA_MAX`] bins or below, keeping at least one bin per row and column of
-/// the `width` x `rows` frame.
-#[cfg_attr(feature = "ram", unsafe(link_section = ".rwtext"))]
-fn bin_shift(s: i32, width: usize, rows: usize) -> u32 {
-    let mut shift = 0;
-    while shift < MAX_SHIFT
-        && s >> shift > SIGMA_MAX
-        && width >> (shift + 1) > 0
-        && rows >> (shift + 1) > 0
-    {
-        shift += 1;
-    }
-    shift
 }
 
 /// The pixel holding position `c` (1/4096 px, `c >= 0`).
@@ -392,7 +371,11 @@ impl Window {
         self.h = y1 - y0 + 1;
         self.sides = [py >= r, py + r < view.rows, px >= r, px + r < view.width];
         for (row, y) in self.buf.chunks_exact_mut(self.w).zip(y0..=y1) {
-            view.load(y, x0, row);
+            view.pixels(y, x0, self.w, |i, v| {
+                if let Some(o) = row.get_mut(i) {
+                    *o = v;
+                }
+            });
         }
     }
 
@@ -586,34 +569,19 @@ fn gauss_inv(s: i32) -> u32 {
     ((r as u64 * r as u64) >> 16) as u32
 }
 
-/// The spot of `blob` and the number of centroid steps taken.
+/// The spot of the dim `blob`, no wider than [`SIGMA_MAX`], measured on the frame, and the number of
+/// centroid steps taken; `None` if `stands_out` says so of the local background.
 #[cfg_attr(feature = "ram", unsafe(link_section = ".rwtext"))]
-fn refine(view: &View, blob: &Blob) -> (Spot, u32) {
-    if view.width == 0 || view.rows == 0 {
-        let spot = Spot {
-            x: blob.x as u32 * 8,
-            y: blob.y as u32 * 8,
-            ..Spot::default()
-        };
-        return (spot, 0);
-    }
-    // A spot wider than the window is measured on bins of 2^shift x 2^shift pixels, in
-    // which it is narrow enough; everything below is in bins.
-    let sf = window_sigma(blob);
-    let shift = bin_shift(sf, view.width, view.rows);
-    let view = &view.binned(shift);
-    let s = (sf >> shift).clamp(SIGMA_MIN, SIGMA_MAX);
+fn windowed(view: &View, blob: &Blob, stands_out: impl Fn(u16) -> bool) -> Option<(Spot, u32)> {
     // Widths and rows are at most 65535: positions fit an i32 in 1/4096 px.
     let max = (
         ((view.width - 1) as i32) << Q,
         ((view.rows - 1) as i32) << Q,
     );
-    // Frame position `p` is bin position `(p - off) / 2^shift`: bin centres sit
-    // `(2^shift - 1) / 2` px from their first pixel's.
-    let off = ((1 << shift) - 1) << (Q - 1);
-    // Q11.5 to Q12, then to bins.
-    let to_bins = |p: u16| ((p as i32) << 7).saturating_sub(off).max(0) >> shift;
-    let start = (to_bins(blob.x).min(max.0), to_bins(blob.y).min(max.1));
+    let position = |p: u32, max: i32| (p.min((max >> (Q - 8)) as u32) as i32) << (Q - 8);
+    let start = (position(blob.x, max.0), position(blob.y, max.1));
+    // 1/32 px to 1/4096 px.
+    let s = ((blob.sigma as i32) << (Q - 5)).clamp(SIGMA_MIN, SIGMA_MAX);
     let half = ((4 * s + ONE - 1) >> Q) as usize;
     let inv = gauss_inv(s);
     // A struct literal (a memset), not a const (a 2.4 KB copy from flash).
@@ -626,7 +594,11 @@ fn refine(view: &View, blob: &Blob) -> (Spot, u32) {
         sides: [false; 4],
     };
     win.load(view, (pixel_of(start.0), pixel_of(start.1)), half + 1);
-    let bg = win.background() as i32;
+    let background = win.background();
+    if !stands_out(background) {
+        return None;
+    }
+    let bg = background as i32;
 
     // Each pass gives the step and, over the same window, the width and flux: those of
     // the last pass are kept (its estimate is within 1/512 px of the result once the steps
@@ -651,21 +623,93 @@ fn refine(view: &View, blob: &Blob) -> (Spot, u32) {
             break;
         }
     }
-    // Back to frame pixels: the width scales with the bin, the flux sums `4^shift` pixels
-    // per bin, in units of `2^-frac`.
     let (width, flux) = last.map_or((0, 0), |p| {
-        let width = ((p.width(s) as u32) << shift).min(u16::MAX as u32) as u16;
-        let flux = ((p.flux.max(0) << (2 * shift)) >> view.frac).min(u32::MAX as i64) as u32;
-        (width, flux)
+        (p.width(s), p.flux.clamp(0, u32::MAX as i64) as u32)
     });
-    let to_frame = |c: i32| (((c << shift) + off + 8) >> 4) as u32;
+    let to_frame = |c: i32| ((c + 8) >> 4) as u32;
     let spot = Spot {
         x: to_frame(c.0),
         y: to_frame(c.1),
         width,
         flux,
     };
-    (spot, steps)
+    Some((spot, steps))
+}
+
+/// The spot the detector's sums give.
+#[cfg_attr(feature = "ram", unsafe(link_section = ".rwtext"))]
+fn summed(blob: &Blob) -> Spot {
+    Spot {
+        x: blob.x,
+        y: blob.y,
+        width: blob.sigma.saturating_mul(8),
+        flux: blob.light,
+    }
+}
+
+/// The level around a wide blob: the median of [`AROUND`] pixels on each side of its bounding box,
+/// [`EDGE`] pixels out, those in the frame; `None` if there is none.
+#[cfg_attr(feature = "ram", unsafe(link_section = ".rwtext"))]
+fn around(view: &View, blob: &Blob) -> Option<u16> {
+    // The box with its margin; positions are shifted by `EDGE`.
+    let (left, top) = (usize::from(blob.left), usize::from(blob.top));
+    let (w, h) = (
+        usize::from(blob.cols) + 2 * EDGE - 1,
+        usize::from(blob.rows) + 2 * EDGE - 1,
+    );
+    let mut vals = [0u16; 4 * AROUND];
+    let mut n = 0;
+    for i in 0..AROUND {
+        let (dx, dy) = (w * i / AROUND, h * i / AROUND);
+        for (x, y) in [
+            (left + dx, top),
+            (left + w, top + dy),
+            (left + w - dx, top + h),
+            (left, top + h - dy),
+        ] {
+            if let (Some(x), Some(y)) = (x.checked_sub(EDGE), y.checked_sub(EDGE))
+                && x < view.width
+                && y < view.rows
+            {
+                view.pixels(y, x, 1, |_, v| {
+                    if let Some(o) = vals.get_mut(n) {
+                        *o = v;
+                        n += 1;
+                    }
+                });
+            }
+        }
+    }
+    vals.get(..n).filter(|v| !v.is_empty()).map(median)
+}
+
+/// The spots of `blob`.
+#[cfg_attr(feature = "ram", unsafe(link_section = ".rwtext"))]
+fn refine(view: &View, blob: &Blob) -> Spots {
+    if view.width == 0 || view.rows == 0 {
+        return Spots::one(summed(blob));
+    }
+    let peak = view.peak(blob);
+    let above = |v: u16| u32::from(v.saturating_sub(blob.background));
+    if blob.peak == u8::MAX || above(peak) >= BRIGHT * above(blob.level) {
+        return match touching::part(view, blob) {
+            Some(two) => Spots { spots: two, n: 2 },
+            None => Spots::one(summed(blob)),
+        };
+    }
+    // A crest of wide light is above the threshold with it, not by itself. A piece proved itself by
+    // the dip around it.
+    let margin = blob.level.saturating_sub(blob.background);
+    let stands_out =
+        |around: u16| blob.piece || blob.background == 0 || peak >= around.saturating_add(margin);
+    let spot = if (blob.sigma as i32) << (Q - 5) > SIGMA_MAX {
+        around(view, blob)
+            .is_none_or(stands_out)
+            .then(|| summed(blob))
+    } else {
+        windowed(view, blob, stands_out).map(|(spot, _)| spot)
+    };
+    spot.map_or(Spots::default(), Spots::one)
 }
 
 #[cfg(test)]
@@ -843,19 +887,25 @@ mod tests {
         out[..n].to_vec()
     }
 
-    /// `refine` with its step count, checked against the public functions.
-    fn run(f: &[u8], w: usize, h: usize, raw10: bool, b: &Blob) -> (Spot, u32) {
-        let (w16, h16) = (w as u16, h as u16);
+    fn view(f: &[u8], w: usize, h: usize, raw10: bool) -> View<'_> {
         if raw10 {
             let g = w / 4;
-            let r = refine(&View::new(f, g * raw10::GROUP_BYTES, g * 4, h16, true), b);
-            assert_eq!(r.0, refine_raw10(f, w16, h16, b));
-            r
+            View::new(f, g * raw10::GROUP_BYTES, g * 4, h as u16, true)
         } else {
-            let r = refine(&View::new(f, w, w, h16, false), b);
-            assert_eq!(r.0, refine_raw8(f, w16, h16, b));
-            r
+            View::new(f, w, w, h as u16, false)
         }
+    }
+
+    /// `b` measured on the frame whatever its brightness, and the steps that took.
+    fn run(f: &[u8], w: usize, h: usize, raw10: bool, b: &Blob) -> (Spot, u32) {
+        windowed(&view(f, w, h, raw10), b, |_| true).unwrap()
+    }
+
+    /// The one spot of `b`.
+    fn one(f: &[u8], w: usize, h: usize, raw10: bool, b: &Blob) -> Spot {
+        let spots = refine(&view(f, w, h, raw10), b);
+        assert_eq!(spots.len(), 1, "{b:?}");
+        spots[0]
     }
 
     fn px(v: u32) -> f64 {
@@ -879,7 +929,7 @@ mod tests {
     impl Worst {
         fn add(&mut self, (s, steps): (Spot, u32), b: &Blob, (cx, cy): (f64, f64)) {
             self.pos = self.pos.max((px(s.x) - cx).abs()).max((px(s.y) - cy).abs());
-            let (bx, by) = (b.x as f64 / 32.0, b.y as f64 / 32.0);
+            let (bx, by) = (px(b.x), px(b.y));
             self.thresholded = self.thresholded.max((bx - cx).abs()).max((by - cy).abs());
             self.steps = self.steps.max(steps);
             self.sum_steps += steps;
@@ -906,34 +956,6 @@ mod tests {
             assert_eq!(e as f64, want, "k {k}");
         }
         assert_eq!(gauss(0, 1 << 20), 32768);
-    }
-
-    #[test]
-    fn window_sigma_from_the_blob() {
-        let blob = |sigma| Blob {
-            sigma,
-            ..Blob::default()
-        };
-        // 1/32 px to 1/4096 px, at least SIGMA_MIN.
-        assert_eq!(window_sigma(&blob(48)), 3 * ONE / 2);
-        assert_eq!(window_sigma(&blob(0)), SIGMA_MIN);
-        assert_eq!(window_sigma(&blob(23)), SIGMA_MIN);
-        assert_eq!(window_sigma(&blob(25)), 25 * ONE / 32);
-        // The fewest bins that bring the window to SIGMA_MAX, one bin per side at least.
-        assert_eq!(bin_shift(SIGMA_MAX, 1280, 800), 0);
-        assert_eq!(bin_shift(SIGMA_MAX + 1, 1280, 800), 1);
-        // 9.5 px: 4 x 4 bins.
-        assert_eq!(bin_shift(window_sigma(&blob(304)), 1280, 800), 2);
-        assert_eq!(
-            bin_shift(window_sigma(&blob(128 * 32)), 1280, 800),
-            MAX_SHIFT
-        );
-        assert_eq!(window_sigma(&blob(128 * 32)) >> MAX_SHIFT, SIGMA_MAX);
-        assert_eq!(
-            bin_shift(window_sigma(&blob(u16::MAX)), 1280, 800),
-            MAX_SHIFT
-        );
-        assert_eq!(bin_shift(window_sigma(&blob(u16::MAX)), 1280, 3), 1);
     }
 
     #[test]
@@ -1017,16 +1039,12 @@ mod tests {
                         let flux = r.0.flux as f64 / (scene.total() * scale);
                         worst.flux = worst.flux.max((flux - 1.0).abs());
                         worst.add(r, &blobs[0], c);
-                        let sf = window_sigma(&blobs[0]);
-                        let shift = bin_shift(sf, W, W);
-                        let s = (sf >> shift).clamp(SIGMA_MIN, SIGMA_MAX);
+                        let s = (i32::from(blobs[0].sigma) << (Q - 5)).min(SIGMA_MAX);
                         let side = 2 * ((4 * s + ONE - 1) >> Q) + 1;
-                        // The window in frame pixels.
-                        sides.0 = sides.0.min(side << shift);
-                        sides.1 = sides.1.max(side << shift);
-                        // Reads: the buffer's pixels once, the window's bins once per step.
-                        pixels +=
-                            (((side + 2) * (side + 2)) << (2 * shift)) + r.1 as i32 * side * side;
+                        sides.0 = sides.0.min(side);
+                        sides.1 = sides.1.max(side);
+                        // Reads: the buffer's pixels once, the window's once per step.
+                        pixels += (side + 2) * (side + 2) + r.1 as i32 * side * side;
                     }
                 }
                 println!(
@@ -1103,53 +1121,202 @@ mod tests {
         }
     }
 
-    /// Discs wider than the window (radius 6 to 24 px, measured on bins of 2 to 8 px):
-    /// centred within 0.5 % of the radius (the bins' sampling of the disc, 0.005 bin), and
-    /// a width close to the disc's `R / 2` (a uniform disc's sigma per axis), not the far
-    /// larger value of a window too narrow for the spot.
+    /// What the detector's sums give is the measure of a bright spot: spots of all sizes, saturated
+    /// ones too, are centred within 0.02 px, and the width is a
+    /// Gaussian's sigma, or a disc's radius over the root of 2.
     #[test]
-    fn wide_discs() {
+    fn bright_spots_by_their_sums() {
         const W: usize = 128;
-        const PHASES: [f64; 4] = [0.0, 0.25, 0.5, 0.75];
-        for r in [6.0, 9.0, 11.0, 16.0, 24.0] {
+        type Draw = fn(&mut Scene, f64, f64);
+        let cases: [(&str, Draw, f64); 9] = [
+            ("gauss 1", |s, x, y| _ = s.gauss(x, y, 1.0, 220.0), 1.0),
+            ("gauss 1.5", |s, x, y| _ = s.gauss(x, y, 1.5, 220.0), 1.5),
+            ("gauss 4", |s, x, y| _ = s.gauss(x, y, 4.0, 220.0), 4.0),
+            ("clipped 2", |s, x, y| _ = s.gauss(x, y, 2.0, 600.0), 2.6),
+            ("disc 2.5", |s, x, y| _ = s.disc(x, y, 2.5, 220.0), 1.77),
+            ("disc 4", |s, x, y| _ = s.disc(x, y, 4.0, 220.0), 2.83),
+            ("disc 9", |s, x, y| _ = s.disc(x, y, 9.0, 220.0), 6.36),
+            ("disc 16", |s, x, y| _ = s.disc(x, y, 16.0, 220.0), 11.3),
+            ("disc 24", |s, x, y| _ = s.disc(x, y, 24.0, 220.0), 17.0),
+        ];
+        for (name, draw, sigma) in cases {
             for raw10 in [false, true] {
                 let mut worst = Worst::default();
-                for &fy in &PHASES {
-                    for &fx in &PHASES {
-                        let c = (64.0 + fx, 63.0 + fy);
-                        let mut scene = Scene::new(W, W);
-                        scene.disc(c.0, c.1, r, 200.0);
-                        let (f, blobs) = if raw10 {
-                            let f = scene.raw10(10.0);
-                            let b = detect10(&f, W);
-                            (f, b)
-                        } else {
-                            let f = scene.raw8(10.0, None);
-                            let b = detect8(&f, W);
-                            (f, b)
-                        };
-                        assert_eq!(blobs.len(), 1);
-                        let res = run(&f, W, W, raw10, &blobs[0]);
-                        worst.add(res, &blobs[0], c);
-                    }
+                for (fx, fy) in PHASES.iter().flat_map(|&x| PHASES.map(|y| (x, y))) {
+                    let c = (64.0 + fx, 63.0 + fy);
+                    let mut scene = Scene::new(W, W);
+                    draw(&mut scene, c.0, c.1);
+                    let (f, blobs) = if raw10 {
+                        let f = scene.raw10(10.0);
+                        let b = detect10(&f, W);
+                        (f, b)
+                    } else {
+                        let f = scene.raw8(10.0, None);
+                        let b = detect8(&f, W);
+                        (f, b)
+                    };
+                    assert_eq!(blobs.len(), 1);
+                    let view = view(&f, W, W, raw10);
+                    let spots = refine(&view, &blobs[0]);
+                    assert_eq!(spots.len(), 1, "{name}");
+                    // Nothing read, or its box, at most twice, when the pixel grid makes it look long.
+                    let b = &blobs[0];
+                    let bounds = usize::from(b.cols) * usize::from(b.rows);
+                    assert!(view.read.get() <= 2 * bounds, "{name}");
+                    worst.add((spots[0], 0), &blobs[0], c);
                 }
-                let ratio = (worst.widths.0 / (r / 2.0), worst.widths.1 / (r / 2.0));
                 println!(
-                    "disc r {r:4} raw10 {raw10:5}: |err| max {:.4} (thresholded {:.4}), steps {}/{:.2}, width / (r / 2) {:.3}..={:.3}",
-                    worst.pos,
-                    worst.thresholded,
-                    worst.steps,
-                    worst.mean_steps(),
-                    ratio.0,
-                    ratio.1
+                    "{name:10} raw10 {raw10:5}: |err| max {:.4}, width {:.3}..={:.3}",
+                    worst.pos, worst.widths.0, worst.widths.1
                 );
-                assert!(worst.pos <= 0.005 * r, "r {r} raw10 {raw10}: {}", worst.pos);
-                assert!(
-                    ratio.0 >= 1.0 && ratio.1 <= 1.25,
-                    "r {r} raw10 {raw10}: width / (r / 2) {ratio:?}"
-                );
+                assert!(worst.pos <= 0.02, "{name} raw10 {raw10}: {}", worst.pos);
+                let (low, high) = (worst.widths.0 / sigma, worst.widths.1 / sigma);
+                assert!(low >= 0.95 && high <= 1.16, "{name}: {:?}", worst.widths);
             }
         }
+    }
+
+    /// Two saturated markers whose discs touch or overlap a little, in every direction, are two
+    /// spots, each at its own centre; the smallest in some directions are too coarse to tell.
+    #[test]
+    fn touching_markers_are_two() {
+        const W: usize = 128;
+        const TURNS: usize = 24;
+        for (ra, rb, least) in [
+            (3.0, 3.0, TURNS),
+            (4.0, 3.0, TURNS),
+            (5.0, 5.0, 2 * TURNS),
+            (8.0, 5.5, 2 * TURNS),
+            (12.0, 12.0, 2 * TURNS),
+        ] {
+            let mut worst: f64 = 0.0;
+            let mut parted = 0;
+            for overlap in [0.0, rb / 10.0] {
+                for i in 0..TURNS {
+                    let turn = i as f64 * core::f64::consts::TAU / TURNS as f64;
+                    let d = ra + rb - overlap;
+                    let a = (60.3, 61.6);
+                    let b = (a.0 + d * turn.cos(), a.1 + d * turn.sin());
+                    let mut scene = Scene::new(W, W);
+                    scene.disc(a.0, a.1, ra, 900.0).disc(b.0, b.1, rb, 900.0);
+                    let f = scene.raw8(10.0, None);
+                    let blobs = detect8(&f, W);
+                    assert_eq!(blobs.len(), 1);
+                    let spots = refine_raw8(&f, W as u16, W as u16, &blobs[0]);
+                    if spots.len() < 2 {
+                        continue;
+                    }
+                    parted += 1;
+                    for c in [a, b] {
+                        let near = |s: &Spot| (px(s.x) - c.0).hypot(px(s.y) - c.1);
+                        worst = worst.max(near(&spots[0]).min(near(&spots[1])));
+                    }
+                }
+            }
+            println!("touching, radii {ra} {rb}: {parted} parted, |err| max {worst:.3}");
+            assert!(parted >= least, "radii {ra} {rb}: {parted}");
+            assert!(worst <= 0.5, "radii {ra} {rb}: {worst}");
+        }
+    }
+
+    /// One marker, whole or partly hidden, stays one spot: a disc of any size, one cut by an edge,
+    /// and one with a finger or a cable across half of it.
+    #[test]
+    fn one_marker_is_not_parted() {
+        for r in [2.0, 3.0, 4.5, 7.0, 11.0] {
+            for i in 0..16 {
+                let turn = f64::from(i) * core::f64::consts::PI / 8.0;
+                let (ux, uy) = (turn.cos(), turn.sin());
+                for hidden in 0..4 {
+                    let mut scene = Scene::new(W, W);
+                    scene.disc(31.4, 30.7, r, 900.0);
+                    for (p, v) in scene.v.iter_mut().enumerate() {
+                        let (dx, dy) = ((p % W) as f64 - 31.4, (p / W) as f64 - 30.7);
+                        let (along, across) = (dx * ux + dy * uy, dy * ux - dx * uy);
+                        let dark = match hidden {
+                            0 => false,
+                            1 => along > 0.0,
+                            2 => along > r / 2.0,
+                            _ => along > 0.0 && across.abs() < r / 4.0,
+                        };
+                        if dark {
+                            *v = 0.0;
+                        }
+                    }
+                    let f = scene.raw8(10.0, None);
+                    for b in detect8(&f, W) {
+                        let n = refine_raw8(&f, W as u16, W as u16, &b).len();
+                        assert_eq!(n, 1, "r {r} turn {i} hidden {hidden}: {b:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// The crests of a glow that reaches the threshold are no markers; a dim marker is one, in the
+    /// dark and on the glow.
+    #[test]
+    fn dim_light_must_stand_out_of_its_surroundings() {
+        const W: usize = 128;
+        let found = |scene: &Scene, rng: &mut Rng| {
+            let f = scene.raw8(10.0, Some((rng, 1.0, 1e6)));
+            let blobs = detect8(&f, W);
+            let spots: Vec<_> = blobs
+                .iter()
+                .flat_map(|b| refine_raw8(&f, W as u16, W as u16, b).to_vec())
+                .collect();
+            (blobs.len(), spots)
+        };
+        let mut rng = Rng(9);
+        // Wide light whose top is at the threshold: specks and patches.
+        let mut glow = Scene::new(W, W);
+        glow.gauss(64.0, 64.0, 10.0, 13.0);
+        let (n, spots) = found(&glow, &mut rng);
+        assert!(n >= 3 && spots.is_empty(), "{n} blobs, {spots:?}");
+        for (x, y) in [(20.0, 100.0), (66.0, 60.0)] {
+            let mut scene = Scene::new(W, W);
+            scene.gauss(64.0, 64.0, 10.0, 13.0).gauss(x, y, 1.5, 45.0);
+            let (_, spots) = found(&scene, &mut rng);
+            let near = |s: &&Spot| (px(s.x) - x).hypot(px(s.y) - y) < 0.3;
+            assert_eq!(spots.iter().filter(near).count(), 1, "{x} {y}: {spots:?}");
+        }
+    }
+
+    /// Core 1 cannot stop in the middle of a blob: whatever the blob, few pixels are read.
+    #[test]
+    fn a_blob_reads_a_bounded_number_of_pixels() {
+        let f = std::vec![255u8; 640 * 400];
+        let mut most = 0;
+        for side in [2u16, 10, 40, 63, 64, 90, 96, 200, 400] {
+            for (cols, rows) in [(side, side), (side, side / 3 + 1), (400, side)] {
+                for (sigma, peak, area) in [
+                    (20, 40, 9),
+                    (128, 40, 900),
+                    (4000, 40, 2000),
+                    (300, 255, 700),
+                ] {
+                    let b = Blob {
+                        x: 320 << 8,
+                        y: 200 << 8,
+                        area,
+                        sigma,
+                        background: 10,
+                        level: 22,
+                        left: 100,
+                        top: 0,
+                        cols: cols.min(255) as u8,
+                        rows: rows.min(255) as u8,
+                        peak,
+                        ..Blob::EMPTY
+                    };
+                    let view = view(&f, 640, 400, false);
+                    refine(&view, &b);
+                    most = most.max(view.read.get());
+                }
+            }
+        }
+        println!("at most {most} pixels read for a blob");
+        assert!(most <= 3 * 4096, "{most}");
     }
 
     #[test]
@@ -1169,7 +1336,7 @@ mod tests {
             let (s, n) = run(&f, W, W, false, &blobs[0]);
             let b = &blobs[0];
             se += (px(s.x) - c.0).powi(2) + (px(s.y) - c.1).powi(2);
-            st += (b.x as f64 / 32.0 - c.0).powi(2) + (b.y as f64 / 32.0 - c.1).powi(2);
+            st += (px(b.x) - c.0).powi(2) + (px(b.y) - c.1).powi(2);
             let w = px(s.width as u32);
             sw += w;
             sw2 += (w - 1.5) * (w - 1.5);
@@ -1185,7 +1352,8 @@ mod tests {
             steps as f64 / FRAMES as f64
         );
         assert!(rms <= 0.03, "{rms}");
-        assert!(rms < rms_t, "{rms} {rms_t}");
+        // As bright as this, the sums are as good.
+        assert!(rms_t <= 1.1 * rms, "{rms} {rms_t}");
         assert!((width / 1.5 - 1.0).abs() <= 0.05, "{width}");
     }
 
@@ -1204,7 +1372,7 @@ mod tests {
                 let blobs = detect8(&frame, W);
                 assert_eq!(blobs.len(), 2);
                 for blob in &blobs {
-                    let (s, _) = run(&frame, W, W, false, blob);
+                    let s = one(&frame, W, W, false, blob);
                     let (x, y) = (px(s.x), px(s.y));
                     let near = |c: (f64, f64)| (x - c.0).abs().max((y - c.1).abs());
                     worst = worst.max(near(a).min(near(b)));
@@ -1215,11 +1383,18 @@ mod tests {
         assert!(worst <= 0.05, "{worst}");
     }
 
-    fn inside(s: Spot, w: usize, h: usize) {
-        assert!(
-            s.x <= (w as u32 - 1) * SUBPIXEL && s.y <= (h as u32 - 1) * SUBPIXEL,
-            "{s:?}"
-        );
+    /// `b` measured on the frame whatever its brightness ends inside it, and the measure takes it.
+    fn inside(f: &[u8], w: usize, h: usize, raw10: bool, b: &Blob) {
+        let view = view(f, w, h, raw10);
+        refine(&view, b);
+        if view.width > 0 && view.rows > 0 {
+            let (s, _) = windowed(&view, b, |_| true).unwrap();
+            assert!(
+                s.x <= (view.width as u32 - 1) * SUBPIXEL
+                    && s.y <= (view.rows as u32 - 1) * SUBPIXEL,
+                "{s:?}"
+            );
+        }
     }
 
     #[test]
@@ -1230,14 +1405,14 @@ mod tests {
         let f8 = scene.raw8(10.0, None);
         let f10 = scene.raw10(10.0);
         let blob = detect8(&f8, 32)[0];
-        inside(refine_raw8(&f8, 32, 32, &blob), 32, 32);
-        inside(refine_raw10(&f10, 32, 32, &blob), 32, 32);
+        inside(&f8, 32, 32, false, &blob);
+        inside(&f10, 32, 32, true, &blob);
         // Blobs anywhere, of any size, on the corners and beyond the frame.
         for (x, y) in [
             (0, 0),
-            (31 * 32, 31 * 32),
-            (u16::MAX, u16::MAX),
-            (0, u16::MAX),
+            (31 * 256, 31 * 256),
+            (u32::MAX, u32::MAX),
+            (0, u32::MAX),
         ] {
             for (area, sigma) in [(0, 0), (1, 1), (10, 40), (500, 300), (u16::MAX, u16::MAX)] {
                 let b = Blob {
@@ -1245,10 +1420,10 @@ mod tests {
                     y,
                     area,
                     sigma,
-                    peak: 255,
+                    ..blob
                 };
-                inside(refine_raw8(&f8, 32, 32, &b), 32, 32);
-                inside(refine_raw10(&f10, 32, 32, &b), 32, 32);
+                inside(&f8, 32, 32, false, &b);
+                inside(&f10, 32, 32, true, &b);
             }
         }
         // A 4-pixel-wide frame.
@@ -1257,12 +1432,12 @@ mod tests {
         let f8 = scene.raw8(10.0, None);
         let f10 = scene.raw10(10.0);
         let blob = detect8(&f8, 4)[0];
-        let s = refine_raw8(&f8, 4, 16, &blob);
-        inside(s, 4, 16);
-        inside(refine_raw10(&f10, 4, 16, &blob), 4, 16);
+        let s = one(&f8, 4, 16, false, &blob);
+        inside(&f8, 4, 16, false, &blob);
+        inside(&f10, 4, 16, true, &blob);
         println!("4 px wide: {:.3}, {:.3}", px(s.x), px(s.y));
         // A frame shorter than width * height: the missing rows are left out.
-        inside(refine_raw8(&f8[..4 * 5 + 2], 4, 16, &blob), 4, 5);
+        inside(&f8[..4 * 5 + 2], 4, 16, false, &blob);
     }
 
     #[test]
@@ -1277,24 +1452,26 @@ mod tests {
                 *b = rng.next() as u8;
             }
             let blob = Blob {
-                x: rng.next() as u16 % (w as u16 * 32 + 64),
-                y: rng.next() as u16 % (h as u16 * 32 + 64),
+                x: rng.next() % (w as u32 * 256 + 512),
+                y: rng.next() % (h as u32 * 256 + 512),
+                light: rng.next(),
                 area: rng.next() as u16 >> (rng.next() % 16),
                 sigma: rng.next() as u16 >> (rng.next() % 16),
-                peak: rng.next() as u8,
+                background: rng.next() as u16 % 64,
+                level: rng.next() as u16 % 256,
+                left: rng.next() as u16 % (w as u16 + 2),
+                top: rng.next() as u16 % (h as u16 + 2),
+                cols: rng.next() as u8 >> (rng.next() % 8),
+                rows: rng.next() as u8 >> (rng.next() % 8),
+                peak: if rng.next().is_multiple_of(2) {
+                    u8::MAX
+                } else {
+                    rng.next() as u8
+                },
+                piece: false,
             };
-            let f = &buf[..len];
-            let rows = (len / w.max(1)).min(h);
-            let s = refine_raw8(f, w as u16, h as u16, &blob);
-            if w > 0 && rows > 0 {
-                inside(s, w, rows);
-            }
-            let g = w / 4;
-            let rows = (len / (g * raw10::GROUP_BYTES).max(1)).min(h);
-            let s = refine_raw10(f, w as u16, h as u16, &blob);
-            if g > 0 && rows > 0 {
-                inside(s, g * 4, rows);
-            }
+            inside(&buf[..len], w, h, false, &blob);
+            inside(&buf[..len], w, h, true, &blob);
         }
     }
 }

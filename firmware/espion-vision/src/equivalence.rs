@@ -356,7 +356,7 @@ fn alternating_bounded(raw10: bool) {
     }
 }
 
-type SplitDet = Detector<4096, 4096, 4096>;
+type SplitDet = Detector<4096, 2048, 2048>;
 /// Frames per width and format of the split's test.
 const SPLIT_CASES: u32 = 250;
 

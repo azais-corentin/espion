@@ -56,15 +56,7 @@ const PACK_BYTES: usize = FRAME_BLOBS_MAX * BLOB_BYTES;
 const _: () = assert!(FRAME_BLOBS_MAX <= espion_core1::MAX_SPOTS);
 
 static DETECTOR: ConstStaticCell<DefaultDetector> = ConstStaticCell::new(DefaultDetector::new());
-static SCRATCH: ConstStaticCell<[Blob; MAX_BLOBS]> = ConstStaticCell::new(
-    [Blob {
-        x: 0,
-        y: 0,
-        area: 0,
-        peak: 0,
-        sigma: 0,
-    }; MAX_BLOBS],
-);
+static SCRATCH: ConstStaticCell<[Blob; MAX_BLOBS]> = ConstStaticCell::new([Blob::EMPTY; MAX_BLOBS]);
 static PACK: ConstStaticCell<[u8; PACK_BYTES]> = ConstStaticCell::new([0; PACK_BYTES]);
 static TRACKER: ConstStaticCell<DefaultTracker> =
     ConstStaticCell::new(DefaultTracker::new(Params::DEFAULT));
@@ -414,7 +406,10 @@ impl Work {
         );
         let packed = (bytes / BLOB_BYTES) as u32;
         let dropped = if measured {
-            // A blob that is another one's light again is not lost.
+            // A blob that is another one's light again is not lost, and one that is two markers
+            // gave two spots, one after the other.
+            let pairs = r.spot_blob[..spots].windows(2).filter(|w| w[0] == w[1]);
+            let kept = kept + pairs.count() as u32;
             let left = kept.saturating_sub(packed + u32::from(r.doubles));
             // The rows left out may have held any number; one says that it is not all.
             let below = u32::from(r.cut);

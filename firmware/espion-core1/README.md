@@ -118,7 +118,7 @@ its measure, or wait 10 us (polls share the L2MEM bus with the DMA). Its heartbe
 - **After the last strip**, once the detector is through: a result slot reserved in the queue (a full
   queue: counted as dropped, the buffer goes back), the detector's `finish`, the background, the frame buffer's cache lines
   invalidated. If the frame was detected and has blobs, the kept ones (area bounds, at most
-  the settings' limit) are measured on the frame (`espion_vision::refine`), one per loop turn
+  the settings' limit) are measured (`espion_vision::refine`), one per loop turn
   between strips; the result is published after the last, else at once. Publishing hands the
   buffer to core 0, and raises its interrupt.
 - **A frame still being measured when the next frame ends** is published first, with the

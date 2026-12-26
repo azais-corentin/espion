@@ -214,12 +214,14 @@ pub struct FrameResult {
     pub blobs: [Blob; MAX_BLOBS],
     /// Copied frames: the kept blobs (area filter) measured on the assembled frame
     /// (`espion_vision::refine`: Gaussian-weighted centroid over the local background), at
-    /// most [`StreamDetect::spots`]; `spot_blob[i]` is the index in `blobs` of `spots[i]`.
+    /// most [`StreamDetect::spots`]; `spot_blob[i]` is the index in `blobs` of `spots[i]` (the
+    /// two of markers that touch follow each other, with the same index).
     pub spot_count: u16,
     pub spots: [Spot; MAX_SPOTS],
     pub spot_blob: [u8; MAX_SPOTS],
-    /// Kept blobs whose measure ended on a spot measured before (`espion_vision::order`): not in
-    /// `spots`, and not lost.
+    /// Kept blobs that gave no spot of their own, their light measured before
+    /// (`espion_vision::order`) or not standing out of what is around it: not in `spots`, and
+    /// not lost.
     pub doubles: u16,
     /// Core-1 cycles of the frame's end work after its last strip's release and before the
     /// publication: the frame buffer's invalidate and every loop turn's refined measure
@@ -269,13 +271,7 @@ impl FrameResult {
         threshold: 0,
         raw10: false,
         background: None,
-        blobs: [Blob {
-            x: 0,
-            y: 0,
-            area: 0,
-            peak: 0,
-            sigma: 0,
-        }; MAX_BLOBS],
+        blobs: [Blob::EMPTY; MAX_BLOBS],
         spot_count: 0,
         spots: [Spot {
             x: 0,
@@ -1696,18 +1692,26 @@ fn refine_step(st: &mut Core1State<'_>) {
     };
     let blob = next.and_then(|i| Some((i, blobs.get(usize::from(i))?)));
     if let Some((i, b)) = blob {
-        let spot = if p.raw10 {
+        let measured = if p.raw10 {
             refine::refine_raw10(p.frame, p.width, p.height, b)
         } else {
             refine::refine_raw8(p.frame, p.width, p.height, b)
         };
-        if order::same_light(r.spots.get(..n).unwrap_or(&[]), &spot) {
-            r.doubles += 1;
-        } else if let (Some(s), Some(index)) = (r.spots.get_mut(n), r.spot_blob.get_mut(n)) {
-            *s = spot;
-            *index = i;
-            r.spot_count += 1;
+        // One spot, two for markers that touch, or none.
+        let mut new = false;
+        for spot in measured.iter() {
+            let n = usize::from(r.spot_count);
+            if order::same_light(r.spots.get(..n).unwrap_or(&[]), spot) {
+                continue;
+            }
+            new = true;
+            if let (Some(s), Some(index)) = (r.spots.get_mut(n), r.spot_blob.get_mut(n)) {
+                *s = *spot;
+                *index = i;
+                r.spot_count += 1;
+            }
         }
+        r.doubles += u16::from(!new);
     }
     r.refine_cycles = r.refine_cycles.wrapping_add(cycles().wrapping_sub(t0));
     if blob.is_none() {

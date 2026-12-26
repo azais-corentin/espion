@@ -175,9 +175,9 @@ From `cargo test -p espion-sim --test 'sim_*' -- --nocapture` (default configura
 |---|---|
 | Speed, analytic path (release) | 60 s × 120 Hz × 5 boards, 20 markers + wand + 2 people + faults: 0.45–0.56 s (12.5–15.5 µs a board frame) |
 | Speed, rendered path (release) | 10 s × 5 boards: 0.35 s (about 59 µs a board frame) |
-| Rendered blob centres vs the true projections, isolated | RMS 0.029 px, median 0.014, p99 0.059 (10 486 blobs) |
-| … within 4 widths of the frame's edge | RMS 0.77 px, max 3.9 (141 blobs; `refine`'s clipped window) |
-| … touching another marker | RMS 1.0 px, max 5.1 (90 blobs) |
+| Rendered blob centres vs the true projections, isolated | RMS 0.017 px, median 0.013, p99 0.041 (10 406 blobs) |
+| … within 4 widths of the frame's edge | RMS 0.68 px, max 3.3 (171 blobs; the marker's own light is cut) |
+| … touching another marker | RMS 0.12 px, max 0.76 (137 blobs) |
 | Analytic blob centres (σ 0.05 px) | RMS 0.070 px, max 0.21 |
 | Wand coverage, 16 × 10 cells of each image (frames with the four markers as four blobs, none within 2 px of the edge), seeds 1–8 | every camera 96.9–100 % (the floor camera 98.1–100 %) |
 | Wand whole in a camera while waved | corner cameras 81–97 % of the frames, floor camera 30–36 % |

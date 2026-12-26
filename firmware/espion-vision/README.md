@@ -1,9 +1,10 @@
 # espion-vision
 
 Marker blob detector for the espion camera: it finds the bright blobs in RAW8 or packed
-MIPI CSI-2 RAW10 mono frames and returns, per blob, the thresholded intensity-weighted
-centroid in 1/32 pixel, the area and the peak value; `refine` then measures each blob on the
-frame (centre in 1/256 pixel without the threshold's bias, width and flux), and `track` gives
+MIPI CSI-2 RAW10 mono frames and returns, per blob, the centroid of its light above the threshold
+in 1/256 pixel, that light, the area, the bounding box and the peak value; `refine` gives each
+blob's spots from it (centre, width and flux: a bright one's from those sums, a dim one's measured on
+the frame; two for markers that touch, none for light that is no spot), and `track` gives
 each measured blob an ID that it keeps from frame to frame for as long as it is the same
 marker (`Tracker::update` with the frame's capture time; constant-velocity prediction, gated
 nearest-first association, coasting through missed frames, markers merged into one blob
@@ -16,7 +17,7 @@ that the board benchmark used (`firmware/poc-p4-eth/README.md`).
 - Fixed capacities as const generics: `Detector<RUNS, COMPS, BLOBS>`. `DefaultDetector` is
   `Detector<256, 256, 256>` (256 runs per row, 256 live components, 256 blobs per frame).
 - `Detector::new` is a `const fn`, so the detector can live in a static (`DefaultDetector`
-  takes about 24 KB, too much for most task stacks).
+  takes about 39 KB, too much for most task stacks).
 
 ## Usage
 
@@ -49,7 +50,8 @@ markers whose light touches come out as two blobs when the dip between them is b
 the lower peak, and never when it is above 4/5. Each blob's centroid, area, peak and
 `sigma` are those of its own component. A blob that holds a single such peak is that peak alone
 when it stands on a dim patch, as a marker on a shiny floor does: the peak at least 4 times
-the blob's threshold above the background, and the blob's `sigma` more than 5/4 of the peak's. The higher thresholds read a row's bright runs
+the blob's threshold above the background, and the blob's `sigma` more than 5/4 of the peak's or
+its area more than 3 times the peak's. The higher thresholds read a row's bright runs
 again, at most the row's pixels in all: a run past that counts whole for the next
 threshold, so in a row with that much light peaks may stay together. Their runs share the
 row's run capacity with the frame's own.
@@ -103,20 +105,43 @@ measure of a dim blob next to a marker can move onto the marker.
 
 ## Refinement
 
-The detector's centroid weighs only the pixels above the threshold: it is pulled towards
-the pixel centres (0.07 to 0.15 px) and jumps when a pixel crosses the threshold. The
-threshold only finds the blobs; `refine_raw8` / `refine_raw10` measure each one on the
-frame and return a `Spot`: centre in 1/256 pixel (pixel centres at integer coordinates),
-`width` (the spot's sigma, 1/256 pixel) and `flux` (sum of value − background over the
-window, frame units). Integer math only, so the board and the host agree bit for bit.
+`refine_raw8` / `refine_raw10` turn a blob into its spots (`Spots`, a slice of none, one or two
+`Spot`): centre in 1/256 pixel (pixel centres at integer coordinates), `width` (the spot's
+sigma, 1/256 pixel) and `flux` (light above the background, frame units). Integer math only, so the
+board and the host agree bit for bit. The frame is in PSRAM on the board, and core 1 cannot
+stop in the middle of a blob, so as little of it is read as the blob needs:
 
-1. Window sigma `s` from the blob: `Blob::sigma`, at least 0.75 px. Past 4 px the spot is
-   measured on bins of `2^k × 2^k` pixels, the smallest `k`
-   (at most 5) that brings `s / 2^k` to 4 or below: each bin the rounded mean of its pixels
-   (RAW8 with 2 fraction bits), the rest in bins, the result scaled back to pixels. A
-   window too narrow for the spot sees only its top: the width blows up (step 4) and the
-   centre follows the top's unevenness. The square of half-size `ceil(4s) + 1` around the
-   blob's centroid (at most 35 × 35, pixels or bins) is read from the frame once into a
+| Blob | Measure | Pixels read |
+|---|---|---|
+| Bright: its peak at least 8 times its threshold above the background, or saturated | The detector's sums | None if it is round; its bounding box two or three times if not (at most 96 a side and 4096 in all), to see whether it is two markers |
+| Dim, `sigma` up to 4 px | Gaussian-weighted on the frame (below), if it stands out | A square of 8 `sigma` + 3 px, at most 35 × 35 |
+| Dim, wider | The detector's sums, if it stands out | 64 |
+
+**The sums.** Each pixel weighs 1 at the threshold and one more for each level above it, so a pixel
+that crosses the threshold does not jump the centroid. What the threshold cuts off a spot of 8
+times its height is a ring of little light, and a saturated spot says no more in its middle than its
+edge does. They take nothing from a neighbour's light, which a window reaches. `width` is then
+`Blob::sigma`: a disc of radius `R` gives about `R / √2`.
+
+**Two markers that touch** (`touching`). Saturated discs that touch have no dip between them for the
+split by peaks, but their shape has a waist. Of a bright blob that is not round by its bounding
+box (longer than wide by a quarter, or less than 3/4 of the box filled), the pixels at half the peak
+or more are laid along their principal axis, and the width across it is counted for each pixel of
+length. At a waist of 5/6 or less of the widest place on either side, and at least a pixel
+narrower, the blob is two spots if each part is at least 3/4 as long as it is wide. The halves of one
+marker behind a finger or a cable are shorter, so it stays one. Three markers in a row come out
+as two spots.
+
+**Light that is no spot.** Where a glow (a lamp's light on the floor, a flare in the lens) lifts the
+picture close to the threshold, its crests pass it. A dim blob must therefore be above what is around
+it by what the threshold asks above the frame's background: the median of the window's
+perimeter, or for a wide blob of 64 pixels 3 px outside its bounding box. A peak split off
+another has shown itself by the dip around it, and is not asked.
+
+**On the frame.**
+
+1. Window sigma `s` from the blob: `Blob::sigma`, 0.75 to 4 px. The square of half-size
+   `ceil(4s) + 1` around the blob's centroid is read from the frame once into a
    stack buffer; the rest works on it.
 2. Background: the median of the pixels on the perimeter of that square, selected with
    two 32-bin counts (no sort).
@@ -129,32 +154,32 @@ window, frame units). Integer math only, so the board and the host agree bit for
    the Gaussian-weighted second moment `m = Σ w d² / Σ w` (same weights `w`, unclipped,
    x and y averaged). A Gaussian spot of sigma σ under the window gives
    `m = σ² s² / (σ² + s²)`, so `σ² = m s² / (s² − m)`, less the 1/12 px² of the pixel's own
-   width (binned: the bin's). For any other profile it is the sigma of the Gaussian with the
+   width. For any other profile it is the sigma of the Gaussian with the
    same weighted moment. `m ≤ 0` gives 0, `m ≥ s²` (far wider than the window) or a width
    past 255 px `u16::MAX`. `flux`: the unweighted sum of value − background over that
    window, at least 0.
 
-Cost: the weights are separable (`gx(dx) · gy(dy)`, built once per step from an
+The weights are separable (`gx(dx) · gy(dy)`, built once per step from an
 `exp` table), so a step is one pass over the window with four `i32` multiply-adds per
 pixel (15 RV32 instructions in the loop), plus about 45 instructions per column and 90 per
-row; divisions are 32-bit (two per step); no `i128`, no 64-bit division, no sort. At
-σ 1.5 px: a 15 × 15 window, 2.7 steps, about 900 pixel reads per blob (the 17 × 17 buffer
-once, the window per step), estimated at about 21 000 instructions per blob on the P4. A
-binned spot's buffer reads each of its pixels once (about 15 × the blob's area), the steps
-stay within the 35 × 35 bins.
+row; divisions are 32-bit (two per step); no `i128`, no 64-bit division, no sort.
 
 Every window is clipped to the frame (a spot within 4 widths of the edge may be biased
 towards the inside), to the rows given, and to the buffer (an estimate that moves more than
-1 px from the blob's centroid loses the far columns). Noise-free spots measured by the
-tests, at 64 sub-pixel phases each: Gaussian σ 1 to 4 px within 1/256 px (the output
-step; thresholded centroid up to 0.16 px) and `width` within 0.4 %; uniform discs and a
-saturated Gaussian within 0.012 px (`width`: 1.39 to 1.46 px for a disc of radius 2.5,
-2.24 to 2.27 for radius 4, 2.35 to 2.38 for a Gaussian of σ 2 clipped at 255). With 2 DN
-read noise and shot noise at σ 1.5 px, peak 220: 0.021 px rms per axis against 0.071 for
-the thresholded centroid, `width` 1.500 px on average with 0.015 px rms error. About 2.7
-steps on average for Gaussian spots (at most 4), windows of 13 to 17 px square at σ 1.5.
-Uniform discs of radius 6 to 24 px (bins of 2 to 8 px) within 0.5 % of the radius, `width`
-1.12 to 1.14 × `R / 2` (that of radius 4 at full resolution: 1.12 to 1.14).
+1 px from the blob's centroid loses the far columns).
+
+Measured by the tests, at 64 sub-pixel phases each, noise-free: the sums, for Gaussians of σ 1 to
+4 px, one clipped at 255 and discs of radius 2.5 to 24 px, within 0.012 px; on the frame, Gaussians
+of σ 1 to 4 px within 1/256 px (the output step) and `width` within 0.4 %. With 2 DN read noise
+and shot noise at σ 1.5 px, peak 220: 0.020 px rms per axis by the sums, 0.021 on the frame. Touching
+saturated discs of radius 3 to 12 px, in 24 directions: each centre within 0.5 px; the smallest
+(3 and 4 px) are told apart in most directions, the others in all.
+
+On recorded pictures of three cameras (640 × 400, a wand of four balls in a room with a shiny floor,
+450 pictures, on the host): the median frame has 310 to 5510 pixels read for its blobs, where
+measuring every blob on the frame read 2620 to 23 790; the costliest blob 3182 against
+33 856; the measure takes a fifth of the time or less in most views, a third at most. Not timed on the
+board yet.
 
 ## Cargo features
 

@@ -135,7 +135,8 @@ Detection runs as on the board: a detector thread takes each captured frame whil
 a frame captured while it is busy is not detected and counts in `detect.frames_skipped`. It runs
 whether or not frames are sent. It works in two steps: the threshold **finds** the blobs
 (`espion-vision`'s detector, RAW8 or RAW10 at the sensor's depth), then
-`espion_vision::refine` **measures** each one (an iterated Gaussian-weighted centroid with the
+`espion_vision::refine` **measures** each one (a bright one by the sums of its light above the
+threshold, a dim one by an iterated Gaussian-weighted centroid with the
 local background, the median of a ring around the
 spot, taken off), giving its centre, width (sigma) and flux. The area filter, the automatic
 threshold (from the frame's background and the highest peak kept) and the overflow count follow
@@ -153,12 +154,12 @@ Measured against the true centres (`blobs_are_at_the_true_centres_of_their_frame
 
 | Stream | Largest error | Mean signed error x / y |
 |---|---|---|
-| RAW8 | 0.024 px | +0.0002 / −0.0009 px |
-| RAW10 | 0.027 px | −0.0000 / −0.0006 px |
+| RAW8 | 0.015 px | −0.0003 / −0.0006 px |
+| RAW10 | 0.018 px | −0.0006 / +0.0004 px |
 | JPEG | as RAW8 (the blobs come from the sensor's frame, not the JPEG) | |
 
-The threshold alone (the centroid of the pixels above it) was off by up to 0.2 px: it cuts the
-spot's skirt unevenly, which pulls the centre towards the pixel grid. Refining removes that.
+The plain centroid of the pixels above the threshold was off by up to 0.2 px: it cuts the
+spot's skirt unevenly, which pulls the centre towards the pixel grid. Both measures avoid that.
 
 `jpeg-encoder` is under `(MIT OR Apache-2.0) AND IJG`: a binary that includes the fake camera
 (both of this crate's) is "based in part on the work of the Independent JPEG Group".

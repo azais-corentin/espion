@@ -116,7 +116,9 @@ fn film(
             .filter(|b| b.area >= AUTO_MIN_AREA)
             .take(FRAME_BLOBS_MAX);
         spots.clear();
-        spots.extend(kept.map(|b| refine::refine_raw8(&frame, w, h, b)));
+        for b in kept {
+            spots.extend_from_slice(&refine::refine_raw8(&frame, w, h, b));
+        }
         given.clear();
         given.resize(spots.len(), 0);
         tracker.update(t_us, w, h, &spots, &mut given);

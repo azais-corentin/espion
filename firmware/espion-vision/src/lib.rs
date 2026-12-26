@@ -6,10 +6,11 @@
 //! with union-find. A component whose runs stop (no run in the next row) is finished at once
 //! and its slot reused, so only the components crossing the current row are held.
 //!
-//! Per blob: the intensity-weighted centroid (weight = pixel value, pixel centres at integer
-//! coordinates) in 1/32 pixel (Q11.5), the area in pixels (saturating at `u16::MAX`) and the
-//! peak value. This centroid sees only the pixels above the threshold, so it is pulled
-//! towards the pixel centres; it finds the blob, and [`refine`] then measures it.
+//! Per blob: the centroid of its light above the threshold (each pixel weighs 1 at the
+//! threshold and one more for each level above it, so none jumps it by crossing the threshold;
+//! pixel centres at integer coordinates) in 1/256 pixel, the light above the background, the area
+//! in pixels (saturating at `u16::MAX`), the bounding box and the peak value. For a bright blob
+//! these sums are its measure; [`refine`] measures the dim ones on the frame.
 //!
 //! The scan asks a [`Skip`] where the next bright pixel can be ([`Scalar`] here; with the
 //! cargo feature `pie`, `esp32p4_pie::Pie` on the ESP32-P4), reads exactly from there until
@@ -30,9 +31,10 @@
 //! or strips) gives the background median and spread, and the threshold for the next frame
 //! is the noise floor above them or half the brightest blob's peak, whichever is higher.
 //!
-//! [`refine`] measures each blob on the frame: an iterated Gaussian-weighted centroid
-//! around a local background, free of the threshold's bias, with the spot's width and flux,
-//! in 1/256 pixel.
+//! [`refine`] gives each blob's centre in 1/256 pixel, width and flux: a bright one's from its
+//! sums, a dim one's from an iterated Gaussian-weighted centroid on the frame around a local
+//! background, free of the threshold's bias. It parts two markers that touch and leaves out light
+//! that does not stand out of what is around it.
 //!
 //! [`synth`] generates deterministic synthetic frames for the tests and for the board
 //! benchmark. Without the feature `pie` the crate has no dependency; with or without it,
@@ -49,6 +51,7 @@ pub mod order;
 pub mod refine;
 pub mod skip;
 pub mod synth;
+mod touching;
 pub mod track;
 
 use core::num::NonZeroUsize;
@@ -61,21 +64,58 @@ mod equivalence;
 #[cfg(test)]
 mod reference;
 
-/// One detected blob: the thresholded centroid, area and peak, and a first estimate of its
-/// size. The wire format's position, width and flux come from [`refine`] on it.
+/// One detected blob: what the sums over its pixels at or above its threshold say. The wire
+/// format's position, width and flux come from [`refine`] on it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Blob {
-    /// Weighted centroid column in 1/32 pixel (Q11.5).
-    pub x: u16,
-    /// Weighted centroid row in 1/32 pixel (Q11.5).
-    pub y: u16,
-    /// Foreground pixels, saturating at `u16::MAX`.
+    /// Centroid column in 1/256 pixel, each pixel weighed by what it has above the threshold.
+    pub x: u32,
+    /// Centroid row in 1/256 pixel.
+    pub y: u32,
+    /// Sum of its pixels above `background`, in the units of the pixel format.
+    pub light: u32,
+    /// Its pixels, saturating at `u16::MAX`.
     pub area: u16,
     /// The spot's standard deviation as its light says, in 1/32 pixel ([`spot_sigma`]):
     /// [`refine`] sizes its window with it.
     pub sigma: u16,
-    /// Brightest pixel value.
+    /// The level the frame's dark pixels sit at ([`Split::background`], 0 without a split)
+    /// in the units of the pixel format.
+    pub background: u16,
+    /// The threshold it was cut at, in the units of the pixel format.
+    pub level: u16,
+    /// First column of its bounding box.
+    pub left: u16,
+    /// First row of its bounding box.
+    pub top: u16,
+    /// Columns of its bounding box, saturating at `u8::MAX`.
+    pub cols: u8,
+    /// Rows of its bounding box, saturating at `u8::MAX`.
+    pub rows: u8,
+    /// Brightest pixel value (RAW10: its top 8 bits).
     pub peak: u8,
+    /// It was cut at one of the higher thresholds of a split frame: a peak told apart from the
+    /// light around it.
+    pub piece: bool,
+}
+
+impl Blob {
+    /// No blob, for static initialisers.
+    pub const EMPTY: Self = Self {
+        x: 0,
+        y: 0,
+        light: 0,
+        area: 0,
+        sigma: 0,
+        background: 0,
+        level: 0,
+        left: 0,
+        top: 0,
+        cols: 0,
+        rows: 0,
+        peak: 0,
+        piece: false,
+    };
 }
 
 /// The standard deviation, in 1/32 pixel, of a Gaussian spot from its pixels at or above a
@@ -116,14 +156,18 @@ pub const SPLIT_MIN_AREA: u32 = 3;
 /// A blob with a single peak of its own inside is that peak alone, the rest being a dim patch it
 /// sits on (light on a shiny floor under a marker, a lit sleeve behind it), when the peak is at least
 /// this many times the blob's threshold (both above the background) and the blob is
-/// clearly wider ([`WIDER_NUM`]). Measured with the patch, the window would be the
-/// patch's, and the centre pulled into it.
+/// clearly wider ([`WIDER_NUM`]) or covers more than [`PATCH_AREA`] times the pixels. Measured with
+/// the patch, the centre would be pulled into it.
 pub const PATCH_PEAK: u32 = 4;
 /// The blob's `sigma` is more than `WIDER_NUM / WIDER_DEN` times the peak's. A spot's own skirt does
 /// not make it wider: `sigma` is the same wherever the threshold cuts ([`spot_sigma`]).
 pub const WIDER_NUM: u32 = 5;
 /// Denominator of [`WIDER_NUM`].
 pub const WIDER_DEN: u32 = 4;
+/// A very dim patch hardly makes the blob wider by its light, but its many pixels pull the centre.
+/// A Gaussian spot of [`PATCH_PEAK`] times the threshold covers twice the area it covers at twice
+/// the threshold, a brighter or a flat one less; a small one's pixels say a little more.
+pub const PATCH_AREA: u32 = 3;
 
 /// Whether `peak`, the one peak inside `blob`, stands on a dim patch ([`PATCH_PEAK`]); `level` is
 /// `blob`'s threshold above the background, `height` the peak's.
@@ -131,7 +175,8 @@ pub const WIDER_DEN: u32 = 4;
 #[cfg_attr(feature = "ram", unsafe(link_section = ".rwtext"))]
 fn on_a_patch(blob: &Blob, peak: &Blob, level: u32, height: u32) -> bool {
     height >= PATCH_PEAK * level
-        && WIDER_DEN * u32::from(blob.sigma) > WIDER_NUM * u32::from(peak.sigma)
+        && (WIDER_DEN * u32::from(blob.sigma) > WIDER_NUM * u32::from(peak.sigma)
+            || u32::from(blob.area) > PATCH_AREA * u32::from(peak.area))
 }
 
 /// How [`Detector::set_split`] splits the blobs of a frame by their peaks.
@@ -319,11 +364,13 @@ struct Run<const N: usize> {
     label: Label<N>,
     /// Brightest value, in the units of the pixel format.
     peak: u16,
-    /// Sum of pixel values.
+    /// Sum of the pixels' weights: 1 at the threshold, one more for each level above it.
     sw: u32,
-    /// Sum of pixel value times column. Fits: 255 * (0 + .. + 2047) < 2^32 for any run in
-    /// a row up to 2048 pixels (the Q11.5 limit), up to 5800 in fact (RAW10: 2896).
+    /// Sum of weight times column. Fits: 255 * (0 + .. + 5799) < 2^32 for any run in a row of up
+    /// to 5800 pixels (RAW10: 2896).
     swx: u32,
+    /// Sum of the pixels above the background.
+    light: u32,
 }
 
 impl<const N: usize> Run<N> {
@@ -334,6 +381,7 @@ impl<const N: usize> Run<N> {
         peak: 0,
         sw: 0,
         swx: 0,
+        light: 0,
     };
 }
 
@@ -353,8 +401,14 @@ struct Comp<const N: usize> {
     /// Blobs reported from inside it: 0, 1 (held in `pending`) or 2 for two or more (all
     /// given out).
     kids: u8,
+    /// Columns `left..right` and rows `top..=bottom` hold it.
+    left: u16,
+    right: u16,
+    top: u16,
+    bottom: u16,
     area: u32,
     sw: u32,
+    light: u32,
     swx: u64,
     swy: u64,
     pending: Blob,
@@ -368,17 +422,16 @@ impl<const N: usize> Comp<N> {
         up: Label::NONE,
         level: 0,
         kids: 0,
+        left: u16::MAX,
+        right: 0,
+        top: 0,
+        bottom: 0,
         area: 0,
         sw: 0,
+        light: 0,
         swx: 0,
         swy: 0,
-        pending: Blob {
-            x: 0,
-            y: 0,
-            area: 0,
-            peak: 0,
-            sigma: 0,
-        },
+        pending: Blob::EMPTY,
     };
 }
 
@@ -393,6 +446,8 @@ struct Scan<'a, const RUNS: usize, const COMPS: usize> {
     pixels: u32,
     /// Threshold in the units of the pixel format.
     t: u32,
+    /// The background, below `t`.
+    bg: u32,
     /// Threshold of the skip: `t` for RAW8, its top 8 bits for RAW10.
     skip_t: u8,
     /// SWAR parameter of the RAW8 word test.
@@ -420,10 +475,11 @@ impl<const RUNS: usize, const COMPS: usize> Scan<'_, RUNS, COMPS> {
             }
         }
         // Branch-free accumulation: weight 0 for a background pixel.
-        let w = v & 0u32.wrapping_sub(fg as u32);
+        let mask = 0u32.wrapping_sub(fg as u32);
+        let w = (v + 1).wrapping_sub(self.t) & mask;
         self.sw += w;
         self.swx += w * x;
-        self.peak = self.peak.max(w);
+        self.peak = self.peak.max(v & mask);
     }
 
     /// Ends the open run before column `x`.
@@ -431,7 +487,8 @@ impl<const RUNS: usize, const COMPS: usize> Scan<'_, RUNS, COMPS> {
     #[cfg_attr(feature = "ram", unsafe(link_section = ".rwtext"))]
     fn close(&mut self, x: u32) {
         self.open = false;
-        self.pixels += x - self.start;
+        let n = x - self.start;
+        self.pixels += n;
         if let Some(r) = self.cur.get_mut(self.n) {
             *r = Run {
                 start: self.start as u16,
@@ -440,6 +497,7 @@ impl<const RUNS: usize, const COMPS: usize> Scan<'_, RUNS, COMPS> {
                 peak: self.peak as u16,
                 sw: self.sw,
                 swx: self.swx,
+                light: self.sw + (self.t - 1 - self.bg) * n,
             };
             self.n += 1;
         } else {
@@ -828,6 +886,7 @@ impl<const COMPS: usize, const BLOBS: usize> Labels<COMPS, BLOBS> {
         self.comps[i] = Comp {
             parent: i,
             last_row: y,
+            top: y,
             level,
             ..Comp::ZERO
         };
@@ -869,7 +928,12 @@ impl<const COMPS: usize, const BLOBS: usize> Labels<COMPS, BLOBS> {
         let (root, child) = if a < b { (a, b) } else { (b, a) };
         let c = self.comps[child];
         let r = &mut self.comps[root];
+        r.left = r.left.min(c.left);
+        r.right = r.right.max(c.right);
+        r.top = r.top.min(c.top);
+        r.bottom = r.bottom.max(c.bottom);
         r.area += c.area;
+        r.light += c.light;
         r.sw += c.sw;
         r.swx += c.swx;
         r.swy += c.swy;
@@ -926,12 +990,16 @@ impl<const COMPS: usize, const BLOBS: usize> Labels<COMPS, BLOBS> {
                 continue;
             };
             let comp = &mut self.comps[label];
+            comp.left = comp.left.min(c.start);
+            comp.right = comp.right.max(c.end);
             comp.area += (c.end - c.start) as u32;
+            comp.light += c.light;
             comp.sw += c.sw;
             comp.swx += c.swx as u64;
             comp.swy += c.sw as u64 * y as u64;
             comp.peak = comp.peak.max(c.peak);
             comp.last_row = y;
+            comp.bottom = y;
             c.label = label.into();
         }
     }
@@ -1096,16 +1164,23 @@ impl<const COMPS: usize, const BLOBS: usize> Labels<COMPS, BLOBS> {
         let level = self.levels[usize::from(c.level).min(LEVELS - 1)];
         let bg = u32::from(self.background);
         let peak = u32::from(c.peak);
-        let flux = c.sw.saturating_sub(bg.saturating_mul(c.area));
         let height = peak
             .saturating_sub(u32::from(level))
             .max(peak.saturating_sub(bg) / 4);
         Blob {
-            x: q5(c.swx, c.sw),
-            y: q5(c.swy, c.sw),
+            x: centroid(c.swx, c.sw),
+            y: centroid(c.swy, c.sw),
+            light: c.light,
             area: c.area.min(u16::MAX as u32) as u16,
-            sigma: spot_sigma(flux, height),
+            sigma: spot_sigma(c.light, height),
+            background: self.background,
+            level,
+            left: c.left,
+            top: c.top,
+            cols: c.right.saturating_sub(c.left).min(u8::MAX as u16) as u8,
+            rows: (c.bottom - c.top + 1).min(u8::MAX as u16) as u8,
             peak: (c.peak >> self.peak_shift) as u8,
+            piece: c.level != 0,
         }
     }
 
@@ -1129,27 +1204,29 @@ impl<const COMPS: usize, const BLOBS: usize> Labels<COMPS, BLOBS> {
     }
 }
 
-/// The weighted mean `s / sw` in 1/32 pixel, rounded to nearest and saturated:
-/// `min((32 s + sw / 2) / sw, u16::MAX)`, without a 64-bit division (on RV32 a call to
-/// `__udivdi3` for each coordinate of each blob).
-///
-/// A quotient of 2^16 or more is `n >= sw * 2^16`, a compare. Below that, `n < 2^32` takes
-/// one 32-bit division, the rest [`div_q16`]. `sw == 0` (only if the `u32` sum wrapped)
-/// falls back to the 64-bit division, as before.
+/// The weighted mean `s / sw` in 1/256 pixel, rounded to nearest, for a mean below 2^16
+/// pixels; without a 64-bit division (on RV32 a call to `__udivdi3` for each coordinate of
+/// each blob): the whole pixels, then the rest over `sw`. 0 for `sw == 0` (only if the `u32`
+/// sum wrapped).
 #[inline]
 #[cfg_attr(feature = "ram", unsafe(link_section = ".rwtext"))]
-fn q5(s: u64, sw: u32) -> u16 {
-    let n = s * 32 + u64::from(sw / 2);
-    let d = u64::from(sw);
+pub(crate) fn centroid(s: u64, sw: u32) -> u32 {
     if sw == 0 {
-        return (n / d).min(u16::MAX as u64) as u16;
+        return 0;
     }
-    if n >= d << 16 {
-        return u16::MAX;
-    }
+    let whole = quotient(s, sw);
+    // Below `sw`, so the last quotient is at most 256.
+    let rest = s - u64::from(whole) * u64::from(sw);
+    (u32::from(whole) << 8) + u32::from(quotient(rest * 256 + u64::from(sw / 2), sw))
+}
+
+/// `n / d` for `n < d * 2^16`: one 32-bit division below 2^32, the rest [`div_q16`].
+#[inline]
+#[cfg_attr(feature = "ram", unsafe(link_section = ".rwtext"))]
+fn quotient(n: u64, d: u32) -> u16 {
     match u32::try_from(n) {
-        Ok(n) => (n / sw) as u16,
-        Err(_) => div_q16(n, sw),
+        Ok(n) => (n / d) as u16,
+        Err(_) => div_q16(n, d),
     }
 }
 
@@ -1244,13 +1321,7 @@ impl<const RUNS: usize, const COMPS: usize, const BLOBS: usize> Detector<RUNS, C
                 nfree: 0,
                 merged: [Slot::FIRST; COMPS],
                 nmerged: 0,
-                blobs: [Blob {
-                    x: 0,
-                    y: 0,
-                    area: 0,
-                    peak: 0,
-                    sigma: 0,
-                }; BLOBS],
+                blobs: [Blob::EMPTY; BLOBS],
                 nblobs: 0,
                 peak_shift: 0,
                 nlevels: 1,
@@ -1302,8 +1373,7 @@ impl<const RUNS: usize, const COMPS: usize, const BLOBS: usize> Detector<RUNS, C
         self.split = split;
     }
 
-    /// Starts a RAW8 frame of rows of `width` pixels (at most 65535; the Q11.5 centroid
-    /// saturates beyond 2048). A `threshold` of 0 is taken as 1.
+    /// Starts a RAW8 frame of rows of `width` pixels (at most 65535). A `threshold` of 0 is taken as 1.
     pub fn begin_frame(&mut self, width: u16, threshold: u8) {
         let t = threshold.max(1);
         let (add, high) = swar_params(t);
@@ -1433,6 +1503,7 @@ impl<const RUNS: usize, const COMPS: usize, const BLOBS: usize> Detector<RUNS, C
             dropped: 0,
             pixels: 0,
             t: *threshold as u32,
+            bg: u32::from(lab.background),
             skip_t: F::skip_threshold(*threshold),
             add: *add,
             open: false,
@@ -1611,6 +1682,16 @@ mod tests {
         f
     }
 
+    /// Column, row (1/256 pixel), area, sigma, peak.
+    fn seen(b: &Blob) -> (u32, u32, u16, u16, u8) {
+        (b.x, b.y, b.area, b.sigma, b.peak)
+    }
+
+    /// Bounding box: first column and row, columns, rows.
+    fn extent(b: &Blob) -> (u16, u16, u8, u8) {
+        (b.left, b.top, b.cols, b.rows)
+    }
+
     fn detect(f: &[u8], t: u8, out: &mut [Blob]) -> usize {
         DefaultDetector::new().process_frame(f, W as u16, t, out)
     }
@@ -1621,22 +1702,17 @@ mod tests {
         let mut out = [Blob::default(); 4];
         assert_eq!(detect(&f, 100, &mut out), 1);
         assert_eq!(
-            out[0],
-            Blob {
-                x: 5 * 32,
-                y: 3 * 32,
-                area: 1,
-                sigma: spot_sigma(200, 100),
-                peak: 200,
-            }
+            seen(&out[0]),
+            (5 * 256, 3 * 256, 1, spot_sigma(200, 100), 200)
         );
+        assert_eq!(extent(&out[0]), (5, 3, 1, 1));
     }
 
     #[test]
     fn weighted_centroid() {
-        // Threshold 100 keeps 4 pixels and drops the 99. sw = 575,
-        // swx = 4 * 100 + 5 * 200 + 6 * 125 + 5 * 150 = 2900 -> 5.0435 px -> 161.39 -> 161,
-        // swy = 2 * 425 + 3 * 150 = 1300 -> 2.2609 px -> 72.35 -> 72.
+        // Threshold 100 keeps 4 pixels, of weights 1, 101, 26 and 51 (179), and drops the 99.
+        // x: 4 + 505 + 156 + 255 = 920 -> 5.1397 px -> 1315.75 -> 1316,
+        // y: 2 * 128 + 3 * 51 = 409 -> 2.2849 px -> 584.94 -> 585.
         let f = frame(&[
             (4, 2, 100),
             (5, 2, 200),
@@ -1646,16 +1722,9 @@ mod tests {
         ]);
         let mut out = [Blob::default(); 4];
         assert_eq!(detect(&f, 100, &mut out), 1);
-        assert_eq!(
-            out[0],
-            Blob {
-                x: 161,
-                y: 72,
-                area: 4,
-                sigma: spot_sigma(575, 100),
-                peak: 200,
-            }
-        );
+        assert_eq!(seen(&out[0]), (1316, 585, 4, spot_sigma(575, 100), 200));
+        // The light is all of it above the background, 0 here.
+        assert_eq!((out[0].light, extent(&out[0])), (575, (4, 2, 3, 2)));
     }
 
     #[test]
@@ -1673,17 +1742,12 @@ mod tests {
         let mut out = [Blob::default(); 4];
         let mut det = DefaultDetector::new();
         assert_eq!(det.process_frame(&f, W as u16, 128, &mut out), 1);
-        // x: (4 * 2 + 4 * 6 + 20) / 13 = 4 -> 128; y: (2 * 10 + 5 * 5) / 13 * 32 = 110.8.
+        // x: (4 * 2 + 4 * 6 + 20) / 13 = 4; y: (2 * 10 + 5 * 5) / 13 * 256 = 886.2.
         assert_eq!(
-            out[0],
-            Blob {
-                x: 128,
-                y: 111,
-                area: 13,
-                sigma: spot_sigma(13 * 200, 72),
-                peak: 200,
-            }
+            seen(&out[0]),
+            (4 * 256, 886, 13, spot_sigma(13 * 200, 72), 200)
         );
+        assert_eq!(extent(&out[0]), (2, 1, 5, 5));
         assert_eq!(det.stats().runs, 9);
         assert_eq!(det.stats().overflow, 0);
     }
@@ -1704,20 +1768,11 @@ mod tests {
         assert_eq!(n, 4);
         let areas = out[..n].iter().filter(|b| b.area == 2).count();
         assert_eq!(areas, 2);
-        assert!(out[..n].contains(&Blob {
-            x: 112,
-            y: 80,
-            area: 2,
-            sigma: spot_sigma(400, 72),
-            peak: 200,
-        }));
-        assert!(out[..n].contains(&Blob {
-            x: 304,
-            y: 80,
-            area: 2,
-            sigma: spot_sigma(400, 72),
-            peak: 200,
-        }));
+        let has = |x| {
+            let want = (x, 640, 2, spot_sigma(400, 72), 200);
+            out[..n].iter().any(|b| seen(b) == want)
+        };
+        assert!(has(896) && has(2432));
     }
 
     #[test]
@@ -1733,28 +1788,21 @@ mod tests {
         let mut out = [Blob::default(); 8];
         let n = detect(&f, 128, &mut out);
         assert_eq!(n, 3);
-        assert!(out[..n].contains(&Blob {
-            x: 11,
-            y: 11,
-            area: 3,
-            sigma: spot_sigma(600, 72),
-            peak: 200,
-        }));
-        assert!(out[..n].contains(&Blob {
-            x: (W as u16 - 1) * 32 - 16,
-            y: (H as u16 - 1) * 32,
-            area: 2,
-            sigma: spot_sigma(360, 52),
-            peak: 180,
-        }));
-        assert!(out[..n].contains(&Blob {
-            x: (W as u16 - 1) * 32,
-            y: 0,
-            area: 1,
+        let (w, h) = (W as u32, H as u32);
+        for want in [
+            (85, 85, 3, spot_sigma(600, 72), 200),
+            (
+                (w - 1) * 256 - 128,
+                (h - 1) * 256,
+                2,
+                spot_sigma(360, 52),
+                180,
+            ),
             // The peak barely passes the threshold: a quarter of it counts as its height.
-            sigma: spot_sigma(150, 37),
-            peak: 150,
-        }));
+            ((w - 1) * 256, 0, 1, spot_sigma(150, 37), 150),
+        ] {
+            assert!(out[..n].iter().any(|b| seen(b) == want), "{want:?}");
+        }
     }
 
     #[test]
@@ -1892,18 +1940,17 @@ mod tests {
         assert_eq!(det.stats(), Stats::default());
     }
 
-    /// [`q5`] against the 64-bit division it replaces, on random and extreme sums.
+    /// [`centroid`] against a 64-bit division, on random and extreme sums.
     #[test]
-    fn q5_matches_u64_division() {
+    fn centroid_matches_u64_division() {
         let want = |s: u64, sw: u32| {
             let sw = u64::from(sw);
-            ((s * 32 + sw / 2) / sw).min(u16::MAX as u64) as u16
+            ((s * 256 + sw / 2) / sw) as u32
         };
         let mut long = 0;
         let mut check = |s: u64, sw: u32| {
-            let n = s * 32 + u64::from(sw / 2);
-            long += (n >> 32 != 0 && n < u64::from(sw) << 16) as u32;
-            assert_eq!(q5(s, sw), want(s, sw), "s {s} sw {sw}");
+            long += (s >> 32 != 0) as u32;
+            assert_eq!(centroid(s, sw), want(s, sw), "s {s} sw {sw}");
         };
         // An all-bright 1280x800 frame, RAW8 and RAW10: the largest sums the board sees.
         let (w, h) = (1280u64, 800u64);
@@ -1916,7 +1963,7 @@ mod tests {
                 0,
                 1,
                 u64::from(sw) * 2047,
-                u64::from(sw) * 2048,
+                u64::from(sw) * 65535,
             ] {
                 check(s, sw);
             }
@@ -1937,15 +1984,10 @@ mod tests {
         }
         for &sw in &sws {
             let d = u64::from(sw);
-            // Both ends of each path: the saturation edge `n = d * 2^16`, the 32-bit edge
-            // `n = 2^32`, then centroids anywhere in 0..4096 pixels (2048 and up saturate).
-            let edges = [(d << 16) - d / 2, 1 << 32];
-            for e in edges {
-                for delta in 0..64u64 {
-                    let s = (e / 32).wrapping_add(delta).wrapping_sub(32);
-                    if s < 1 << 58 {
-                        check(s, sw);
-                    }
+            // Around the edge of the 32-bit path, then centroids anywhere in 0..4096 pixels.
+            for s in (1u64 << 32) - 32..(1 << 32) + 32 {
+                if s < d << 16 {
+                    check(s, sw);
                 }
             }
             for _ in 0..2000 {
@@ -1963,16 +2005,9 @@ mod tests {
         let mut det = DefaultDetector::new();
         let mut out = [Blob::default(); 4];
         assert_eq!(det.process_frame(&f, W as u16, 200, &mut out), 1);
-        assert_eq!(
-            out[0],
-            Blob {
-                x: 496,
-                y: 240,
-                area: (W * H) as u16,
-                sigma: spot_sigma(255 * (W * H) as u32, 63),
-                peak: 255,
-            }
-        );
+        let sigma = spot_sigma(255 * (W * H) as u32, 63);
+        assert_eq!(seen(&out[0]), (3968, 1920, (W * H) as u16, sigma, 255));
+        assert_eq!(extent(&out[0]), (0, 0, W as u8, H as u8));
         let s = det.stats();
         assert_eq!(
             (s.pixels, s.runs, s.overflow),
@@ -2039,35 +2074,19 @@ mod tests {
         let mut out = [Blob::default(); 4];
         assert_eq!(detect10(&f, 512, &mut out), 1);
         assert_eq!(
-            out[0],
-            Blob {
-                x: 37 * 32,
-                y: 5 * 32,
-                area: 1,
-                sigma: spot_sigma(1001, 489),
-                peak: 250,
-            }
+            seen(&out[0]),
+            (37 * 256, 5 * 256, 1, spot_sigma(1001, 489), 250)
         );
     }
 
     #[test]
     fn raw10_weights_use_low_bits() {
-        // 10-bit weights 4, 7, 6: sw = 17, swx = 16 + 35 + 30 = 81 -> 4.765 px -> 152.5
-        // -> 152, swy = 8 + 14 + 18 = 40 -> 2.353 px -> 75.3 -> 75. With the top 8 bits
-        // only (1, 1, 1) x would be 14 / 3 px -> 149.
+        // 10-bit weights 1, 4, 3 above the threshold: x = (4 + 20 + 15) / 8 = 4.875 px,
+        // y = (2 + 8 + 9) / 8 = 2.375 px. With the top 8 bits only (1, 1, 1) x would be 14 / 3 px.
         let f = frame10(&[(4, 2, 4), (5, 2, 7), (5, 3, 6)], 0);
         let mut out = [Blob::default(); 4];
         assert_eq!(detect10(&f, 4, &mut out), 1);
-        assert_eq!(
-            out[0],
-            Blob {
-                x: 152,
-                y: 75,
-                area: 3,
-                sigma: spot_sigma(17, 3),
-                peak: 1,
-            }
-        );
+        assert_eq!(seen(&out[0]), (1248, 608, 3, spot_sigma(17, 3), 1));
     }
 
     #[test]
@@ -2127,7 +2146,7 @@ mod tests {
                         let n = det.process_frame_raw10(f, W10 as u16, t, &mut out);
                         assert_eq!(n, 1, "offset {offset} t {t} bg {bg} x {x}");
                         assert_eq!(det.stats().pixels, 1);
-                        assert_eq!((out[0].x, out[0].y), (x as u16 * 32, 7 * 32));
+                        assert_eq!((out[0].x, out[0].y), (x as u32 * 256, 7 * 256));
                     }
                 }
             }
@@ -2187,19 +2206,11 @@ mod tests {
         det.push_rows(&f[8 * S10..], 8);
         let mut out = [Blob::default(); 4];
         assert_eq!(det.finish(&mut out), 1);
-        // Weights 700..=708 in row-major order: sw = 6336,
-        // swx = 30 * 2109 + 31 * 2112 + 32 * 2115 = 196422 -> 31.001 px -> 992,
-        // swy = 7 * 2103 + 8 * 2112 + 9 * 2121 = 50706 -> 8.0028 px -> 256.
-        assert_eq!(
-            out[0],
-            Blob {
-                x: 992,
-                y: 256,
-                area: 9,
-                sigma: spot_sigma(6336, 177),
-                peak: 177,
-            }
-        );
+        // Weights 101..=109 in row-major order: 945,
+        // x = 30 * 312 + 31 * 315 + 32 * 318 = 29301 -> 31.006 px -> 7937.6,
+        // y = 7 * 306 + 8 * 315 + 9 * 324 = 7578 -> 8.0190 px -> 2052.9.
+        assert_eq!(seen(&out[0]), (7938, 2053, 9, spot_sigma(6336, 177), 177));
+        assert_eq!(extent(&out[0]), (30, 7, 3, 3));
     }
 
     #[test]
@@ -2327,12 +2338,20 @@ mod tests {
         assert_eq!((plain[0].area, plain[0].peak), (49, 200));
         let got = split(&f, 1);
         let want = |x: u16| Blob {
-            x: x * 32,
-            y: 5 * 32,
+            x: u32::from(x) * 256,
+            y: 5 * 256,
+            light: 9 * 190,
             area: 9,
             // 9 pixels of 190 above the background, 94 above their threshold.
             sigma: spot_sigma(9 * 190, 94),
+            background: 10,
+            level: 106,
+            left: x - 1,
+            top: 4,
+            cols: 3,
+            rows: 3,
             peak: 200,
+            piece: true,
         };
         assert_eq!(got, [want(5), want(9)]);
         // Pieces the area filter would not keep do not split.
@@ -2370,7 +2389,7 @@ mod tests {
             [b] => Some((b.x, b.y, b.area, b.peak)),
             _ => None,
         };
-        let want = Some((5 * 32 + 16, 10 * 32 + 16, 16, 250));
+        let want = Some((5 * 256 + 128, 10 * 256 + 128, 16, 250));
         let got = split(&f, 1);
         assert_eq!(marker(&got), want);
         // Its own size: a flat square of 4 px has a sigma of 1.2 px, the patch 3.8.
@@ -2385,6 +2404,9 @@ mod tests {
         let mut out = [Blob::default(); 8];
         let n = det.process_frame(&f, W as u16, 22, &mut out);
         assert_eq!(marker(&out[..n]), want);
+        // A patch that barely passes the threshold hardly widens the blob, but has many pixels.
+        let f = squares(10, &[(2, 1, 13, 23), (4, 9, 4, 250)]);
+        assert_eq!(marker(&split(&f, 1)), want);
         // A brighter spot on a bright marker is not one on a patch.
         let f = squares(10, &[(2, 1, 13, 120), (4, 9, 4, 250)]);
         let got = split(&f, 1);
@@ -2408,7 +2430,11 @@ mod tests {
         let mut got = split(&f, 1);
         got.sort_unstable_by_key(|b| b.x);
         let seen: std::vec::Vec<_> = got.iter().map(|b| (b.x, b.y, b.area, b.peak)).collect();
-        let want = [(80, 144, 4, 200), (176, 144, 4, 200), (304, 144, 4, 180)];
+        let want = [
+            (640, 1152, 4, 200),
+            (1408, 1152, 4, 200),
+            (2432, 1152, 4, 180),
+        ];
         assert_eq!(seen, want);
         // RAW10: the same picture at four times the values.
         let mut f10 = [0u8; W * H / 4 * raw10::GROUP_BYTES];
