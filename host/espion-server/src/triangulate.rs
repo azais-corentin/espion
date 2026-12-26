@@ -20,6 +20,9 @@ pub struct Triangulated {
     pub residuals: Vec<f64>,
     /// Root mean square of the residuals, pixels.
     pub rms: f64,
+    /// What the views tell of the point: the inverse of its covariance for a noise of 1 px (m⁻²). Weak
+    /// along the views' rays, most of all when they are nearly parallel.
+    pub info: Matrix3<f64>,
 }
 
 /// Huber's threshold on a view's reprojection error, pixels: beyond it a view weighs less.
@@ -34,6 +37,7 @@ pub fn triangulate(views: &[View<'_>]) -> Option<Triangulated> {
         return None;
     }
     let mut x = linear(views)?;
+    let mut info = Matrix3::zeros();
     for _ in 0..STEPS {
         let mut jtj = Matrix3::<f64>::zeros();
         let mut jtr = Vector3::<f64>::zeros();
@@ -45,6 +49,7 @@ pub fn triangulate(views: &[View<'_>]) -> Option<Triangulated> {
             jtr += w * j.transpose() * r;
         }
         let step = jtj.cholesky()?.solve(&(-jtr));
+        info = jtj;
         x += step;
         if step.norm() < 1e-9 {
             break;
@@ -59,6 +64,7 @@ pub fn triangulate(views: &[View<'_>]) -> Option<Triangulated> {
         point: x,
         residuals,
         rms,
+        info,
     })
 }
 
@@ -89,7 +95,10 @@ fn linear(views: &[View<'_>]) -> Option<Point3<f64>> {
 
 /// The view's reprojection residual (projected minus observed, pixels) at `x` and its
 /// Jacobian against `x`; `None` with `x` behind the camera.
-fn residual(v: &View<'_>, x: &Point3<f64>) -> Option<(Vector2<f64>, SMatrix<f64, 2, 3>)> {
+pub(crate) fn residual(
+    v: &View<'_>,
+    x: &Point3<f64>,
+) -> Option<(Vector2<f64>, SMatrix<f64, 2, 3>)> {
     let cam = v.camera;
     let k = &cam.intrinsics;
     let c = cam.to_camera(x);

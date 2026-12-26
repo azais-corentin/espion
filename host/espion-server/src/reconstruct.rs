@@ -1,23 +1,28 @@
 //! One frame set to 3D points: which blobs of which cameras are the same marker, and where it
 //! is.
 //!
-//! 1. Predictions first: each tracked marker's predicted position is projected into every
-//!    camera; the nearest free blob within the gate is claimed for it (globally nearest first,
-//!    a blob and a track's camera claimed once). Two or more claimed views are triangulated; a
-//!    view that disagrees is dropped.
+//! 1. Predictions first: each tracked marker's prediction is projected into every camera, its
+//!    uncertainty with it; the blobs within its gate are claimed for it (the likeliest pair first,
+//!    a blob and a track's camera claimed once). Two or more claimed views are triangulated; a view
+//!    that disagrees is dropped.
 //! 2. The blobs left: every pair of rays from two cameras that pass within `ray_gap_m` of each
 //!    other in front of both is a candidate; the candidate's point is projected into the other
 //!    cameras, which add their nearest free blob within `support_px`. Candidates are taken by
 //!    most views, then least reprojection error, each blob once.
+//! 3. A track still without a point gets the likeliest blob left in its gate: what one camera sees
+//!    of a marker says where it is across that camera's ray.
+//!
+//! The cameras see each other's LED rings. Each camera's place is known, so blobs there are left out:
+//! two cameras facing each other would otherwise pair their rings at any point between them.
 //!
 //! Only frames of calibrated cameras whose board was locked and whose LEDs were on are used.
 
 use espion_calib::Camera;
-use nalgebra::{Point2, Point3, Vector3};
+use nalgebra::{Matrix2, Matrix3, Point2, Point3, Vector3};
 
 use crate::{
     group::FrameSet,
-    triangulate::{Triangulated, View, triangulate},
+    triangulate::{Triangulated, View, residual, triangulate},
 };
 
 /// A blob's ray: the camera centre and the unit direction, world.
@@ -28,18 +33,25 @@ type Ray = (Point3<f64>, Vector3<f64>);
 pub struct Params {
     /// Two rays closer than this (m) may be the same marker.
     pub ray_gap_m: f64,
-    /// A blob this close (px) to a prediction's projection is claimed for it.
-    pub claim_px: f64,
+    /// A blob is claimed for a prediction within this many standard deviations of its projection ...
+    pub gate_sigmas: f64,
+    /// ... the prediction's own uncertainty and this (px) together: how far a blob's centre may be off
+    /// when markers' images touch or a hand covers part of one.
+    pub claim_sigma_px: f64,
     /// A blob this close (px) to a candidate's projection supports it.
     pub support_px: f64,
     /// A point whose views disagree by more (RMS px) is not taken as is: the view whose
     /// removal leaves the others most consistent is dropped first.
     pub max_rms_px: f64,
+    /// The same for a new point of two views: nothing else tells a chance pair from a marker.
+    pub max_rms_pair_px: f64,
     /// With four views or more, a view the point of the others misses by more than this many
     /// times their RMS (and by more than `outlier_min_px`) is dropped: a blob that merges two
     /// markers' images, or another marker's blob, within `max_rms_px`.
     pub outlier_factor: f64,
     pub outlier_min_px: f64,
+    /// A blob within this distance (m, at the camera) of another camera of the rig is its LEDs.
+    pub leds_m: f64,
     /// Fewest views of a new point (not claimed by a prediction).
     pub min_views_new: usize,
     /// Points outside this box (world, m) are not taken.
@@ -50,11 +62,14 @@ impl Default for Params {
     fn default() -> Self {
         Self {
             ray_gap_m: 0.01,
-            claim_px: 4.0,
+            gate_sigmas: 4.0,
+            claim_sigma_px: 0.7,
             support_px: 3.0,
             max_rms_px: 0.5,
+            max_rms_pair_px: 0.3,
             outlier_factor: 4.0,
             outlier_min_px: 0.3,
+            leds_m: 0.03,
             min_views_new: 2,
             volume: None,
         }
@@ -67,6 +82,20 @@ pub struct Prediction {
     /// The track's key.
     pub track: u32,
     pub pos: Point3<f64>,
+    /// The position's covariance, m².
+    pub cov: Matrix3<f64>,
+    /// Not a marker yet: the markers claim their blobs first.
+    pub tentative: bool,
+}
+
+/// A blob within a prediction's gate.
+struct Claim {
+    /// Minus twice the log likelihood, but for a constant.
+    cost: f64,
+    tentative: bool,
+    prediction: usize,
+    cam: usize,
+    blob: usize,
 }
 
 /// One blob of a frame set: the board and the blob's index in that board's frame.
@@ -76,15 +105,17 @@ pub struct BlobRef {
     pub blob: usize,
 }
 
-/// A reconstructed point.
+/// A reconstructed point, or a tracked marker one camera only sees.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Point {
     pub pos: Point3<f64>,
-    /// Its blobs, by board.
+    /// Its blobs, by board. One: `pos` is its track's prediction moved onto the blob's ray.
     pub views: Vec<BlobRef>,
-    /// Each view's reprojection error, px.
+    /// Each view's reprojection error, px; empty with one view, which nothing checks.
     pub residuals: Vec<f64>,
     pub rms: f64,
+    /// The inverse of its covariance for a noise of 1 px, m⁻²: nothing along a single view's ray.
+    pub info: Matrix3<f64>,
     /// The track whose prediction claimed it.
     pub track: Option<u32>,
 }
@@ -125,7 +156,8 @@ impl Reconstructor {
         self.cameras.get(board).and_then(Option::as_ref)
     }
 
-    /// The points of `set`, tracked ones (claimed by `predictions`) first.
+    /// The points of `set`: those claimed by `predictions`, then those of the blobs left, then the
+    /// single blobs left of tracks without a point.
     pub fn reconstruct(&self, set: &FrameSet, predictions: &[Prediction]) -> Vec<Point> {
         let mut cams: Vec<Cam<'_>> = set
             .frames
@@ -133,51 +165,106 @@ impl Reconstructor {
             .filter(|f| f.locked && !f.dark)
             .filter_map(|f| {
                 let camera = self.camera(f.board)?;
+                let pixels: Vec<Point2<f64>> = f
+                    .blobs
+                    .iter()
+                    .map(|b| Point2::new(f64::from(b.x) / 256.0, f64::from(b.y) / 256.0))
+                    .collect();
+                let mut used: Vec<bool> = (0..f.blobs.len())
+                    .map(|i| f.ambient.get(i).copied().unwrap_or(false))
+                    .collect();
+                self.mask_leds(f.board, camera, &pixels, &mut used);
                 Some(Cam {
                     board: f.board,
                     camera,
-                    pixels: f
-                        .blobs
-                        .iter()
-                        .map(|b| Point2::new(f64::from(b.x) / 256.0, f64::from(b.y) / 256.0))
-                        .collect(),
-                    used: (0..f.blobs.len())
-                        .map(|i| f.ambient.get(i).copied().unwrap_or(false))
-                        .collect(),
+                    pixels,
+                    used,
                 })
             })
             .collect();
         let mut points = Vec::new();
-        self.claim(&mut cams, predictions, &mut points);
+        let claims = self.claims(&cams, predictions);
+        self.claim(&mut cams, predictions, &claims, &mut points);
         self.discover(&mut cams, &mut points);
+        self.glimpse(&mut cams, predictions, &claims, &mut points);
         points
     }
 
-    fn claim(&self, cams: &mut [Cam<'_>], predictions: &[Prediction], points: &mut Vec<Point>) {
+    /// The other cameras' LED rings are no markers: a blob on one is marked used.
+    fn mask_leds(&self, board: usize, camera: &Camera, pixels: &[Point2<f64>], used: &mut [bool]) {
+        for (i, other) in self.cameras.iter().enumerate() {
+            let Some(other) = other.as_ref().filter(|_| i != board) else {
+                continue;
+            };
+            let centre = other.centre();
+            let Some(at) = camera.project(&centre) else {
+                continue;
+            };
+            let radius = self.params.leds_m * camera.intrinsics.fx / camera.to_camera(&centre).z;
+            for (px, used) in pixels.iter().zip(used.iter_mut()) {
+                *used |= (px - at).norm() <= radius;
+            }
+        }
+    }
+
+    /// Every blob within a prediction's gate, the likeliest pairs first.
+    fn claims(&self, cams: &[Cam<'_>], predictions: &[Prediction]) -> Vec<Claim> {
         let p = &self.params;
-        // (distance, prediction, camera, blob)
-        let mut claims: Vec<(f64, usize, usize, usize)> = Vec::new();
+        let mut claims = Vec::new();
         for (pi, pred) in predictions.iter().enumerate() {
             for (ci, cam) in cams.iter().enumerate() {
-                let Some(proj) = cam.camera.project(&pred.pos) else {
+                let Some(at) = cam.camera.project(&pred.pos) else {
                     continue;
                 };
+                let view = View {
+                    camera: cam.camera,
+                    pixel: at,
+                };
+                let Some((_, j)) = residual(&view, &pred.pos) else {
+                    continue;
+                };
+                let s = j * pred.cov * j.transpose()
+                    + Matrix2::identity() * (p.claim_sigma_px * p.claim_sigma_px);
+                let Some(inv) = s.try_inverse() else { continue };
+                let spread = s.determinant().ln();
                 for (bi, px) in cam.pixels.iter().enumerate() {
-                    let d = (px - proj).norm();
-                    if d <= p.claim_px {
-                        claims.push((d, pi, ci, bi));
+                    if cam.used[bi] {
+                        continue;
+                    }
+                    let miss = px - at;
+                    let d2 = miss.dot(&(inv * miss));
+                    if d2 <= p.gate_sigmas * p.gate_sigmas {
+                        claims.push(Claim {
+                            cost: d2 + spread,
+                            tentative: pred.tentative,
+                            prediction: pi,
+                            cam: ci,
+                            blob: bi,
+                        });
                     }
                 }
             }
         }
-        claims.sort_by(|a, b| a.0.total_cmp(&b.0));
+        claims.sort_by(|a, b| (a.tentative.cmp(&b.tentative)).then(a.cost.total_cmp(&b.cost)));
+        claims
+    }
+
+    fn claim(
+        &self,
+        cams: &mut [Cam<'_>],
+        predictions: &[Prediction],
+        claims: &[Claim],
+        points: &mut Vec<Point>,
+    ) {
+        let p = &self.params;
         let mut taken = vec![Vec::<(usize, usize)>::new(); predictions.len()];
-        for (_, pi, ci, bi) in claims {
-            if cams[ci].used[bi] || taken[pi].iter().any(|&(c, _)| c == ci) {
+        for c in claims {
+            let views = &mut taken[c.prediction];
+            if cams[c.cam].used[c.blob] || views.iter().any(|&(ci, _)| ci == c.cam) {
                 continue;
             }
-            cams[ci].used[bi] = true;
-            taken[pi].push((ci, bi));
+            cams[c.cam].used[c.blob] = true;
+            views.push((c.cam, c.blob));
         }
         for (pi, mut views) in taken.into_iter().enumerate() {
             let (point, dropped) = consistent(cams, &mut views, p);
@@ -194,6 +281,50 @@ impl Reconstructor {
                     }
                 }
             }
+        }
+    }
+
+    /// The tracks without a point and the likeliest blob left for each: one camera's view, which moves the
+    /// prediction onto its ray.
+    fn glimpse(
+        &self,
+        cams: &mut [Cam<'_>],
+        predictions: &[Prediction],
+        claims: &[Claim],
+        points: &mut Vec<Point>,
+    ) {
+        let mut seen: Vec<bool> = predictions
+            .iter()
+            .map(|p| points.iter().any(|q| q.track == Some(p.track)))
+            .collect();
+        for c in claims {
+            if seen[c.prediction] || cams[c.cam].used[c.blob] {
+                continue;
+            }
+            let pred = &predictions[c.prediction];
+            let view = View {
+                camera: cams[c.cam].camera,
+                pixel: cams[c.cam].pixels[c.blob],
+            };
+            let Some((r, j)) = residual(&view, &pred.pos) else {
+                continue;
+            };
+            let Some(inv) = (j * j.transpose()).try_inverse() else {
+                continue;
+            };
+            seen[c.prediction] = true;
+            cams[c.cam].used[c.blob] = true;
+            points.push(Point {
+                pos: pred.pos - j.transpose() * inv * r,
+                views: vec![BlobRef {
+                    board: cams[c.cam].board,
+                    blob: c.blob,
+                }],
+                residuals: Vec::new(),
+                rms: 0.0,
+                info: j.transpose() * j,
+                track: Some(pred.track),
+            });
         }
     }
 
@@ -257,6 +388,7 @@ impl Reconstructor {
                         }
                         if let Some(t) = t
                             && self.inside(&t.point)
+                            && (views.len() > 2 || t.rms <= p.max_rms_pair_px)
                         {
                             candidates.push((views, t));
                         }
@@ -377,6 +509,7 @@ fn point_of(
             .collect(),
         residuals: t.residuals,
         rms: t.rms,
+        info: t.info,
         track,
     }
 }
@@ -408,7 +541,7 @@ fn closest(
 mod tests {
     use espion_calib::{Distortion, Intrinsics, Mac};
     use espion_proto::cam::Blob;
-    use nalgebra::{Isometry3, Matrix3, Rotation3};
+    use nalgebra::{Isometry3, Rotation3};
 
     use super::*;
     use crate::group::BoardFrame;
@@ -521,6 +654,8 @@ mod tests {
             .map(|(i, p)| Prediction {
                 track: 100 + i as u32,
                 pos: p + Vector3::new(0.003, -0.002, 0.001),
+                cov: Matrix3::identity() * 1e-5,
+                tentative: false,
             })
             .collect();
         let pts = r.reconstruct(&set(&r, &m), &preds);
@@ -532,6 +667,60 @@ mod tests {
                 .unwrap();
             assert!((p.pos - truth).norm() < 0.002);
         }
+    }
+
+    #[test]
+    fn the_cameras_leds_are_no_markers() {
+        // Two cameras that face each other, each with the other's ring in the picture, found half a
+        // pixel above its place: the rays cross half way.
+        let (a, b) = (0, 2);
+        let mut r = rig();
+        r.set_camera(a, Some(camera(Point3::new(1.9, 1.9, 1.3))));
+        r.set_camera(b, Some(camera(Point3::new(-1.9, -1.9, 1.3))));
+        let m = markers();
+        let mut s = set(&r, &m);
+        for (i, j) in [(a, b), (b, a)] {
+            let ring = r.camera(j).unwrap().centre();
+            let at = r.camera(i).unwrap().project(&ring).unwrap();
+            s.frames[i].blobs.push(Blob {
+                id: 99,
+                x: (at.x * 256.0) as u32,
+                y: ((at.y - 0.5) * 256.0) as u32,
+                width: 1200,
+                flux: 60_000,
+                area: 350,
+                peak: 255,
+            });
+        }
+        assert_eq!(r.reconstruct(&s, &[]).len(), m.len());
+    }
+
+    #[test]
+    fn a_blob_one_camera_sees_moves_its_track_across_the_ray_only() {
+        let r = rig();
+        let truth = Point3::new(0.1, -0.2, 1.3);
+        let mut s = set(&r, &[truth]);
+        for f in &mut s.frames[1..] {
+            f.blobs.clear();
+        }
+        let camera = r.camera(0).unwrap();
+        let ray = (truth - camera.centre()).normalize();
+        let across = ray.cross(&Vector3::z()).normalize();
+        let pred = Prediction {
+            track: 7,
+            pos: truth + ray * 0.02 + across * 0.004,
+            cov: Matrix3::identity() * 1e-4,
+            tentative: false,
+        };
+        let pts = r.reconstruct(&s, std::slice::from_ref(&pred));
+        assert_eq!(pts.len(), 1);
+        assert_eq!((pts[0].track, pts[0].views.len()), (Some(7), 1));
+        let off = pts[0].pos - truth;
+        assert!((off.dot(&ray) - 0.02).abs() < 5e-4, "{off:?}");
+        assert!(off.dot(&across).abs() < 5e-5, "{off:?}");
+        assert!((pts[0].info * ray).norm() < 0.01 * pts[0].info.norm());
+        // Without a track it could be anywhere on the ray: no point.
+        assert!(r.reconstruct(&s, &[]).is_empty());
     }
 
     #[test]

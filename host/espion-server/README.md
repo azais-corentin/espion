@@ -64,9 +64,9 @@ as the true rig `espion-sim record --rig-out` writes.
 | `clock` | Network time placed on the host's clock: the smallest (arrival − send) over 2 s, the send time being the capture plus the frame's end plus the board's `queued_us` |
 | `ambient` | Each camera's ambient IR spots, learnt from its dark frames; lit blobs on them are not matched |
 | `group` | Frames by `k`; a set closes when no board's frame is still to be waited for (below); late and duplicate frames counted |
-| `reconstruct` | Predictions claim their blobs (4 px), the blobs left are paired by rays passing within 1 cm and supported by the other cameras (3 px); each point's views checked (below) |
+| `reconstruct` | The other cameras' LED rings left out; predictions claim the blobs within 4 σ of them, the blobs left are paired by rays passing within 1 cm and supported by the other cameras (3 px); each point's views checked (below); a track without a point gets the blob one camera has of it |
 | `triangulate` | Linear (DLT on undistorted rays), then Gauss-Newton on the pixel residuals through the full camera model, Huber at 1 px |
-| `track3d` | Constant velocity, nearest pairs first within an 8 cm gate growing as ½·20 m/s²·t² for a track unseen for t; confirmed after 3 points in 5 frames; coasts 0.25 s |
+| `track3d` | A Kalman filter on position and velocity per marker (below); confirmed after 3 points in 5 frames; reported for 0.25 s without a point |
 | `take` | Recordings kept to be used again (below) |
 | `record`, `replay` | The `.esrec` format (in `record.rs`), written on a thread of its own that never holds up the session, and its replay at the recorded arrival times |
 | `calibrate` | The wand session fed from the pipeline (progress, solve) and the online upkeep (drift, bump, refinement); the solver is `espion-calib`'s |
@@ -93,7 +93,23 @@ whose removal leaves the others most consistent goes (a blob of another marker d
 and spreads its error over every view, so the worst residual does not name it); then, with four
 views or more, a view the others' point misses by more than 4 × their RMS (and 0.3 px) goes.
 The second check is what removes blobs where two markers' images merge in one camera: they
-stay within 0.5 px but pull the point by millimetres.
+stay within 0.5 px but pull the point by millimetres. A new point of two views only must agree within 0.3 px.
+
+**How a marker is followed.** A track knows its position and velocity and how sure it is of them:
+
+- What the cameras tell of a point counts as far as they determine it. Near the line between two cameras that face each
+  other a point is known across the line and hardly along it: half a pixel there is centimetres.
+- A marker's velocity wanders more the faster it was in the last 0.3 s, as measured on the wand's path in two real takes.
+  A point farther off than the track expects widens its uncertainty, so the next points count more.
+- A blob that one camera only has of a marker corrects it across that camera's ray. The marker is not reported as seen,
+  but keeps its ID for up to 1.5 s this way. Seen by no camera it keeps it for 0.35 s, and never for longer than it had
+  been followed. The wand waved by hand is some 18 cm off its prediction after 0.25 s (RMS): whoever turns up there later may
+  as well be another marker.
+- The cameras see each other's LED rings, large and saturated. Their places are in the calibration: a blob within 3 cm of
+  another camera is not matched. Two cameras facing each other made a ghost of them that ran along the line between them.
+
+The rings' reflections on a shiny floor stay: two cameras see each other's at the same place of the floor, so it is a
+point like any other. The dark frames don't show them either, since every camera is dark in the same frame.
 
 ## Live pictures
 
@@ -161,11 +177,26 @@ fault) says so in its state; the viewer shows it.
 
 ## Deviations
 
-Deviations from the plan: the tracker is an alpha-beta filter (alpha 1: a seen marker is its
-triangulated point, no lag) with nearest-first assignment instead of a Kalman filter with the
-Hungarian assignment, and the scorer pairs nearest first too. With markers centimetres apart
-in 3D, nearest-first and the optimal assignment agree; the scores below show no switch that
-either would have avoided.
+Deviation from the plan: blobs and points go to the tracks likeliest pair first, not by the Hungarian assignment. It was
+tried for the points: no fewer switches on the waved take below or in the simulation. The scorer pairs nearest first too.
+
+## Measured on real takes
+
+Three cameras, the 24 cm wand waved by hand or at rest (`assess --blobs again`, the same reference path); before: a gate
+of fixed size (4 px, 8 cm), constant velocity and the bare triangulated points:
+
+| Take | Misses | Ghosts | ID switches | Markers | RMS | Max |
+|---|---|---|---|---|---|---|
+| 158 s, a person in view | 27 → 22 | 2601 → 98 | 112 → 81 | 312 → 181 | 1.29 → 1.30 mm | 26.0 → 23.1 mm |
+| 30 s, the wand at rest | 0 → 0 | 3581 → 0 | 0 → 0 | 11 → 5 | 0.96 → 0.95 mm | 2.3 → 2.2 mm |
+| 75 s, the wand waved | 38 → 22 | 2788 → 269 | 122 → 93 | 260 → 163 | 1.43 → 1.19 mm | 49.8 → 21.7 mm |
+
+- Most ID switches left are balls no two cameras had for 0.3 s or more (hidden, or out of the pictures). In 10 and 12 of
+  them (6 and 9 before) the ball got an ID another ball had.
+- The largest errors are balls near the line between two cameras, seen by those two only.
+- Not counted as ghosts: markers within 15 cm of a camera. In the take at rest one stayed 12 cm in front of the camera
+  on the floor, a spot of light both others see.
+- Reconstructing and tracking a set takes 14 to 33 µs in the median, 75 µs in 99 of 100.
 
 ## Measured against the simulation's truth
 
@@ -175,12 +206,12 @@ espion-server --test sim_tracking -- --nocapture`.
 
 | Run | RMS | p95 | Max | Misses | Ghosts | Stray predictions | ID switches |
 |---|---|---|---|---|---|---|---|
-| 10 markers | 0.29 mm | 0.50 mm | 1.00 mm | 0 | 0 | 0 | 0 |
-| 20 markers, 2 people walking, 2 static + 2 flickering ambient spots per camera, a dark frame every 30, 2 % lost and 2 % late datagrams | 0.39 mm | 0.59 mm | 9.4 mm | 0.20 % | 0 | 54 | 19 |
-| Live over UDP on loopback, 10 markers, 3 s (`live_session`) | 0.28 mm | 0.50 mm | 1.00 mm | 0 | 0 | 0 | 0 |
+| 10 markers | 0.24 mm | 0.41 mm | 0.78 mm | 0 | 0 | 0 | 0 |
+| 20 markers, 2 people walking, 2 static + 2 flickering ambient spots per camera, a dark frame every 30, 2 % lost and 2 % late datagrams | 0.32 mm | 0.48 mm | 7.4 mm | 0.08 % | 0 | 62 | 7 |
+| Live over UDP on loopback, 10 markers, 3 s (`live_session`) | 0.23 mm | 0.41 mm | 0.74 mm | 0 | 0 | 0 | 0 |
 
 - The ID switches under faults are markers hidden by a walking person for longer than a track
-  coasts (30 to 120 frames): identical markers cannot be told apart after that, so they come
+  waits for them (they are hidden for 30 to 120 frames): identical markers cannot be told apart after that, so they come
   back under a new ID. The test checks that there are no more switches than ended tracks.
 - The largest errors under faults are points seen by two or three cameras, one of which merges
   the marker with another: with so few views the merged one cannot be singled out.
@@ -199,9 +230,9 @@ tracked with the solved rig and with the true one.
 
 | Tracking with | RMS | p95 | Max | Misses | Ghosts | ID switches |
 |---|---|---|---|---|---|---|
-| True rig | 0.29 mm | 0.50 mm | 1.95 mm | 0 | 0 | 0 |
-| Solved rig, world frame | 0.32 mm (×1.10) | 0.53 mm | 2.1 mm | 0 | 0 | 0 |
-| Solved rig, after the best rigid alignment | 0.29 mm (×1.006) | 0.51 mm | 1.94 mm | 0 | 0 | 0 |
+| True rig | 0.25 mm | 0.42 mm | 1.12 mm | 0 | 0 | 0 |
+| Solved rig, world frame | 0.28 mm (×1.14) | 0.47 mm | 1.31 mm | 0 | 0 | 0 |
+| Solved rig, after the best rigid alignment | 0.25 mm (×1.00) | 0.42 mm | 1.15 mm | 0 | 0 | 0 |
 
 The world frame's part is the noise of the wand's 4 s at rest: ×1.03 to ×1.26 from different parts of them.
 
