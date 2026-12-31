@@ -19,7 +19,7 @@ locks: it works from either core, including a bare second core with no RTOS. RIS
 | `l2i_hit`, `l2i_miss` | `CACHE` +0x300/+0x304 plus +0x310/+0x314 | L2 instruction side, bus 0 + bus 1. |
 | `l2d_hit`, `l2d_miss` | `CACHE` +0x340/+0x344 plus +0x354/+0x358 | L2 data side, bus 0 + bus 1. |
 
-`CACHE` is 0x3FF1_0000. The offsets are those of the `esp32p4` PAC 0.3.0.
+`CACHE` is 0x3FF1_0000. The offsets are those of the `esp32p4` PAC 0.5.
 
 `init()` writes the event selectors (`mhpmevent8/9/13` at CSR 0x328/0x329/0x32D), clears the
 `mcountinhibit` bits, enables the cache counters (`+0x17C` for L1, `+0x2FC` for L2) and clears

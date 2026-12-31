@@ -3,7 +3,7 @@ name         = "espion-vision"
 description  = "Marker blob detector for RAW8 and packed RAW10 mono frames, and a synthetic frame generator (no_std, no heap)"
 version      = "0.1.0"
 edition      = "2024"
-rust-version = "1.99"
+rust-version = "1.100"
 license      = "MIT OR Apache-2.0"
 publish      = false
 

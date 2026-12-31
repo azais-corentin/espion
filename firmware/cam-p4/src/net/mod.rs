@@ -439,8 +439,8 @@ impl fmt::Display for Errors {
 }
 
 /// `eth.counters`: every RX drop and TX error the driver saw and the DMA's missed frames since
-/// boot, PASS when all are 0. The P4's EMAC has no MMC counter block: the `esp32p4` 0.3 PAC's
-/// `EMAC_MAC` ends at 0xDC (no MMC registers at 0x100), so these are all there is.
+/// boot, PASS when all are 0. The P4's EMAC has no MMC counter block: the `esp32p4` 0.5 PAC's
+/// `GMAC` ends at 0xDC (no MMC registers at 0x100), so these are all there is.
 #[inline(never)]
 fn check_counters(when: &str) {
     let e = Errors::now();

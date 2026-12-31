@@ -17,8 +17,8 @@ use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use embassy_time::{Duration, Instant, Timer};
 use esp_hal::Blocking;
 use esp_hal::gpio::Level;
-use esp_hal::peripherals::GPIO13;
-use esp_hal::rmt::{Channel, ChannelCreator, PulseCode, Tx, TxChannelConfig, TxChannelCreator};
+use esp_hal::peripherals::{GPIO13, RMT_CH0};
+use esp_hal::rmt::{ConfigError, PulseCode, Rmt, TxChannel, TxConfig, TxError};
 
 use crate::report::{self, Verdict};
 use crate::{check, power};
@@ -88,36 +88,30 @@ const AMBER: Rgb = Rgb(255, 120, 0);
 
 /// D1 on its RMT channel.
 pub struct StatusLed {
-    /// `None` only if a transmission failed and the driver kept the channel.
-    channel: Option<Channel<'static, Blocking, Tx>>,
+    channel: TxChannel<'static, Blocking>,
     shown: Option<Rgb>,
 }
 
 impl StatusLed {
     /// Sets up RMT channel 0 on GPIO13, idle low.
     pub fn new(
-        creator: ChannelCreator<'static, Blocking, 0>,
+        rmt: &'static Rmt<'static, Blocking>,
+        channel: RMT_CH0<'static>,
         pin: GPIO13<'static>,
-    ) -> Result<Self, esp_hal::rmt::ConfigError> {
-        let config = TxChannelConfig::default()
-            .with_clk_divider(1)
-            .with_idle_output_level(Level::Low)
-            .with_idle_output(true)
-            .with_carrier_modulation(false);
-        let channel = creator.configure_tx(&config)?.with_pin(pin);
+    ) -> Result<Self, ConfigError> {
         Ok(Self {
-            channel: Some(channel),
+            channel: rmt.tx_channel(channel, TxConfig::default())?.with_pin(pin),
             shown: None,
         })
     }
 
     /// Sends `rgb` (24 bits, 23 µs, sent blocking) and waits the latch time. Does nothing if
     /// D1 already shows it.
-    pub async fn show(&mut self, rgb: Rgb) -> Result<(), esp_hal::rmt::Error> {
+    pub async fn show(&mut self, rgb: Rgb) -> Result<(), TxError> {
         if self.shown == Some(rgb) {
             return Ok(());
         }
-        let mut codes = [PulseCode::end_marker(); 25];
+        let mut codes = [PulseCode::default(); 24];
         let mut i = 0;
         for ch in ORDER {
             let byte = rgb.channel(ch);
@@ -130,20 +124,7 @@ impl StatusLed {
                 i += 1;
             }
         }
-        let channel = self
-            .channel
-            .take()
-            .ok_or(esp_hal::rmt::Error::InvalidArgument)?;
-        let result = match channel.transmit(&codes) {
-            Ok(tx) => tx.wait(),
-            Err((e, ch)) => Err((e, ch)),
-        };
-        let (channel, result) = match result {
-            Ok(ch) => (ch, Ok(())),
-            Err((e, ch)) => (ch, Err(e)),
-        };
-        self.channel = Some(channel);
-        result?;
+        self.channel.transmit(&codes)?;
         Timer::after(LATCH).await;
         self.shown = Some(rgb);
         Ok(())
@@ -153,10 +134,11 @@ impl StatusLed {
 /// Starts the D1 task, or reports why it could not.
 pub fn start(
     spawner: embassy_executor::Spawner,
-    creator: ChannelCreator<'static, Blocking, 0>,
+    rmt: &'static Rmt<'static, Blocking>,
+    channel: RMT_CH0<'static>,
     pin: GPIO13<'static>,
 ) {
-    match StatusLed::new(creator, pin) {
+    match StatusLed::new(rmt, channel, pin) {
         Ok(led) => spawner.spawn(run(led).unwrap()),
         Err(e) => check!(
             Verdict::Fail,

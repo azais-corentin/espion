@@ -4,10 +4,10 @@
 //!
 //! # Who uses the SYSTIMER
 //!
-//! - esp-hal 1.2.2's `Instant::now` (so `embassy-time` through esp-rtos, and `Delay`) reads
+//! - esp-hal 1.3's `Instant::now` (so `embassy-time` through esp-rtos, and `Delay`) reads
 //!   **unit 0** (`time::implem::raw_counter` → `SystemTimer::unit_value(Unit::Unit0)`). esp-hal
 //!   keeps the SYSTIMER clocked (`KEEP_ENABLED`) and never resets it.
-//! - **No comparator** is used by esp-hal 1.2.2 or esp-rtos 0.4.0 in this firmware: esp-rtos
+//! - **No comparator** is used by esp-hal 1.3 or esp-rtos 0.5 in this firmware: esp-rtos
 //!   takes its alarm from the timer it is started with, TIMG0 timer 0 here
 //!   (`esp_rtos::start(timg0.timer0, …)` in `cam-p4`); esp-hal's comparators belong to its
 //!   `SystemTimer` driver (`alarm0..2`), which no firmware crate of this repo creates.
@@ -27,7 +27,7 @@ use crate::{Comparator, SYSTIMER_MASK};
 /// SYSTIMER unit 0's count now, in 16 MHz ticks ([`SYSTIMER_HZ`](crate::SYSTIMER_HZ)), the
 /// counter esp-hal's `Instant` reads.
 ///
-/// As esp-hal 1.2.2's `Unit::read_count` and TRM v1.0 §17.7.1: `SYSTIMER_UNIT0_OP_REG.UPDATE`
+/// As esp-hal 1.3's `Unit::read_count` and TRM v1.0 §17.7.1: `SYSTIMER_UNIT0_OP_REG.UPDATE`
 /// = 1, poll `VALUE_VALID`, then read `UNIT0_VALUE_LO`, `_HI`, `_LO` again until the two low
 /// reads agree (another context's update between the reads changes the latch). Safe to call
 /// from any context and either core, like `Instant::now`: the update only refreshes the read

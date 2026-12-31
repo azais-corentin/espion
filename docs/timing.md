@@ -63,7 +63,7 @@ No host is involved: the boards elect a grandmaster with PTP's Best Master Clock
 5. A slave whose grandmaster changes keeps its clock and re-locks. A large offset makes statime step the
    clock; the PPS servo sees the step and restarts (section 2).
 
-statime 0.4 fixes the priorities and slave-only when the instance is created, so `cam-p4` has two
+statime 0.5 fixes the priorities when the instance is created, so `cam-p4` has two
 instances and moves its port from the joining one to the other (`firmware/cam-p4/src/sync/port.rs`). Rule 3 without the
 takeover (a grandmaster with a better priority2) would need a statime change. The clock's
 steering starts from the rate the clock has, so a new master goes on at the learnt rate.
@@ -99,7 +99,7 @@ board's state.
   cut short at every second. **No flexible PPS**: the DWC GMAC's pulse-train registers (`PPSEN0`,
   `PPS0INTR`, `PPS0WIDTH`) are absent on the P4, so the PPS can't make XVS itself (section 3).
 - **The P4 captures PPS edges in hardware through ETM**: the GPIO edge event triggers a timer capture, so
-  interrupt latency doesn't matter. esp-hal 1.2.2 has no ETM driver on the P4; `firmware/esp32p4-etm`
+  interrupt latency doesn't matter. esp-hal 1.3 has no ETM driver on the P4; `firmware/esp32p4-etm`
   drives it at the PAC level. From the TRM (chapters 14, 16, 17 and 59) and the board:
   - SYSTIMER has no capture task; it only emits compare events.
   - Both timers of each timer group have a capture task (`TGn_TASK_CNT_CAP_TIMERx`). esp-rtos uses TG0

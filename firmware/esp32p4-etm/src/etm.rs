@@ -22,7 +22,7 @@ impl Etm {
     /// and 6. The ETM has no function clock or clock source of its own (`etm_ll.h`); it runs
     /// in the SYS_CLK domain (TRM v1.0 §15.3.5).
     ///
-    /// esp-hal 1.2.2 has no ETM driver for the P4 and its `PeripheralClockControl` has no ETM
+    /// esp-hal 1.3 has no ETM driver for the P4 and its `PeripheralClockControl` has no ETM
     /// entry, so nothing in esp-hal turns these clocks off again.
     ///
     /// # Safety

@@ -1,6 +1,6 @@
 //! 2D-DMA register block (TRM v0.7 chapter 8), only what the JPEG encoder uses.
 //!
-//! The `esp32p4` 0.3 PAC has no block for the 2D-DMA and esp-hal 1.2.2 has no driver for it.
+//! From before the `esp32p4` PAC had this block (0.5 does).
 //! ESP-IDF puts it at `DR_REG_DMA2D_BASE` = 0x5008_8000
 //! (`soc/esp32p4/register/hw_ver3/soc/reg_base.h`). Offsets and bit positions are those of
 //! ESP-IDF's `hw_ver3/soc/dma2d_reg.h` / `dma2d_struct.h` (chip revision v3.x) and match the

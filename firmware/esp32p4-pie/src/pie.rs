@@ -30,7 +30,7 @@ impl Pie {
     /// Enables PIE on the calling core: `mext_pie_status` (CSR 0x7F2) `STATE` = 1 (INITIAL).
     ///
     /// The hardware-loop CSR (0x7F1) is left alone. Refuses chips before revision 3.0
-    /// (eFuse, read as esp-hal 1.2.2 reads it) and a second token on the same core.
+    /// (eFuse, read as esp-hal 1.3 reads it) and a second token on the same core.
     pub fn enable() -> Result<Self, Error> {
         let (major, minor) = chip_revision();
         if major < 3 {
@@ -301,7 +301,7 @@ static CASE_BUFFERS: [CaseBuffers; 2] =
 
 /// Chip revision `(major, minor)` from eFuse block 1 word 2 (`EFUSE_RD_MAC_SYS2`):
 /// `WAFER_VERSION_MINOR` in bits 3:0, `WAFER_VERSION_MAJOR` in bits 5:4. These are the
-/// fields esp-hal 1.2.2 reads (`efuse/esp32p4/fields.rs`, block 1 bits 64..68 and 68..70),
+/// fields esp-hal 1.3 reads (`efuse/esp32p4/fields.rs`, block 1 bits 64..68 and 68..70),
 /// so the answer matches `esp_hal::efuse::chip_revision()`.
 fn chip_revision() -> (u8, u8) {
     // SAFETY: a read of a read-only eFuse register; no other user can be disturbed.

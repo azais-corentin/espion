@@ -2,8 +2,8 @@
 
 The ESP32-P4's Event Task Matrix (ETM) for timing measurements on the chip: SOC_ETM channels,
 GPIO ETM events and tasks, a TIMG1 timer as capture timer, and a SYSTIMER comparator as an
-event source. `no_std`, no heap; it depends only on the `esp32p4` 0.3 PAC (no esp-hal,
-esp-rtos or `critical-section`). esp-hal 1.2.2 has no ETM support for the P4.
+event source. `no_std`, no heap; it depends only on the `esp32p4` 0.5 PAC (no esp-hal,
+esp-rtos or `critical-section`). esp-hal 1.3 has no ETM support for the P4.
 
 The IDs and the tick arithmetic build and test on the host (`cargo test`); everything that
 touches a register is built for `target_arch = "riscv32"` only
@@ -30,12 +30,12 @@ alternating 2 and 3 crystal cycles (TRM v1.0 §17.4, Figure 17.5-1).
 
 ## Who owns what
 
-- **TIMG0** is not touched: esp-rtos 0.4.0 runs on TIMG0 timer 0 in this firmware. TIMG1 is
+- **TIMG0** is not touched: esp-rtos 0.5 runs on TIMG0 timer 0 in this firmware. TIMG1 is
   not reset (a reset would re-arm its watchdog's flash-boot protection, ESP-IDF
   `_timg_ll_reset_register`); `CaptureTimer::new` only releases the reset and writes every
   register of its timer.
-- **SYSTIMER**: esp-hal's `Instant` reads unit 0, which is never reconfigured. esp-hal 1.2.2 and
-  esp-rtos 0.4.0 use no comparator here (esp-rtos's alarm is TIMG0 timer 0; no firmware crate
+- **SYSTIMER**: esp-hal's `Instant` reads unit 0, which is never reconfigured. esp-hal 1.3 and
+  esp-rtos 0.5 use no comparator here (esp-rtos's alarm is TIMG0 timer 0; no firmware crate
   creates esp-hal's `SystemTimer`). Comparator 2 is the suggested one, as esp-hal's
   `SystemTimer` hands out `alarm0` first.
 - **SOC_ETM**: nothing else uses it; `Etm::new` resets all 50 channels.
@@ -58,9 +58,9 @@ alternating 2 and 3 crystal cycles (TRM v1.0 §17.4, Figure 17.5-1).
   `hp_sys_clkrst_reg.h`), and the drivers `esp_driver_gpio/src/gpio_etm.c`,
   `esp_driver_gptimer/src/gptimer.c`, `gptimer_common.c`, `esp_hw_support/etm/esp_etm.c`,
   `esp_hw_support/port/esp32p4/esp_clk_tree.c`.
-- esp-hal 1.2.2 (`etm.rs`, `gpio/etm.rs`, `timer/timg.rs`, `timer/systimer.rs`, `time.rs`,
-  `system.rs`), esp-metadata-generated 0.5.3 (P4 peripheral clocks), esp-rtos 0.4.0.
-- The `esp32p4` 0.3.0 PAC for every field name and position.
+- esp-hal 1.3 (`etm.rs`, `gpio/etm.rs`, `timer/timg.rs`, `timer/systimer.rs`, `time.rs`,
+  `system.rs`), esp-metadata-generated 0.7.0 (P4 peripheral clocks), esp-rtos 0.5.
+- The `esp32p4` 0.5 PAC for every field name and position.
 
 ## Not verified on the board
 
@@ -74,13 +74,13 @@ The points below rest on the TRM, ESP-IDF and the PAC, or have no measurement no
   `soc_etm_source.h`, ESP-IDF's timer tables and the TRM's status-register descriptions, but
   missing from the TRM v1.0 ID tables 15.3-1 and 15.3-2.
 - That the GPIO ETM part of `GPIO_EXT` needs no clock enable. ESP-IDF's driver turns none
-  on; the PAC's `GPIO_SD.CLOCK_GATE` (0x20, "sigma delta" registers), which esp-hal 1.2.2
+  on; the PAC's `GPIO_SD.CLOCK_GATE` (0x20, "sigma delta" registers), which esp-hal 1.3
   turns off at start-up, is a reserved word in ESP-IDF's hw_ver3 struct and is left alone.
 - That a GPIO event sees the level of a pad driven by its own output (EMAC PPS through the
   GPIO matrix, or a GPIO ETM task), with the pad's input enabled, and the delay of that path.
 - That the SYSTIMER's ETM event fires once per target, as its interrupt does, and that loading
   a target with the comparator disabled (as ESP-IDF does) takes effect: TRM v1.0 §17.7 asks
   for COMPx "at work" while it is configured.
-- PLL_F80M at 80 MHz and locked to the crystal (reset divider; esp-hal 1.2.2 never changes
+- PLL_F80M at 80 MHz and locked to the crystal (reset divider; esp-hal 1.3 never changes
   it).
 - The SYSTIMER tick alternation (2 and 3 crystal cycles): from TRM Figure 17.5-1.

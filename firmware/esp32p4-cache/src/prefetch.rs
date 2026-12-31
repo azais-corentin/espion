@@ -1,7 +1,7 @@
 //! Hardware prefetch: autoload of the L1 data cache and the L2 cache, and manual preload of
 //! the L1 data cache.
 //!
-//! Registers of the `CACHE` block (0x3FF1_0000), through the `esp32p4` 0.3.0 PAC:
+//! Registers of the `CACHE` block (0x3FF1_0000), through the `esp32p4` 0.5 PAC:
 //! `L1_DCACHE_AUTOLOAD_CTRL` +0x134 with its sections `L1_DCACHE_AUTOLOAD_SCT0..3_ADDR/SIZE`
 //! +0x138..+0x154; `L2_CACHE_AUTOLOAD_CTRL` +0x2B4 with `L2_CACHE_AUTOLOAD_SCT0..3_ADDR/SIZE`
 //! +0x2B8..+0x2D4; `L1_DCACHE_PRELOAD_CTRL/ADDR/SIZE` +0xD8..+0xE0. The TRM (9.3.3.3) says

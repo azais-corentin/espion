@@ -34,7 +34,7 @@ pub struct LedPower {
 }
 
 /// GPIO matrix output signal 256: the pad follows the GPIO's own output register
-/// (esp-metadata-generated 0.5.3, esp32p4 `OutputSignal::GPIO`).
+/// (esp-metadata-generated 0.7.0, esp32p4 `OutputSignal::GPIO`).
 pub(crate) const SIGNAL_GPIO: u16 = 256;
 /// `PWR_SRC`'s GPIO.
 const PWR_SRC_GPIO: u8 = 2;

@@ -1,4 +1,4 @@
-//! Register blocks, through the `esp32p4` 0.3 PAC (the version esp-hal 1.2.2 uses).
+//! Register blocks, through the `esp32p4` 0.5 PAC (the version esp-hal 1.3 uses).
 
 use esp32p4 as pac;
 

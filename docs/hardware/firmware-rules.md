@@ -186,7 +186,7 @@ there can latch fibre mode, so GPIO28 keeps its internal pulls off (FW-11). Deta
     Δduty × 1.229 V × (1 + R65/R66).
     Stay within 5–100 kHz: below 5 kHz the TPS61170 can mistake the PWM for EasyScale, above
     100 kHz its 40 ns on-time error grows (p.11). The low phases, at most (1 − D_min)/f, never
-    reach the EasyScale or shutdown times. esp-hal 1.2.2 has an RMT driver for the P4 but no
+    reach the EasyScale or shutdown times. esp-hal 1.3 has an RMT driver for the P4 but no
     LEDC or MCPWM driver ([architecture](../architecture.md#esp-hal-support-and-gaps)): duties
     below 1 run on a third RMT TX channel in loop mode, duty 1 on the GPIO driven high: on the
     first board a one-code RMT loop high in both halves left the TPS61170 in shutdown
@@ -392,8 +392,8 @@ there can latch fibre mode, so GPIO28 keeps its internal pulls off (FW-11). Deta
   for up to 40 ms per sector, and the PoE-loss power-down (FW-7) is an interrupt. `LED_EN` low, then
   `BST_EN` low before the first one, and both stay off until the next restart. A single write with
   both already off (confirming an update) needs no lock-out, as long as nothing can turn them on
-  during it. The camera and core 1 stop before the first erase too, until the restart: the flash
-  driver parks core 1 for each one, and parked in the middle of its work it could hold the cache
+  during it. The camera and core 1 stop before the first erase too, until the restart: core 1 is
+  stalled in hardware for each one, and stalled in the middle of its work it could hold the cache
   lock.
 
 ## GPIO changes in this revision

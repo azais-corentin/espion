@@ -3,7 +3,7 @@ name         = "cam-logic"
 description  = "cam-p4's decisions without the hardware: the frame's times and their relations, the PPS servo and the frame schedule, the PTP clock's steering, the LEDs and their boost's headroom loop, the camera settings, the log's ring (no_std, no heap)"
 version      = "0.1.0"
 edition      = "2024"
-rust-version = "1.99"
+rust-version = "1.100"
 license      = "MIT OR Apache-2.0"
 publish      = false
 

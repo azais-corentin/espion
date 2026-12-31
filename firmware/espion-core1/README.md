@@ -15,7 +15,7 @@ core 1 through atomics.
 ## Rules for code on core 1
 
 Everything reachable from core 1's entry (`runner::entry`, run by esp-hal's
-`start_core1_run`) must keep to these:
+`run_entry`) must keep to these:
 
 - **No `critical_section`.** esp-hal's critical section on this chip is one spinlock shared
   by both cores: a core 1 that traps or is parked while holding it freezes core 0 at its next
@@ -25,7 +25,9 @@ Everything reachable from core 1's entry (`runner::entry`, run by esp-hal's
   take the scheduler lock; esp-hal's `SoftwareInterrupt::raise` spins on a bit the other core
   may already have cleared.
 - **No interrupts.** The entry clears `mstatus.MIE` once; no peripheral interrupt is bound to
-  core 1 (every driver is created on core 0).
+  core 1 (every driver is created on core 0). esp-hal's calls that need core 1 to take one never
+  return: `CpuControl::park_core`, the drop of the `AppCoreGuard`, a flash driver that parks the
+  other core. For a flash erase or write, core 0 holds `stall()`.
 - **Cache maintenance only through `esp32p4-cache`**, whose cross-core lock serialises the
   ROM's cache-sync calls of both cores.
 - **Allowed:** atomics, `mcycle`/`minstret` and the event counters (`esp32p4-perf`), the
@@ -64,6 +66,7 @@ Everything reachable from core 1's entry (`runner::entry`, run by esp-hal's
 | `now_cycles()` | core 0 | Core 1's `mcycle` at its last loop turn: the counter its times are on, late by what it does in a turn (`cam_logic::clock` makes the board's time of them) |
 | `watch_results(FROM_CPU_INTR2)`, `result_ready()` | core 0 | Binds the interrupt that core 1 raises with each result; waits for the next one |
 | `Core1::stack_unused()` | core 0 | Bytes of core 1's stack never written since `start` painted it |
+| `stall() -> Stalled` | core 0, core 1 at rest | Holds core 1 still in hardware until the value is dropped, for a flash erase or write; leaves a core 1 that has not started as it is |
 | `health(&mut last_heartbeat) -> Health`, `Core1::turns()` | core 0 | Core 1's trap record, then whether its heartbeat moved since the last call (20 ms or more before), or within 20 ms; a trap or a stall is logged (`Alive`, `Trapped`, `Stalled`) |
 | `heartbeat`, `trap`, `report_trap`, `report_dead` | core 0 | What `health` is made of: the turns of core 1's loop, its trap record (`Trap`), and the log line of a trap and of a stall, which names what core 1 was doing (`Poll`, `Strip`, `Detect`, `Release`, `Feed`, `End`, `Measure`) |
 | `rows` | both | How far the detector has come with a frame against its copy (`Rows`) |

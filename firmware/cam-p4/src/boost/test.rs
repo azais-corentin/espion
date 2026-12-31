@@ -51,16 +51,15 @@ const FLOOR_MV: u32 = 1000;
 impl Boost {
     fn since(&self) -> Instant {
         match &self.out {
-            Some(Out::Off { since, .. } | Out::On { since, .. }) => *since,
-            None => Instant::now(),
+            Out::Off { since } | Out::On { since, .. } => *since,
         }
     }
 
     fn state(&self) -> &'static str {
         match (&self.out, self.duty == self.target) {
-            (Some(Out::On { .. }), true) => "on",
-            (Some(Out::On { .. }), false) => "ramp",
-            _ => "off",
+            (Out::On { .. }, true) => "on",
+            (Out::On { .. }, false) => "ramp",
+            (Out::Off { .. }, _) => "off",
         }
     }
 
@@ -83,9 +82,9 @@ impl Boost {
     /// `start`: steady high from shutdown.
     fn start(&mut self) -> Result<(), &'static str> {
         match &self.out {
-            Some(Out::Off { since, .. }) if since.elapsed() >= OFF_MIN => {}
-            Some(Out::Off { .. }) => return Err("off for less than 3 ms"),
-            _ => return Err("not off"),
+            Out::Off { since } if since.elapsed() >= OFF_MIN => {}
+            Out::Off { .. } => return Err("off for less than 3 ms"),
+            Out::On { .. } => return Err("not off"),
         }
         self.target = PERIOD;
         self.begin(PERIOD)

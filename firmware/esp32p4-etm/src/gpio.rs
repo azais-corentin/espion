@@ -3,7 +3,7 @@
 //! The GPIO ETM registers sit in `GPIO_EXT` (`GPIO_SD` in the PAC): `ETM_EVENT_CHn_CFG` at
 //! 0x60 + 4n and `ETM_TASK_Pn_CFG` at 0xA0 + 4n. ESP-IDF's GPIO ETM driver
 //! (`esp_driver_gpio/src/gpio_etm.c`) turns on no clock for them; the PAC's `CLOCK_GATE` at
-//! 0x20 ("configuration registers for sigma delta modulation", which esp-hal 1.2.2 turns off
+//! 0x20 ("configuration registers for sigma delta modulation", which esp-hal 1.3 turns off
 //! at start-up as the `GpioSd` peripheral) is a reserved word in ESP-IDF's
 //! `soc/esp32p4/register/hw_ver3/soc/gpio_ext_struct.h` and is not touched here. [INFERENCE:
 //! the ETM part of GPIO_EXT works with it off, as in ESP-IDF; not seen on the board yet.]
@@ -155,7 +155,7 @@ impl GpioTask {
 /// Read-modify-write of `GPIO_EXT_ETM_TASK_P(gpio / 4)_CFG`.
 ///
 /// The PAC gives the 14 registers (0xA0..=0xD4) distinct types, so they are addressed from
-/// `ETM_TASK_P0_CFG` by word offset, as esp-hal 1.2.2's `gpio/etm.rs` does.
+/// `ETM_TASK_P0_CFG` by word offset, as esp-hal 1.3's `gpio/etm.rs` does.
 ///
 /// # Safety
 ///

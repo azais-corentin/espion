@@ -2,23 +2,24 @@
 //! Measured on the dev board: `firmware/poc-p4-eth/README.md`, "Detector on core 1", and
 //! `firmware/poc-p4-stream/README.md`, "Co-load".
 //!
-//! # How core 1 starts (esp-hal 1.2.2, `system/multi_core.rs`, `soc/esp32p4/cpu_control.rs`)
+//! # How core 1 starts (esp-hal 1.3, `system/multi_core`, `soc/esp32p4/cpu_control.rs`)
 //!
 //! - [`start`] calls `CpuControl::start_app_core` with a 16 KiB static [`Stack`]. esp-hal moves
-//!   the closure to the bottom of that stack, enables core 1's clock, releases its reset and
-//!   hands the ROM the boot address `start_core1_init`.
+//!   the closure to the bottom of that stack, hands the ROM the boot address `start_core1_init`,
+//!   enables core 1's clock and releases its reset and its stall.
 //! - There core 1 sets `gp`, turns the FPU on (`mstatus.FS`, `fscsr`), loads `sp` from the
 //!   stack top, enables the branch predictor (`mhcr`), clears the ROM boot address, writes
 //!   the stack guard word 60 bytes above the stack bottom and arms a data watchpoint on it
-//!   (`stack-guard-monitoring` is on by default), then `init_vectoring`: `mtvec` = the
-//!   shared `_vector_table` in CLIC mode, and the CLIC lines of core 1 enabled per priority.
-//!   No peripheral interrupt is mapped to core 1 (every driver binds on core 0), and nothing
-//!   there sets `mstatus.MIE`.
-//! - Then it runs the closure; if the closure returned, core 1 would park itself (PMU stall)
-//!   in a loop. The closure here never returns.
-//! - The returned `AppCoreGuard` parks core 1 when dropped. Parking a core that holds the
-//!   `esp32p4-cache` lock would leave that lock taken for ever, so the guard lives in a
-//!   `static` ([`Core1`]) and is never dropped.
+//!   (`stack-guard-monitoring` is on by default), then sets up its interrupts: `mtvec` = the
+//!   shared `_vector_table` in CLIC mode, esp-hal's interrupt between the cores, and
+//!   `mstatus.MIE`. `start_app_core` returns once that is done. No peripheral interrupt is mapped
+//!   to core 1 (every driver binds on core 0).
+//! - Then it runs the closure, which never returns.
+//! - The returned `AppCoreGuard` parks core 1 when dropped, through the interrupt between the
+//!   cores. Core 1 no longer takes it ("What the entry does", step 1), so the drop would wait for
+//!   ever: the guard lives in a `static` ([`Core1`]) and is never dropped. For the same reason
+//!   nothing may call esp-hal's `CpuControl::park_core` or let its flash driver park core 1; a
+//!   flash write takes [`stall`] instead.
 //!
 //! # What the entry does before the loop
 //!
@@ -511,6 +512,57 @@ pub fn start(
         results,
         _guard: guard,
     }))
+}
+
+/// The stall code of `PMU_CPU_SW_STALL`, and the one that lets a core run (esp-hal's
+/// `soc/esp32p4/cpu_control.rs`, ESP-IDF's `cpu_utility_ll.h`).
+const STALL: u8 = 0x86;
+const RUN: u8 = 0xFF;
+
+/// Core 1 stands still while this lives ([`stall`]).
+#[must_use = "core 1 runs again once this is dropped"]
+pub struct Stalled {
+    /// It ran before: a core still stalled from before a reset stays so until it starts.
+    ran: bool,
+}
+
+/// Stalls core 1 in hardware, wherever it is, for a flash erase or write: it must not fetch from
+/// the flash meanwhile. Core 0 only, and one at a time. Core 1 must be at rest
+/// (no strip reader): stalled inside the `esp32p4-cache` lock it would hold up core 0's next cache
+/// operation for ever.
+pub fn stall() -> Stalled {
+    // SAFETY: a read.
+    let code = unsafe { &*esp32p4::PMU::ptr() }
+        .cpu_sw_stall()
+        .read()
+        .hpcore1_sw_stall_code()
+        .bits();
+    let ran = code != STALL;
+    if ran {
+        set_stall(STALL);
+    }
+    Stalled { ran }
+}
+
+impl Drop for Stalled {
+    fn drop(&mut self) {
+        if !self.ran {
+            return;
+        }
+        set_stall(RUN);
+        // SAFETY: a read of core 1's state.
+        let state = unsafe { &*esp32p4::HP_SYS::ptr() }.cpu_corestalled_st();
+        // The hardware lets it go within a few cycles.
+        while state.read().reg_core1_corestalled_st().bit_is_set() {}
+    }
+}
+
+fn set_stall(code: u8) {
+    // SAFETY: core 1's field of the register; esp-hal writes it when core 1 starts and before a
+    // reset, on core 0 as well, never during one of these calls.
+    unsafe { &*esp32p4::PMU::ptr() }
+        .cpu_sw_stall()
+        .modify(|_, w| unsafe { w.hpcore1_sw_stall_code().bits(code) });
 }
 
 impl Core1 {

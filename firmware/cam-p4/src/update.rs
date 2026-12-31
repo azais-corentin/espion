@@ -7,6 +7,7 @@
 use embassy_net::IpEndpoint;
 use embassy_time::{Duration, Instant};
 use esp_storage::{FlashStorage, FlashStorageError};
+use espion_core1::stall;
 use espion_ota::otadata::{self, OtaData, State};
 use espion_ota::transfer::{self, Transfer};
 use espion_ota::{Flash, Sector, image, layout};
@@ -25,8 +26,17 @@ const PROJECT: &str = env!("CARGO_PKG_NAME");
 /// An update without data for this long is dropped.
 const TRANSFER_TIMEOUT: Duration = Duration::from_millis(mgmt::TRANSFER_TIMEOUT_MS as u64);
 
-/// The flash as `espion_ota` uses it.
+/// The flash as `espion_ota` uses it. Core 1 is stalled while a sector is erased or written.
 struct Nor(FlashStorage<'static>);
+
+impl Nor {
+    fn new(flash: esp_hal::peripherals::FLASH<'static>) -> Self {
+        // SAFETY: `erase` and `write` stall core 1, so it fetches nothing from the flash meanwhile.
+        // The driver would park it through an interrupt, which core 1 never takes
+        // (`espion_core1`), and wait for ever.
+        Self(unsafe { FlashStorage::new(flash).multicore_ignore() })
+    }
+}
 
 impl Flash for Nor {
     type Error = FlashStorageError;
@@ -36,10 +46,12 @@ impl Flash for Nor {
     }
 
     fn erase(&mut self, at: u32) -> Result<(), Self::Error> {
+        let _core1 = stall();
         self.0.erase(at, at + espion_ota::SECTOR as u32)
     }
 
     fn write(&mut self, at: u32, bytes: &[u8]) -> Result<(), Self::Error> {
+        let _core1 = stall();
         self.0.write_nor(at, bytes)
     }
 }
@@ -107,7 +119,7 @@ impl Updater {
     )]
     pub fn boot(flash: esp_hal::peripherals::FLASH<'static>, kept: &keep::Boot) -> Self {
         let mut u = Self {
-            nor: Nor(FlashStorage::new(flash).multicore_auto_park()),
+            nor: Nor::new(flash),
             running: 0,
             other: OtherSlot::Empty,
             updatable: false,

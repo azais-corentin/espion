@@ -3,7 +3,7 @@ name         = "msa3s02"
 description  = "MEMSensing MSA3S02 3-axis accelerometer driver over async I2C: range, rate, power mode, 12-bit samples, interrupts (no_std, no heap)"
 version      = "0.1.0"
 edition      = "2024"
-rust-version = "1.99"
+rust-version = "1.100"
 license      = "MIT OR Apache-2.0"
 publish      = false
 
@@ -11,7 +11,7 @@ publish      = false
 # Build for the P4 with `--target riscv32imafc-unknown-none-elf`.
 
 [dependencies]
-# I2C and delay traits. The version esp-hal 1.2.2 implements (firmware/cam-p4/Cargo.lock).
+# I2C and delay traits. The version esp-hal 1.3 implements (firmware/cam-p4/Cargo.lock).
 embedded-hal-async = "1.0.0"
 
 [lints.rust]

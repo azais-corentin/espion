@@ -1,6 +1,6 @@
 //! MIPI CSI-2 receiver driver for the ESP32-P4.
 //!
-//! esp-hal 1.2.2 has no MIPI CSI, camera or ISP driver for the P4. This crate fills the gap on
+//! esp-hal 1.3 has no MIPI CSI, camera or ISP driver for the P4. This crate fills the gap on
 //! the `esp32p4` PAC for exactly one use: **2 data lanes, RAW8 (or another 8-bit data type)
 //! passed through the ISP unchanged, continuous capture into caller-supplied frame buffers**.
 //! espion uses it for the OV9281. See `docs/architecture.md`.

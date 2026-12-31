@@ -8,7 +8,7 @@ pub const XTAL_HZ: u32 = 40_000_000;
 /// gating + default divider 6), its default frequency is 80MHz"; ESP-IDF
 /// `esp_hal_clock/esp32p4/include/hal/clk_tree_ll.h`, `CLK_LL_PLL_80M_FREQ_MHZ`). The SPLL
 /// runs from the crystal, so this clock is locked to XTAL_CLK. [INFERENCE: the divider is the
-/// reset value `HP_SYS_CLKRST_REF_80M_CLK_DIV_NUM` and nothing in esp-hal 1.2.2 changes it.]
+/// reset value `HP_SYS_CLKRST_REF_80M_CLK_DIV_NUM` and nothing in esp-hal 1.3 changes it.]
 pub const PLL_F80M_HZ: u32 = 80_000_000;
 
 /// Width of a TIMG time-base counter, its alarm and its reload value: 54 bits (TRM v1.0
@@ -20,7 +20,7 @@ pub const TIMER_MASK: u64 = (1 << TIMER_BITS) - 1;
 
 /// SYSTIMER counter rate: XTAL_CLK / 2.5 = 16 MHz (TRM v1.0 §17.4: "The average clock
 /// frequency of CNT_CLK is 16 MHz … incremented by 1/16 µs on each CNT_CLK cycle"; ESP-IDF
-/// `systimer_ll.h`, `SYSTIMER_LL_FIXED_DIVIDER` "fixed: 2.5"; esp-hal 1.2.2
+/// `systimer_ll.h`, `SYSTIMER_LL_FIXED_DIVIDER` "fixed: 2.5"; esp-hal 1.3
 /// `SystemTimer::ticks_per_second`, `xtal * 10 / 25`).
 ///
 /// "Average": the counter clock alternates 2 and 3 crystal cycles (TRM v1.0 Figure 17.5-1),

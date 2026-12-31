@@ -25,14 +25,16 @@ use core::fmt::Display;
 use embassy_executor::Spawner;
 use embassy_futures::join::join4;
 use embassy_time::{Duration, Instant, Timer};
+use esp_hal::Blocking;
 use esp_hal::clock::CpuClock;
 use esp_hal::gpio::Io;
 use esp_hal::peripherals::{CPU_CTRL, FROM_CPU_INTR2, I2C1, VDMA_CH0, VDMA_CH1};
-use esp_hal::rmt::Rmt;
+use esp_hal::rmt::{Rmt, RmtConfig};
 use esp_hal::rtc_cntl::Rtc;
 use esp_hal::time::Rate;
 use esp_hal::timer::timg::TimerGroup;
 use esp32p4_etm::Etm;
+use static_cell::StaticCell;
 
 esp_bootloader_esp_idf::esp_app_desc!();
 
@@ -155,7 +157,7 @@ async fn boot(spawner: Spawner, image: Image) -> Board {
     logs::init();
 
     let timg0 = TimerGroup::new(p.TIMG0);
-    esp_rtos::start(timg0.timer0, p.FROM_CPU_INTR0);
+    esp_rtos::start(timg0.timer0);
     watchdog::feed(spawner, rwdt);
     logs::start_usb(spawner);
 
@@ -178,19 +180,17 @@ async fn boot(spawner: Spawner, image: Image) -> Board {
     power::start(spawner, &mut io, p.GPIO2, safe.led_power);
     // One RMT for D1 (channel 0), the boot check's XVS (channel 1) and `BST_EN` (channel 2);
     // blocking: the loops need it.
-    let rmt = match Rmt::new(p.RMT, Rate::from_mhz(status_led::RMT_MHZ)) {
-        Ok(rmt) => Some(rmt),
+    static RMT: StaticCell<Rmt<'static, Blocking>> = StaticCell::new();
+    let clock = RmtConfig::default().with_frequency(Rate::from_mhz(status_led::RMT_MHZ));
+    let rmt = match Rmt::new(p.RMT, clock) {
+        Ok(rmt) => Some(&*RMT.init(rmt)),
         Err(e) => {
             log::error!("RMT at {} MHz: {e:?}", status_led::RMT_MHZ);
             None
         }
     };
-    let (rmt_d1, rmt_xvs, rmt_bst) = match rmt {
-        Some(rmt) => (Some(rmt.channel0), Some(rmt.channel1), Some(rmt.channel2)),
-        None => (None, None, None),
-    };
-    if let Some(ch) = rmt_d1 {
-        status_led::start(spawner, ch, p.GPIO13);
+    if let Some(rmt) = rmt {
+        status_led::start(spawner, rmt, p.RMT_CH0, p.GPIO13);
     }
 
     phy::reset(&mut safe.phy_rst_n, p.GPIO28.reborrow()).await;
@@ -236,23 +236,32 @@ async fn boot(spawner: Spawner, image: Image) -> Board {
     unsafe { camera::time_strobe(etm) };
     // Side by side: each mostly waits, on its own peripherals.
     let sense = async {
-        let mut led_k = adc::LedKSense::new(p.ADC1, p.GPIO23, p.GPIO20);
-        let zero = led_k.check_reference().await;
-        led_k.check_idle(zero).await;
+        match adc::LedKSense::new(p.ADC1, p.GPIO23, p.GPIO20) {
+            Ok(mut led_k) => {
+                let zero = led_k.check_reference().await;
+                led_k.check_idle(zero).await;
+                adc::LED_K.lock().await.replace(led_k);
+            }
+            Err(e) => check!(
+                report::Verdict::Fail,
+                "adc.reference",
+                "board 11 (ADC path)",
+                "ADC1: {e}; LED_K is not read, so the LEDs stay off"
+            ),
+        }
         adc::check_bst_en(p.ADC2).await;
-        adc::LED_K.lock().await.replace(led_k);
         // After the ADCs: it shares their analog bus.
         temp::start().await;
     };
     let camera = async {
-        if let Some(xvs_rmt) = rmt_xvs {
+        if let Some(rmt) = rmt {
             camera::run(
                 &mut safe.camera,
                 camera::Resources {
                     i2c: p.I2C1.reborrow(),
                     vdma: p.VDMA_CH0.reborrow(),
                     strobe: p.GPIO12,
-                    xvs_rmt,
+                    xvs_rmt: (rmt, p.RMT_CH1),
                     psram: camera_psram,
                 },
             )
@@ -277,7 +286,7 @@ async fn boot(spawner: Spawner, image: Image) -> Board {
         emac,
         pps,
         etm,
-        boost: rmt_bst.and_then(boost::Boost::new),
+        boost: rmt.and_then(|rmt| boost::Boost::new(rmt, p.RMT_CH2)),
         cpu: p.CPU_CTRL,
         core1_irq: p.FROM_CPU_INTR2,
         i2c1: p.I2C1,

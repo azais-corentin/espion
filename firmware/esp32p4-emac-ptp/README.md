@@ -3,10 +3,10 @@
 The IEEE 1588 system time of the ESP32-P4's Ethernet MAC (a Synopsys DWC GMAC): its reference
 clock, the fine update through the addend, steps, the PPS0 output, and the decoding of the
 timestamps the DMA writes into the 32-byte (enhanced) descriptors. `no_std`, no heap; it
-depends only on the `esp32p4` 0.3 PAC (no esp-hal, esp-rtos or `critical-section`), whose
-`EMAC_MAC` block stops before the PTP registers: they are reached through raw pointers at MAC
+depends only on the `esp32p4` 0.5 PAC (no esp-hal, esp-rtos or `critical-section`), whose
+`GMAC` block stops before the PTP registers: they are reached through raw pointers at MAC
 base + 0x700, at the offsets of ESP-IDF's register struct. Feature `statime`: `statime::Clock`
-for `Clock` (statime 0.4, no default features).
+for `Clock` (statime 0.5, no default features).
 
 The arithmetic (`Config`, `addend_at`, `ppt_of`, `Timestamp`, `Rollover`) builds and tests on
 the host (`cargo test`); everything that touches a register is built for

@@ -39,7 +39,7 @@ use core::ptr::{read_volatile, write_volatile};
 
 pub mod marker;
 
-/// Base address of the cache controller (`CACHE` in the `esp32p4` PAC 0.3.0).
+/// Base address of the cache controller (`CACHE` in the `esp32p4` PAC 0.5).
 const CACHE: usize = 0x3FF1_0000;
 
 /// `L1_CACHE_ACS_CNT_CTRL`: enable bits ibus0 (0), ibus1 (1), dbus0 (4), dbus1 (5) and

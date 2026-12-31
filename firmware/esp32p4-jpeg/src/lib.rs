@@ -1,10 +1,9 @@
 //! Hardware JPEG encoder driver for the ESP32-P4, greyscale.
 //!
-//! esp-hal 1.2.2 has no driver for the P4's JPEG codec or for the 2D-DMA that feeds it, and the
-//! `esp32p4` 0.3 PAC has the `JPEG` block (0x5008_6000) but no 2D-DMA block. This crate fills the
-//! gap for exactly one use: **8-bit greyscale pictures (one byte per pixel, row by row, as the
-//! CSI receiver writes a RAW8 frame) encoded to baseline JPEG files**, one at a time, from a
-//! caller's buffer into a caller's buffer. espion uses it to stream the OV9281's frames. See
+//! Written before esp-hal had one (its `jpeg` and `dma2d` came with 1.3), for exactly one use:
+//! **8-bit greyscale pictures (one byte per pixel, row by row, as the CSI receiver writes a RAW8
+//! frame) encoded to baseline JPEG files**, one at a time, from a caller's buffer into a caller's
+//! buffer, or live, band by band ([`live`]). espion uses it to stream the OV9281's frames. See
 //! `docs/architecture.md`.
 //!
 //! Data path: picture in memory (PSRAM or internal RAM) → 2D-DMA TX channel 0 in 2D-MOD1 mode
@@ -18,10 +17,10 @@
 //!
 //! # Peripheral ownership
 //!
-//! esp-hal has no singleton for the JPEG codec or the 2D-DMA: [`Encoder::new`] takes both
-//! unsafely and guards against a second instance with an atomic flag. Nothing else in the
-//! firmware may touch them (the PPA uses the 2D-DMA too). The driver binds the `JPEG`
-//! interrupt, at [`INTERRUPT_PRIORITY`], on the core that calls [`Encoder::new`].
+//! [`Encoder::new`] takes the JPEG codec and the 2D-DMA unsafely, without esp-hal's singletons, and
+//! guards against a second instance with an atomic flag. Nothing else in the
+//! firmware may touch them, esp-hal's `jpeg`, `dma2d` and `ppa` drivers included. The driver binds
+//! the `JPEG` interrupt, at [`INTERRUPT_PRIORITY`], on the core that calls [`Encoder::new`].
 //!
 //! # Example
 //!

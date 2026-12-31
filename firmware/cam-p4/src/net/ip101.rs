@@ -183,7 +183,7 @@ impl Ip101 {
 }
 
 impl Phy for Ip101 {
-    fn init<M: MdioBus>(&mut self, mdio: &mut M) -> Result<(), PhyError> {
+    fn init<M: MdioBus>(&mut self, mdio: &mut M, _: Speed) -> Result<(), PhyError> {
         let id = (mdio.read(self.addr, PHYIDR1), mdio.read(self.addr, PHYIDR2));
         if id != crate::phy::ID {
             return Err(PhyError::NotFound);

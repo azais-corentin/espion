@@ -49,7 +49,8 @@ time. `poc-p4-stream` measured its receiver's whole-frame invalidate at 1450 to 
 interrupts, and a cache operation it starts meanwhile waits up to the same time.
 
 **Rule:** every cache operation in this repository goes through this crate. Not covered are
-esp-hal 1.2.2's own ROM cache calls (`soc/esp32p4/mod.rs`): the Ethernet driver on every TX
+esp-hal 1.3's own ROM cache calls (`soc/esp32p4/mod.rs`, behind a lock of its own): the
+Ethernet driver on every TX
 buffer and descriptor (`ethernet/dma.rs` through `dma/aligned.rs`), `interrupt::enable_direct`
 (vector table write-back), the DMA buffer helpers (`dma/buffers/`, `dma/aligned.rs`), the SPI
 master's DMA path, the DSI frame buffers, and at boot the PSRAM set-up and the flash

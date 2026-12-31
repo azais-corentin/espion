@@ -2,8 +2,8 @@
 //! reference clock, the fine update through the addend, steps, the PPS output and the
 //! timestamps the DMA writes into the 32-byte (enhanced) descriptors.
 //!
-//! The registers sit at the EMAC MAC base + 0x700. The `esp32p4` 0.3 PAC has no block for
-//! them (only `EMAC_MAC` and `EMAC_DMA`), so [`Clock`] reaches them through raw pointers at
+//! The registers sit at the EMAC MAC base + 0x700. The `esp32p4` 0.5 PAC has no block for
+//! them (only `GMAC` and `GMAC_DMA`), so [`Clock`] reaches them through raw pointers at
 //! the offsets of ESP-IDF's register struct (`components/soc/esp32p4/register/hw_ver3/soc/
 //! emac_ptp_struct.h`, master of 2026-12-01). The TRM (chapter 55) documents the time
 //! registers but not the PPS control, the flexible-PPS interval and width or the auxiliary

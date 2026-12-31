@@ -15,7 +15,7 @@ import re
 import subprocess
 import sys
 
-ENTRY = re.compile(r"start_core1_run::<espion_core1::runner::start")
+ENTRY = re.compile(r"run_entry::<espion_core1::runner::start")
 BANNED = re.compile(
     r"critical_section|CRITICAL_SECTION|SCHEDULER|esp_println|SoftwareInterrupt|::raise\b"
     r"|\blog::|esp_rtos|embassy|_critical_section"

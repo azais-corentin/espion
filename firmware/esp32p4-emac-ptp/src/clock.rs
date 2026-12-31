@@ -86,7 +86,7 @@ pub mod regs {
     pub const TRGTMODSEL0_SHIFT: u32 = 5;
 
     fn addr(offset: usize) -> usize {
-        esp32p4::EMAC_MAC::PTR as usize + BLOCK + offset
+        esp32p4::GMAC::PTR as usize + BLOCK + offset
     }
 
     /// Reads the PTP register at `offset` (one of the constants above).

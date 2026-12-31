@@ -1,12 +1,12 @@
 //! The EMAC's DMA rings and the `embassy-net-driver` driver, in place of esp-hal's. Frames that
 //! carry a PTP event message get their hardware timestamp (`net::stamp`).
 //!
-//! esp-hal 1.2.2 still brings the EMAC up (`Ethernet::new` in blocking mode: clocks, the RMII
-//! pads, the DMA soft reset and bus mode, the MAC configuration and address, the PHY over
-//! MDIO), and its `Ethernet` stays alive for the PHY's link polls and the MAC's speed and
+//! esp-hal still brings the EMAC up (`Ethernet::new` in blocking mode: clocks, the RMII
+//! pads, the DMA soft reset, bus and operation mode, the MAC configuration and address, the PHY
+//! over MDIO), and its `Ethernet` stays alive for the PHY's link polls and the MAC's speed and
 //! duplex. [`Eth::take_over`] then stops its DMA, points the descriptor list registers at the
-//! rings here, switches the TX DMA to threshold mode, enables the DMA interrupts and binds
-//! this module's handler to `ETH_MAC`, and starts the DMA again. esp-hal's own rings (one
+//! rings here, sets what this driver needs of the operation mode, enables the DMA interrupts and
+//! binds this module's handler to `ETH_MAC`, and starts the DMA again. esp-hal's own rings (one
 //! descriptor each, in `net`'s `.dram_dma` storage) are never used after that.
 //!
 //! What differs from esp-hal's rings:
@@ -387,9 +387,9 @@ fn demand_rx_poll() {
     unsafe { core::ptr::write_volatile(dma().dmarxpolldemand().as_ptr(), 0) };
 }
 
-fn dma() -> &'static esp32p4::emac_dma::RegisterBlock {
+fn dma() -> &'static esp32p4::gmac_dma::RegisterBlock {
     // SAFETY: the EMAC DMA register block; `Eth` owns the EMAC (through esp-hal's `Ethernet`).
-    unsafe { &*esp32p4::EMAC_DMA::ptr() }
+    unsafe { &*esp32p4::GMAC_DMA::ptr() }
 }
 
 /// Frames the EMAC DMA discarded since boot ([`dma_missed`]).
@@ -437,14 +437,14 @@ pub struct RxState {
 pub fn rx_state() -> RxState {
     RxState {
         dma: dma().dmastatus().read().recv_proc_state().bits(),
-        debug: mac().emacdebug().read().bits(),
+        debug: mac().debug().read().bits(),
     }
 }
 
 /// Stops the receiver and the RX DMA, and starts them again where the ring stands: the DMA keeps
 /// its place in it. A frame on its way is lost. Returns the state in between.
 pub fn rx_restart() -> RxState {
-    mac().emacconfig().modify(|_, w| w.rx().clear_bit());
+    mac().config().modify(|_, w| w.rx().clear_bit());
     dma()
         .dmaoperation_mode()
         .modify(|_, w| w.start_stop_rx().clear_bit());
@@ -457,15 +457,15 @@ pub fn rx_restart() -> RxState {
     dma()
         .dmaoperation_mode()
         .modify(|_, w| w.start_stop_rx().set_bit());
-    mac().emacconfig().modify(|_, w| w.rx().set_bit());
+    mac().config().modify(|_, w| w.rx().set_bit());
     demand_rx_poll();
     between
 }
 
-fn mac() -> &'static esp32p4::emac_mac::RegisterBlock {
+fn mac() -> &'static esp32p4::gmac::RegisterBlock {
     // SAFETY: the EMAC's MAC register block; esp-hal's `Ethernet` writes its configuration in the
     // same executor, never in the middle of one of these calls.
-    unsafe { &*esp32p4::EMAC_MAC::ptr() }
+    unsafe { &*esp32p4::GMAC::ptr() }
 }
 
 /// The EMAC handler: clears the DMA status and wakes the runner on a received frame or a

@@ -1,14 +1,15 @@
 //! The chip's own temperature sensor, for `State::chip_temp_mc` and the status line. It says how
 //! hot the ESP32-P4's die is, not the LEDs, Q1 or the air in the case.
 //!
-//! esp-hal 1.2.2's `tsens` is for chips whose sensor sits behind the SAR ADC's registers; the P4
-//! has `LP_TSENS`. The sequence, the range table, the formula and the calibration are ESP-IDF
+//! Not esp-hal's `tsens`, which has a P4 driver since 1.3: it is a module of its own on the
+//! registers (`LP_TSENS`). The sequence, the range table, the formula and the calibration are ESP-IDF
 //! v6.1.1's (`esp_hal_ana_conv/esp32p4/include/hal/temperature_sensor_ll.h`,
 //! `temperature_sensor_periph.c`).
 //!
 //! The range is a field of the SAR ADC's analog registers, behind the analog I2C master that
-//! esp-hal keeps to itself (`soc/esp32p4/regi2c.rs`, followed here) and uses when an ADC is set
-//! up. So [`start`] comes once, after the ADCs, and nothing touches that bus later.
+//! esp-hal keeps to itself (`soc/esp32p4/regi2c.rs`, followed here) and uses in each of its
+//! ADC conversions. [`start`] comes once, after the ADCs are set up, on the same executor as those
+//! conversions, so never in the middle of one.
 
 use core::sync::atomic::{AtomicBool, Ordering};
 

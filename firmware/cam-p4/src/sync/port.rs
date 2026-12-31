@@ -1,4 +1,4 @@
-//! statime 0.4 as an ordinary clock on the EMAC's PTP clock, over UDP/IPv6 to the link-local
+//! statime 0.5 as an ordinary clock on the EMAC's PTP clock, over UDP/IPv6 to the link-local
 //! PTP group `ff02::181` (event port 319, general port 320), end-to-end delay, two-step.
 //!
 //! One embassy task owns the port: it waits for a message on either socket, a TX stamp
@@ -31,8 +31,8 @@ use esp32p4_emac_ptp::{Clock, Error, Reader, Timestamp};
 use log::{error, info, warn};
 use statime::PtpInstance;
 use statime::config::{
-    AcceptAnyMaster, ClockIdentity, DelayMechanism, InstanceConfig, PortConfig, PtpMinorVersion,
-    SdoId, TimePropertiesDS, TimeSource,
+    AcceptAnyMaster, ClockIdentity, ClockQuality, DelayMechanism, InstanceConfig, PortConfig,
+    PtpMinorVersion, SdoId, TimePropertiesDS, TimeSource,
 };
 use statime::filters::{FilterEstimate, FilterUpdate};
 use statime::observability::port::PortState;
@@ -295,6 +295,7 @@ pub fn start(
                 sdo_id: SdoId::default(),
                 slave_only,
                 path_trace: false,
+                clock_quality: ClockQuality::default(),
             },
             TimePropertiesDS::new_arbitrary_time(false, false, TimeSource::InternalOscillator),
         )

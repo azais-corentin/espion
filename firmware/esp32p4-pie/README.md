@@ -9,7 +9,7 @@ loads and stores with post-increment, and horizontal reductions such as "largest
   on the host; everything that executes PIE or CSR instructions is built for
   `target_arch = "riscv32"` only.
 - Chips at revision 3.0 or later only. Older chips implement PIE 2.1, whose encodings
-  differ; `Pie::enable` reads the revision from eFuse (the fields esp-hal 1.2.2 reads,
+  differ; `Pie::enable` reads the revision from eFuse (the fields esp-hal 1.3 reads,
   through the `esp32p4` PAC) and refuses them.
 
 ## Usage

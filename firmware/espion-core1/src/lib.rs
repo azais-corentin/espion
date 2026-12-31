@@ -30,8 +30,8 @@ pub mod spsc;
 pub use monitor::{Health, health, report_dead, report_trap, result_ready, watch_results};
 pub use runner::{
     Core1, FrameBuffers, FrameResult, LiveFrame, MAX_BLOBS, MAX_FRAME_BUFFERS, MAX_SPOTS,
-    NO_BUFFER, StreamDetect, StreamRun, Trap, copy_counts, give_frame, heartbeat, live_frame,
-    now_cycles, release_encoder, start, trap,
+    NO_BUFFER, Stalled, StreamDetect, StreamRun, Trap, copy_counts, give_frame, heartbeat,
+    live_frame, now_cycles, release_encoder, stall, start, trap,
 };
 
 /// The dark skip of the detector on core 1.

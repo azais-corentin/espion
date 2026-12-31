@@ -35,8 +35,9 @@
 //! - on the other core, nothing is masked; a cache operation it starts meanwhile waits up to
 //!   the same hold, with its interrupts enabled.
 //!
-//! **Rule:** every cache operation in this repository goes through this crate. esp-hal 1.2.2
-//! makes its own ROM cache calls, which this lock does not cover: the Ethernet driver on every
+//! **Rule:** every cache operation in this repository goes through this crate. esp-hal 1.3
+//! makes its own ROM cache calls, behind a lock of its own that ours knows nothing of:
+//! the Ethernet driver on every
 //! TX buffer and descriptor (`ethernet/dma.rs` through `dma/aligned.rs` to
 //! `soc/esp32p4/mod.rs`), `interrupt::enable_direct` (write-back of the vector table), the
 //! DMA buffer helpers (`dma/buffers/mod.rs`, `dma/buffers/scoped.rs`, `dma/aligned.rs`), the

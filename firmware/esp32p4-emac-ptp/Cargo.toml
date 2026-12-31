@@ -3,7 +3,7 @@ name         = "esp32p4-emac-ptp"
 description  = "IEEE 1588 system time of the ESP32-P4 EMAC: clock source, fine update, steps, rate, PPS output, descriptor timestamps (no_std, PAC only)"
 version      = "0.1.0"
 edition      = "2024"
-rust-version = "1.99"
+rust-version = "1.100"
 license      = "MIT OR Apache-2.0"
 publish      = false
 
@@ -17,13 +17,13 @@ statime = ["dep:statime"]
 
 [dependencies]
 # no_std, no alloc. Its filters use f64 (software on the P4's single-precision FPU).
-statime = { version = "0.4.0", default-features = false, optional = true }
+statime = { version = "0.5.0", default-features = false, optional = true }
 
-# The register blocks: `EMAC_MAC` (the PTP registers sit at its base + 0x700, a block the PAC
+# The register blocks: `GMAC` (the PTP registers sit at its base + 0x700, a block the PAC
 # does not have) and `HP_SYS_CLKRST` (the PTP reference clock's source and enable).
 [target.'cfg(target_arch = "riscv32")'.dependencies]
-# Same version and features as esp-hal 1.2.2 uses (firmware/esp32p4-csi/Cargo.toml).
-esp32p4 = { version = "0.3.0", features = ["critical-section"] }
+# Same version and features as esp-hal 1.3 uses (firmware/esp32p4-csi/Cargo.toml).
+esp32p4 = { version = "0.5.0", features = ["critical-section"] }
 
 [lints.rust]
 missing_docs           = "warn"

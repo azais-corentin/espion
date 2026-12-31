@@ -18,18 +18,14 @@
 //! GPIO, driven high; below 1 it goes back to the RMT. Both moves are one write of the pad's
 //! GPIO-matrix routing, in a critical section with the `PWR_SRC` interrupt's power-down.
 //!
-use core::fmt;
-use core::ptr;
 use core::sync::atomic::{AtomicU16, AtomicU32, Ordering};
+use core::{fmt, mem, ptr};
 
 use embassy_time::Instant;
 use esp_hal::Blocking;
 use esp_hal::gpio::Level;
-use esp_hal::peripherals::GPIO53;
-use esp_hal::rmt::{
-    CHANNEL_RAM_SIZE, Channel, ChannelCreator, ContinuousTxTransaction, LoopMode, PulseCode, Tx,
-    TxChannelConfig, TxChannelCreator,
-};
+use esp_hal::peripherals::{GPIO53, RMT_CH2};
+use esp_hal::rmt::{CHANNEL_RAM_SIZE, LoopMode, PulseCode, Rmt, TxChannel, TxConfig, TxLoop};
 
 use crate::power;
 use crate::power::{BST_EN_GPIO, LED_EN_GPIO, SIGNAL_GPIO};
@@ -47,7 +43,7 @@ pub const START_TICKS: u16 = 120;
 pub const RAMP_STEP: embassy_time::Duration =
     embassy_time::Duration::from_micros(cam_logic::lamp::RAMP_STEP_US);
 
-/// RMT channel RAM (esp-metadata-generated 0.5.3, `rmt.ram_start` of the esp32p4):
+/// RMT channel RAM (esp-metadata-generated 0.7.0, `rmt.ram_start` of the esp32p4):
 /// [`CHANNEL_RAM_SIZE`] 32-bit pulse codes per channel.
 const RMT_RAM: usize = 0x500A_2800;
 /// The first code word of channel 2, the one the PWM loop repeats.
@@ -137,19 +133,20 @@ fn code(ticks: u16) -> PulseCode {
 
 enum Out {
     Off {
-        channel: Channel<'static, Blocking, Tx>,
         since: Instant,
     },
     On {
-        tx: ContinuousTxTransaction<'static>,
+        /// Borrows [`Boost::channel`]: see [`Boost::begin`].
+        tx: TxLoop<'static>,
         since: Instant,
     },
 }
 
 /// The PWM on `BST_EN`.
 pub struct Boost {
-    /// Always `Some` between calls.
-    out: Option<Out>,
+    /// Before `channel`, so that a loop is dropped first.
+    out: Out,
+    channel: TxChannel<'static, Blocking>,
     duty: u16,
     target: u16,
     last_step: Instant,
@@ -157,17 +154,12 @@ pub struct Boost {
 
 impl Boost {
     /// `BST_EN` on RMT channel 2, idle low: the pin stays low.
-    pub fn new(creator: ChannelCreator<'static, Blocking, 2>) -> Option<Self> {
-        let config = TxChannelConfig::default()
-            .with_clk_divider(1)
-            .with_idle_output_level(Level::Low)
-            .with_idle_output(true)
-            .with_carrier_modulation(false);
+    pub fn new(rmt: &'static Rmt<'static, Blocking>, channel: RMT_CH2<'static>) -> Option<Self> {
         // SAFETY: GPIO53 is `power::LedPower`'s, which only ever drives it low; the RMT takes the
         // pad's output here, and `LedPower::power_down` takes it back for the GPIO, low, from the
         // `PWR_SRC` interrupt.
         let pin = unsafe { GPIO53::steal() };
-        let channel = match creator.configure_tx(&config) {
+        let channel = match rmt.tx_channel(channel, TxConfig::default()) {
             Ok(c) => c.with_pin(pin),
             Err(e) => {
                 log::error!("boost: RMT channel 2: {e:?}; no LED supply");
@@ -181,10 +173,10 @@ impl Boost {
             .bits();
         RMT_ROUTE.store(routing, Ordering::Relaxed);
         Some(Self {
-            out: Some(Out::Off {
-                channel,
+            out: Out::Off {
                 since: Instant::now(),
-            }),
+            },
+            channel,
             duty: 0,
             target: 0,
             last_step: Instant::now(),
@@ -192,36 +184,39 @@ impl Boost {
     }
 
     pub fn is_on(&self) -> bool {
-        matches!(self.out, Some(Out::On { .. }))
+        matches!(self.out, Out::On { .. })
     }
 
     /// Starts the loop at `ticks` from off. On an RMT error the boost stays off.
     pub fn begin(&mut self, ticks: u16) -> Result<(), &'static str> {
-        let Some(Out::Off { channel, since }) = self.out.take() else {
+        if self.is_on() {
             return Err("not off");
-        };
+        }
         if ticks >= PERIOD && !route(Pad::High) {
-            self.out = Some(Out::Off { channel, since });
             return Err("locked off until reset: PoE was lost, or a firmware update ran");
         }
-        match channel
-            .transmit_continuously(&[code(ticks), PulseCode::end_marker()], LoopMode::Infinite)
+        match self
+            .channel
+            .transmit_loop(&[code(ticks)], LoopMode::Infinite)
         {
             Ok(tx) => {
-                self.out = Some(Out::On {
+                // SAFETY: only the lifetime changes. The loop holds no reference to the channel, it
+                // only borrows it: here the channel stays beside it in `self`, unused until `off`
+                // has stopped the loop, and is dropped after it.
+                let tx = unsafe { mem::transmute::<TxLoop<'_>, TxLoop<'static>>(tx) };
+                self.out = Out::On {
                     tx,
                     since: Instant::now(),
-                });
+                };
                 self.duty = ticks;
                 self.last_step = Instant::now();
                 DUTY.store(ticks, Ordering::Relaxed);
                 Ok(())
             }
-            Err((e, channel)) => {
+            Err(e) => {
                 route(Pad::Low);
                 route(Pad::Rmt);
                 log::error!("boost: RMT start: {e:?}");
-                self.out = Some(Out::Off { channel, since });
                 Err("RMT start failed")
             }
         }
@@ -229,18 +224,15 @@ impl Boost {
 
     pub fn off(&mut self) {
         route(Pad::Low);
-        if let Some(Out::On { tx, .. }) = self.out.take() {
-            let channel = match tx.stop() {
-                Ok(c) => c,
-                Err((e, c)) => {
-                    log::error!("boost: RMT stop: {e:?}");
-                    c
-                }
-            };
-            self.out = Some(Out::Off {
-                channel,
+        if self.is_on() {
+            let off = Out::Off {
                 since: Instant::now(),
-            });
+            };
+            if let Out::On { tx, .. } = mem::replace(&mut self.out, off)
+                && let Err(e) = tx.stop()
+            {
+                log::error!("boost: RMT stop: {e:?}");
+            }
         }
         route(Pad::Rmt);
         self.duty = 0;
@@ -265,7 +257,7 @@ impl Boost {
     fn write(&mut self, ticks: u16) {
         // SAFETY: channel 2's RAM belongs to the loop `self.out` runs; one aligned 32-bit
         // store replaces its only code, which the RMT rereads every period.
-        unsafe { ptr::write_volatile(CH2_CODE, code(ticks).0) };
+        unsafe { ptr::write_volatile(CH2_CODE, u32::from(code(ticks))) };
         route(if ticks >= PERIOD { Pad::High } else { Pad::Rmt });
         self.duty = ticks;
         DUTY.store(ticks, Ordering::Relaxed);

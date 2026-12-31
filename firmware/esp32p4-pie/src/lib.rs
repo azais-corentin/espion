@@ -9,7 +9,7 @@
 //!
 //! PIE state (eight 128-bit `q` registers and the accumulators) is per core, and nothing in
 //! the Rust stack saves it: neither the trap entry of riscv-rt / esp-riscv-rt nor the thread
-//! switch of esp-rtos 0.4.0. So:
+//! switch of esp-rtos 0.5. So:
 //!
 //! - one PIE-using thread per core, pinned to that core ([`Pie`] is neither `Send` nor
 //!   `Sync`, and [`Pie::enable`] refuses a second token on the same core);

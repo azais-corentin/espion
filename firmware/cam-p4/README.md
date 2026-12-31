@@ -276,7 +276,7 @@ charged for minutes after `off`.
 - **ADC:** with esp-hal 1.2.2's curve calibration at ATTEN3, the P4 v3.2 reads 30–71 mV at 0 V
   and 2.9–3.04 V at +3V3 (`adc.reference`, varying from run to run), outside the datasheet's
   ±15 mV. FW-7's and FW-22's thresholds need this offset or a fixed calibration
-  (`docs/architecture.md`, gaps).
+  (`docs/architecture.md`, gaps). esp-hal 1.3 calibrates differently: measure again.
 - **`LED_K_SENSE` with the boost off** reads 70–95 mV at the pin, not the ADC zero. A meter
   showed `LED_K_SENSE` about 8.5 mV above `LED_K` (about 45 mV): roughly 5 µA flow into the
   sense node from the P4 side, which the divider alone can't explain. Open for the LED round.
@@ -328,6 +328,7 @@ charged for minutes after `off`.
   - `LED_K_SENSE` against the meter: at the pin, 0.333 V read 0.400 V, 1.009 V read 0.964 V and
     1.432 V read 1.261 V. That is an offset and a gain error both, as large as FW-22's band:
     FW-7 and FW-22 need a calibration of this input (one board so far: check it on the others).
+    Measured with esp-hal 1.2.2; to be repeated with 1.3 before the LEDs run.
 
 ## Findings on the second board (2026-12-23)
 

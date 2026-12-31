@@ -1,8 +1,8 @@
 //! The ESP32-P4's Event Task Matrix (ETM) for timing measurements: SOC_ETM channels, GPIO ETM
 //! events and tasks, a TIMG1 timer as capture timer and a SYSTIMER comparator as event source.
 //!
-//! esp-hal 1.2.2 has no ETM support for the P4 (`etm_driver_supported` is off for it), so this
-//! crate drives the registers through the `esp32p4` 0.3 PAC, following the TRM v1.0 (chapters
+//! esp-hal 1.3 has no ETM support for the P4 (`etm_driver_supported` is off for it), so this
+//! crate drives the registers through the `esp32p4` 0.5 PAC, following the TRM v1.0 (chapters
 //! 11.17, 15, 17, 18) and ESP-IDF master `c5e77756` (2026-11-30): `etm_ll.h`,
 //! `gpio_etm_ll.h`, `timer_ll.h`, `timg_ll.h`, `systimer_ll.h`, `soc_etm_source.h` and the
 //! hw_ver3 register structs (Apache-2.0). No esp-hal, no esp-rtos, no critical section, no

@@ -28,9 +28,10 @@ use embassy_time::{Delay, Duration, Instant, Timer, with_timeout};
 use esp_hal::Blocking;
 use esp_hal::gpio::{Event, Input, InputConfig, Level, Output, OutputConfig, Pull};
 use esp_hal::i2c::master::{Config as I2cConfig, I2c};
-use esp_hal::peripherals::{GPIO7, GPIO8, GPIO9, GPIO12, I2C1, VDMA_CH0};
+use esp_hal::peripherals::{GPIO7, GPIO8, GPIO9, GPIO12, I2C1, RMT_CH1, VDMA_CH0};
 use esp_hal::ram;
-use esp_hal::rmt::{ChannelCreator, LoopMode, PulseCode, TxChannelConfig, TxChannelCreator};
+use esp_hal::rmt::{LoopMode, PulseCode, Rmt, TxConfig};
+use esp_hal::time::Rate;
 use esp32p4_csi::{Config as CsiConfig, Csi, LdoChannel, Stats, enable_ldo};
 use esp32p4_etm::ids::{EventId, gpio_event};
 use esp32p4_etm::{CaptureTimer, Divider, Edge, Etm, GpioEvent, TimerClock, TimerIndex, TimerTask};
@@ -46,8 +47,6 @@ const SCCB_KHZ: u32 = 400;
 /// the sensor's power-up (OV9281 datasheet: 8.2 ms from XSHUTDOWN high to the first SCCB
 /// transaction, rounded up).
 const CAM_EN_SETTLE: Duration = Duration::from_millis(20);
-/// The RMT counter clock divided by this gives XVS's tick: 40 MHz / 200 = 5 µs.
-const XVS_DIVIDER: u8 = 200;
 /// XVS tick, µs.
 const XVS_TICK_US: u32 = 5;
 /// XVS high time in ticks (10 µs; FSIN needs ≥ 209 ns, `limits::FSIN_MIN_HIGH_XVCLK`).
@@ -76,15 +75,18 @@ pub struct Resources<'a> {
     pub i2c: I2C1<'a>,
     pub vdma: VDMA_CH0<'a>,
     pub strobe: GPIO12<'static>,
-    pub xvs_rmt: ChannelCreator<'static, Blocking, 1>,
+    pub xvs_rmt: XvsRmt,
     pub psram: Option<&'static mut [u8]>,
 }
+
+/// The RMT and its channel for the boot check's XVS.
+pub type XvsRmt = (&'static Rmt<'static, Blocking>, RMT_CH1<'static>);
 
 /// The part of [`Resources`] the capture passes use.
 struct Capture<'a> {
     vdma: VDMA_CH0<'a>,
     strobe: GPIO12<'static>,
-    xvs_rmt: ChannelCreator<'static, Blocking, 1>,
+    xvs_rmt: XvsRmt,
     psram: Option<&'static mut [u8]>,
 }
 
@@ -591,7 +593,7 @@ async fn run_triggered(
     cam: &mut Cam<'_>,
     csi: &mut Csi<'_>,
     mode: &Mode,
-    xvs_rmt: &mut ChannelCreator<'static, Blocking, 1>,
+    (rmt, channel): &mut XvsRmt,
     xvs: &mut GPIO7<'static>,
 ) -> Option<(u32, u32, Duration, Stats)> {
     let config = CsiConfig::new(mode.width(), mode.height(), limits::LANE_MBPS);
@@ -614,13 +616,9 @@ async fn run_triggered(
         );
         return None;
     }
-    let xvs_config = TxChannelConfig::default()
-        .with_clk_divider(XVS_DIVIDER)
-        .with_idle_output_level(Level::Low)
-        .with_idle_output(true)
-        .with_carrier_modulation(false);
+    let xvs_config = TxConfig::default().with_tick_rate(Rate::from_hz(1_000_000 / XVS_TICK_US));
     // FW-15: XVS idles low; the RMT drives it only from here, after the SCCB ACK.
-    let channel = match xvs_rmt.reborrow().configure_tx(&xvs_config) {
+    let mut channel = match rmt.tx_channel(channel.reborrow(), xvs_config) {
         Ok(c) => c.with_pin(xvs.reborrow()),
         Err(e) => {
             csi.stop();
@@ -634,13 +632,10 @@ async fn run_triggered(
         }
     };
     let low_ticks = (XVS_PERIOD_US / XVS_TICK_US) as u16 - XVS_HIGH_TICKS;
-    let codes = [
-        PulseCode::new(Level::High, XVS_HIGH_TICKS, Level::Low, low_ticks),
-        PulseCode::end_marker(),
-    ];
-    let tx = match channel.transmit_continuously(&codes, LoopMode::Infinite) {
+    let code = PulseCode::new(Level::High, XVS_HIGH_TICKS, Level::Low, low_ticks);
+    let tx = match channel.transmit_loop(&[code], LoopMode::Infinite) {
         Ok(tx) => tx,
-        Err((e, _)) => {
+        Err(e) => {
             csi.stop();
             check!(
                 Verdict::Fail,
@@ -662,9 +657,10 @@ async fn run_triggered(
     let (frames, short, elapsed) =
         count_frames(csi, TRIGGERED_RUN, mode.frame_bytes() as usize).await;
     let stats = csi.stats();
-    if let Err((e, _)) = tx.stop() {
+    if let Err(e) = tx.stop() {
         log::error!("cam: XVS stop: {e:?}");
     }
+    drop(channel);
     // Let the last triggered frame finish before the sensor is stopped.
     Timer::after_millis(u64::from(XVS_PERIOD_US) / 1000 * 2).await;
     Output::new(xvs.reborrow(), Level::Low, OutputConfig::default());

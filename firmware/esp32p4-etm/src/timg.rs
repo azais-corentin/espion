@@ -1,9 +1,9 @@
 //! A TIMG1 timer as a free-running capture timer (TRM v1.0 chapter 18; ESP-IDF
 //! `components/esp_hal_timg/esp32p4/include/hal/timer_ll.h` and `timg_ll.h`).
 //!
-//! TIMG0 is left alone: esp-rtos 0.4.0 runs on TIMG0 timer 0 (`esp_rtos::start(timg0.timer0,
-//! …)` in the firmware) and esp-hal 1.2.2 keeps TIMG0 clocked. Nothing in esp-hal or esp-rtos
-//! uses TIMG1's timers; esp-hal 1.2.2 turns TIMG1's bus clock off at start-up
+//! TIMG0 is left alone: esp-rtos 0.5 runs on TIMG0 timer 0 (`esp_rtos::start(timg0.timer0,
+//! …)` in the firmware) and esp-hal 1.3 keeps TIMG0 clocked. Nothing in esp-hal or esp-rtos
+//! uses TIMG1's timers; esp-hal 1.3 turns TIMG1's bus clock off at start-up
 //! (`system::disable_peripherals`, TIMG1 is not in `KEEP_ENABLED`) after nothing else has used
 //! it, and disables its watchdog in `esp_hal::init`.
 
@@ -42,7 +42,7 @@ impl CaptureTimer {
     ///    watchdog. Every timer register this timer uses is written below instead.
     /// 3. For [`TimerClock::PllF80m`]: `REF_CLK_CTRL2_REG.REF_80M_CLK_EN` (bit 4) = 1, the
     ///    PLL_F80M gate (reset value 1; ESP-IDF's `esp_clk_tree.c` gates it at start-up and
-    ///    ungates it per user; esp-hal 1.2.2 never gates it).
+    ///    ungates it per user; esp-hal 1.3 never gates it).
     /// 4. `PERI_CLK_CTRL21_REG.TIMERGRP1_Tx_SRC_SEL` (timer 0: bits 20..=21, timer 1: bits
     ///    23..=24) = [`TimerClock::src_sel`] and `TIMERGRP1_Tx_CLK_EN` (bit 22 / bit 25) = 1:
     ///    the timer's function clock (TRM v1.0 §18.3.1; ESP-IDF `timer_ll_set_clock_source`,
