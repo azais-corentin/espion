@@ -2,8 +2,8 @@
 
 3D-printed enclosure for the espion-cam board and its OV9281 camera module, and the assembly
 of both with the enclosure. Built with SolidCraft from the command scripts in `src/`; every
-other file is generated into `build/` (gitignored). Licensed under CERN-OHL-P-2.0
-(`../LICENSE`).
+other file is generated into `build/` (gitignored), but for the STEP file of the
+[web viewer's assembly](../assembly/README.md). Licensed under CERN-OHL-P-2.0 (`../LICENSE`).
 
 | Part | Prints on | Supports | Holds |
 |---|---|---|---|
@@ -237,6 +237,7 @@ and optics follow its parameters, a `--param` value included.
 | `front-shell.3mf`, `rear-shell.3mf`, `filter-front.3mf`, `filter-back.3mf` | print files, each laid on its print face |
 | `espion-cam-enclosure.sc`, `.step` | the four parts |
 | `espion-cam-assembly.sc`, `.step` | the enclosure design with the board (KiCad STEP, without J3), OV9281 module, filter, inserts, screws, FFC and TRIG wire stand-ins, and the `Optics` component (below) |
+| `espion-cam-mechanics.step` | the assembly without the board, for the [web viewer](../assembly/README.md). Without `--param`, also copied to `../assembly/` and committed there |
 | `jst-sh-4.sc`, `espion-cam-j3.sc` | J3 and its cable, alone and in the unmodified case for a [fit study](#j3-fit-study); not the assembly to print |
 | `front-shell-j3.3mf`, `rear-shell-j3.3mf` | prototype shells for the plugged-in cable; use the same filter holder |
 | `espion-cam-prototype.sc`, `.step` | first prototype with both openings and the four-wire return |

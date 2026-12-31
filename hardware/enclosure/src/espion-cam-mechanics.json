@@ -1,0 +1,22 @@
+{
+ "commands": [
+  {
+   "command": "timeline.delete",
+   "params": {
+    "features": ["Remove1"]
+   }
+  },
+  {
+   "command": "selection.delete",
+   "params": {
+    "occurrences": ["espion-cam-board:1"]
+   }
+  },
+  {
+   "command": "file.export_step",
+   "params": {
+    "path": "../build/espion-cam-mechanics.step"
+   }
+  }
+ ]
+}

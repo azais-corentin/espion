@@ -1,0 +1,6 @@
+(ferrite-system (format 177)
+  (id 06f1aadf-9900-4634-a168-cbec8deb392d)
+  (name "espion-cam")
+  (assembly "espion-cam.feasm")
+  (module b95124a1-26c5-450b-9444-bf4116710652 (designator "M1") (title "Camera board") (path "../espion-cam/espion-cam.kicad_pro") (root-sheet 6c2ac6d3-fc29-423f-b8b3-ded6190f8eb6) (at 0 0) (size 40 30))
+)
