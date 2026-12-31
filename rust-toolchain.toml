@@ -2,6 +2,6 @@
 # (rust-overlay), so the host and the ESP32-P4 (riscv32imafc) use the same compiler.
 # Keep firmware/*/rust-toolchain.toml on the same channel.
 [toolchain]
-channel    = "1.99.1"
+channel    = "1.100.1"
 components = ["rust-src", "rustfmt", "clippy", "rust-analyzer"]
 targets    = ["riscv32imafc-unknown-none-elf"]

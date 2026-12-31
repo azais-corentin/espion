@@ -9,7 +9,7 @@
     };
     # SolidCraft CAD; its MCP server (solidcraft-cli mcp) builds the 3D models in hardware/lib.
     solidcraft = {
-      url = "github:tangency-labs/solidcraft/v0.62.0";
+      url = "github:tangency-labs/solidcraft/v0.78.0";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     # KiCad library tooling (KLC check scripts in library_utils/klc-check, symbol and
@@ -106,12 +106,12 @@
             }).buildRustPackage
               rec {
                 pname = "egui_mcp";
-                version = "0.3.0";
+                version = "0.4.0";
                 src = pkgs.fetchCrate {
                   inherit pname version;
-                  hash = "sha256-zKqVwK4ksDz0yP1nRazUvq5FlXE9GzWmk6O5hjO82N4=";
+                  hash = "sha256-Y3IHm1oXYVW1+YliwNgyQuzTyDAm5Lr5f1nLGQ8bfjI=";
                 };
-                cargoHash = "sha256-fyoS6pu/EBg44rKwqgApVAzIuZ3v0MbLYlHNmKmatEo=";
+                cargoHash = "sha256-qI2AU2vPHU28jATYkFWMKA4r+CDvNx8MQHv6oQ6a5FA=";
                 # The tests render egui's demo app with wgpu.
                 doCheck = false;
               };

@@ -235,7 +235,7 @@ fn style(s: &mut egui::Style) {
     v.extreme_bg_color = INK;
     v.faint_bg_color = SURFACE;
     v.text_edit_bg_color = Some(INK);
-    v.code_bg_color = RAISED;
+    v.code.bg_color = RAISED;
     v.hyperlink_color = INFO;
     v.warn_fg_color = WARN;
     v.error_fg_color = ERROR;

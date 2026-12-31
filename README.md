@@ -127,7 +127,7 @@ Explore the schematic, PCB layout and 3D board online at
 ## Dev environment
 
 The reproducible dev shell uses **Nix with flakes** on Linux (`x86_64-linux`, `aarch64-linux`). It
-provides Rust 1.99.1 (host + `riscv32imafc-unknown-none-elf`), `espflash`, `probe-rs`, `linuxptp`,
+provides Rust 1.100.1 (host + `riscv32imafc-unknown-none-elf`), `espflash`, `probe-rs`, `linuxptp`,
 KiCad 10, and SolidCraft (for library 3D models and the enclosure):
 
 ```sh
@@ -137,7 +137,7 @@ direnv allow        # or: nix develop
 Local overrides (e.g. `ESPFLASH_PORT`) go in `.envrc.local` (git-ignored).
 
 If you only want to build and run the host Rust crates (such as `espion-viewer --sim`) without Nix,
-any Rust 1.99+ toolchain with standard desktop graphics libraries works from the repository root.
+any Rust 1.100+ toolchain with standard desktop graphics libraries works from the repository root.
 
 ## Build, flash, run
 

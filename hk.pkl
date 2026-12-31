@@ -1,7 +1,7 @@
 // Git hooks: every commit follows Conventional Commits (rules in cog.toml).
 // The dev shell installs these hooks (flake.nix shellHook); keep the hk version below at
 // the one nixpkgs provides.
-amends "package://github.com/jdx/hk/releases/download/v2.8.1/hk@2.8.1#/Config.pkl"
+amends "package://github.com/jdx/hk/releases/download/v2.18.0/hk@2.18.0#/Config.pkl"
 
 hooks {
   ["commit-msg"] {

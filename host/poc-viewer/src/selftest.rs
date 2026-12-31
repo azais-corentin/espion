@@ -131,8 +131,8 @@ impl SelfTest {
                 Ok(()) => format!(
                     "screenshot: {} ({}x{})",
                     path.display(),
-                    image.size[0],
-                    image.size[1]
+                    image.resolution()[0],
+                    image.resolution()[1]
                 ),
                 Err(e) => format!("screenshot: {e:#}"),
             };
@@ -394,8 +394,8 @@ fn save_png(path: &std::path::Path, image: &egui::ColorImage) -> Result<()> {
         std::fs::File::create(path).with_context(|| format!("creating {}", path.display()))?;
     let mut enc = png::Encoder::new(
         std::io::BufWriter::new(file),
-        image.size[0] as u32,
-        image.size[1] as u32,
+        image.resolution()[0] as u32,
+        image.resolution()[1] as u32,
     );
     enc.set_color(png::ColorType::Rgba);
     enc.set_depth(png::BitDepth::Eight);

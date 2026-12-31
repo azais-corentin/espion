@@ -91,10 +91,11 @@ Instructions for coding agents working in this repo. Read `docs/architecture.md`
   command in a headless Wayland compositor with software rendering and eframe's inspection
   server on `127.0.0.1:PORT` (default 5719), apart from the user's session. Start it as a
   background job and stop it when done; stopping it stops the app.
-- Then use the `egui` MCP tools: `attach` (with the port), `widget_tree` and `get_widget`
-  to read the UI, `click`, `type_text`, `drag`, `scroll`, `press_key` to act, `wait_for` to
-  let the UI settle, `screenshot` (with `save_path`) to look at it. Controls are found by
-  their label or value, so every control needs a distinct text label.
+- Then use the `egui` MCP tools: `ui_attach` (with the port), `ui_widget_tree` and
+  `ui_get_widget` to read the UI, `ui_click`, `ui_type_text`, `ui_drag`, `ui_scroll`,
+  `ui_press_key` to act, `ui_wait_for` to let the UI settle, `ui_screenshot` (with
+  `save_path`) to look at it. Controls are found by their label or value, so every control
+  needs a distinct text label.
 - Use one port per app when several run at once. The `egui_mcp` version in `flake.nix`
   must match the workspace's eframe version.
 - Rendering there is software: frame rates and frame times measured headless say nothing
